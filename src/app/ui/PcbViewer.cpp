@@ -1,0 +1,393 @@
+// SPDX-License-Identifier: MIT
+#include "PcbViewer.h"
+
+#include "services/ProjectModel.h"
+
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QWheelEvent>
+
+#include <cmath>
+
+namespace adza::app {
+
+namespace {
+const QColor kBackground(29, 32, 36);
+const QColor kGridMinor(255, 255, 255, 14);
+const QColor kGridMajor(255, 255, 255, 34);
+const QColor kAxisX(220, 80, 80, 170);
+const QColor kAxisY(80, 200, 120, 170);
+const QColor kMachine(120, 170, 255);
+const QColor kMeasure(255, 220, 90);
+
+QString mm(double v, int dec = 3) { return QString::number(v, 'f', dec); }
+} // namespace
+
+PcbViewer::PcbViewer(ProjectModel *model, QWidget *parent)
+    : QWidget(parent), model_(model)
+{
+    setMouseTracking(true);
+    setFocusPolicy(Qt::StrongFocus);
+    setMinimumSize(320, 240);
+    setAttribute(Qt::WA_OpaquePaintEvent);
+    connect(model_, &ProjectModel::layersReset, this, [this] {
+        if (!fittedOnce_ && model_->count() > 0) {
+            fittedOnce_ = true;
+            fitToContent();
+        }
+        update();
+    });
+    connect(model_, &ProjectModel::layerChanged, this, [this](int) { update(); });
+}
+
+void PcbViewer::setMachine(const machine::MachineProfile &m)
+{
+    machine_ = m;
+    hasMachine_ = true;
+    update();
+}
+
+void PcbViewer::setShowGrid(bool on)
+{
+    showGrid_ = on;
+    update();
+}
+
+void PcbViewer::setShowMachineArea(bool on)
+{
+    showMachineArea_ = on;
+    update();
+}
+
+void PcbViewer::setTool(Tool t)
+{
+    tool_ = t;
+    setCursor(t == Tool::Measure ? Qt::CrossCursor : Qt::ArrowCursor);
+    if (t != Tool::Measure) {
+        measure_ = MeasureState::Idle;
+        emit measurementChanged({});
+    }
+    update();
+}
+
+QTransform PcbViewer::worldToScreen() const
+{
+    // x' = s·x + ox ;  y' = −s·y + oy   (Y hacia arriba en el mundo)
+    return QTransform(scale_, 0, 0, -scale_, origin_.x(), origin_.y());
+}
+
+QPointF PcbViewer::toWorld(const QPointF &s) const
+{
+    return QPointF((s.x() - origin_.x()) / scale_, (origin_.y() - s.y()) / scale_);
+}
+
+void PcbViewer::fitToContent()
+{
+    QRectF r = model_->visibleBounds();
+    if (r.isNull() || r.width() <= 0 || r.height() <= 0) {
+        r = model_->allBounds();
+    }
+    if ((r.isNull() || r.width() <= 0) && hasMachine_)
+        r = QRectF(0, 0, machine_.travelX, machine_.travelY);
+    if (r.isNull() || r.width() <= 0 || r.height() <= 0)
+        r = QRectF(0, 0, 100, 100);
+    const double margin = 0.08;
+    const double sx = width() / (r.width() * (1 + 2 * margin));
+    const double sy = height() / (r.height() * (1 + 2 * margin));
+    scale_ = std::clamp(std::min(sx, sy), 0.05, 20000.0);
+    const QPointF c = r.center();
+    origin_ = QPointF(width() / 2.0 - c.x() * scale_, height() / 2.0 + c.y() * scale_);
+    update();
+}
+
+void PcbViewer::zoomBy(double factor)
+{
+    zoomAt(QPointF(width() / 2.0, height() / 2.0), factor);
+}
+
+void PcbViewer::zoomAt(const QPointF &screen, double factor)
+{
+    const QPointF w = toWorld(screen);
+    scale_ = std::clamp(scale_ * factor, 0.05, 20000.0);
+    // Mantener el punto bajo el cursor fijo
+    origin_ = QPointF(screen.x() - w.x() * scale_, screen.y() + w.y() * scale_);
+    update();
+}
+
+// ---------------------------------------------------------------------------
+void PcbViewer::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    p.fillRect(rect(), kBackground);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    if (showGrid_)
+        drawGrid(p);
+    if (showMachineArea_ && hasMachine_)
+        drawMachineArea(p);
+    drawLayers(p);
+    drawMeasurement(p);
+    drawOverlay(p);
+}
+
+void PcbViewer::drawGrid(QPainter &p)
+{
+    // Paso menor: 1-2-5 × 10^k mm con al menos 12 px de separación
+    double step = 0.001;
+    const double bases[] = {1, 2, 5};
+    for (int k = -3; k <= 4; ++k) {
+        bool found = false;
+        for (double b : bases) {
+            const double s = b * std::pow(10.0, k);
+            if (s * scale_ >= 12) {
+                step = s;
+                found = true;
+                break;
+            }
+        }
+        if (found)
+            break;
+    }
+    // Líneas mayores en la siguiente potencia de 10 (1→10, 2→10, 5→10)
+    const double mant = std::round(step / std::pow(10.0, std::floor(std::log10(step) + 1e-9)));
+    const double major = step * (mant == 1 ? 10 : mant == 2 ? 5 : 2);
+
+    const QPointF tl = toWorld(QPointF(0, 0));
+    const QPointF br = toWorld(QPointF(width(), height()));
+    const double x0 = std::floor(tl.x() / step) * step, x1 = br.x();
+    const double y0 = std::floor(br.y() / step) * step, y1 = tl.y();
+    const auto t = worldToScreen();
+
+    QPen minor(kGridMinor, 1);
+    QPen maj(kGridMajor, 1);
+    for (double x = x0; x <= x1; x += step) {
+        const bool isMajor = std::fabs(std::remainder(x, major)) < step * 0.01;
+        p.setPen(isMajor ? maj : minor);
+        const double sx = t.map(QPointF(x, 0)).x();
+        p.drawLine(QPointF(sx, 0), QPointF(sx, height()));
+    }
+    for (double y = y0; y <= y1; y += step) {
+        const bool isMajor = std::fabs(std::remainder(y, major)) < step * 0.01;
+        p.setPen(isMajor ? maj : minor);
+        const double sy = t.map(QPointF(0, y)).y();
+        p.drawLine(QPointF(0, sy), QPointF(width(), sy));
+    }
+    // Ejes del origen de coordenadas de los archivos
+    const QPointF o = t.map(QPointF(0, 0));
+    p.setPen(QPen(kAxisX, 1.5));
+    p.drawLine(QPointF(o.x(), o.y()), QPointF(o.x() + 40, o.y()));
+    p.setPen(QPen(kAxisY, 1.5));
+    p.drawLine(QPointF(o.x(), o.y()), QPointF(o.x(), o.y() - 40));
+    p.setPen(QColor(200, 200, 200, 160));
+    p.drawText(QPointF(o.x() + 44, o.y() + 4), QStringLiteral("X"));
+    p.drawText(QPointF(o.x() - 4, o.y() - 44), QStringLiteral("Y"));
+
+    // Escala de la rejilla
+    p.setPen(QColor(200, 200, 200, 150));
+    p.drawText(QRectF(8, height() - 22, 260, 18), Qt::AlignLeft | Qt::AlignVCenter,
+               QStringLiteral("Rejilla: %1 mm (mayor %2 mm)").arg(step).arg(major));
+}
+
+void PcbViewer::drawMachineArea(QPainter &p)
+{
+    const QRectF area(0, 0, machine_.travelX, machine_.travelY);
+    const QRectF s = worldToScreen().mapRect(area);
+    QPen pen(kMachine, 1.2, Qt::DashLine);
+    p.setPen(pen);
+    p.setBrush(QColor(kMachine.red(), kMachine.green(), kMachine.blue(), 10));
+    p.drawRect(s);
+    p.setBrush(Qt::NoBrush);
+    p.setPen(kMachine);
+    p.drawText(s.topLeft() + QPointF(6, -6),
+               QStringLiteral("Área útil: %1 × %2 mm (%3) — referencia en el origen de los archivos")
+                   .arg(machine_.travelX)
+                   .arg(machine_.travelY)
+                   .arg(QString::fromStdString(machine_.name)));
+}
+
+void PcbViewer::drawLayers(QPainter &p)
+{
+    const auto t = worldToScreen();
+    for (int i : model_->drawingOrder()) {
+        const LayerItem &l = model_->at(i);
+        if (!l.visible)
+            continue;
+        p.save();
+        p.setTransform(t, false);
+        p.setOpacity(l.opacity);
+        if (!l.source.fill.isEmpty()) {
+            p.setPen(Qt::NoPen);
+            if (layers::isDrill(l.function)) {
+                // Taladros: relleno oscuro (agujero) con borde de color
+                p.setBrush(QColor(12, 12, 14));
+                QPen edge(l.color, 1.2);
+                edge.setCosmetic(true);
+                p.setPen(edge);
+                p.drawPath(l.source.fill);
+            } else {
+                p.fillPath(l.source.fill, l.color);
+            }
+        }
+        if (!l.source.hairlines.isEmpty()) {
+            QPen pen(l.color, 1.2);
+            pen.setCosmetic(true);
+            p.setPen(pen);
+            p.setBrush(Qt::NoBrush);
+            p.drawPath(l.source.hairlines);
+        }
+        p.restore();
+    }
+}
+
+void PcbViewer::drawMeasurement(QPainter &p)
+{
+    if (measure_ == MeasureState::Idle)
+        return;
+    const auto t = worldToScreen();
+    const QPointF a = t.map(m0_), b = t.map(m1_);
+    p.setPen(QPen(kMeasure, 1.4, Qt::SolidLine));
+    p.drawLine(a, b);
+    p.setPen(QPen(kMeasure, 1, Qt::DotLine));
+    p.drawLine(a, QPointF(b.x(), a.y()));
+    p.drawLine(QPointF(b.x(), a.y()), b);
+    p.setPen(QPen(kMeasure, 1.4));
+    for (const QPointF &q : {a, b}) {
+        p.drawLine(q + QPointF(-5, 0), q + QPointF(5, 0));
+        p.drawLine(q + QPointF(0, -5), q + QPointF(0, 5));
+    }
+    const QString txt = measurementText();
+    QFontMetrics fm(font());
+    const QRectF box(b + QPointF(10, 8), QSizeF(fm.horizontalAdvance(txt) + 12, fm.height() + 6));
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(0, 0, 0, 180));
+    p.drawRoundedRect(box, 4, 4);
+    p.setPen(kMeasure);
+    p.drawText(box, Qt::AlignCenter, txt);
+}
+
+QString PcbViewer::measurementText() const
+{
+    const double dx = m1_.x() - m0_.x(), dy = m1_.y() - m0_.y();
+    return QStringLiteral("d = %1 mm   Δx = %2   Δy = %3")
+        .arg(mm(std::hypot(dx, dy)), mm(dx), mm(dy));
+}
+
+void PcbViewer::drawOverlay(QPainter &p)
+{
+    const QRectF b = model_->visibleBounds();
+    if (b.isNull() || b.width() <= 0)
+        return;
+    // Recuadro de la caja contenedora y sus dimensiones
+    const QRectF s = worldToScreen().mapRect(b);
+    p.setPen(QPen(QColor(255, 255, 255, 60), 1, Qt::DotLine));
+    p.setBrush(Qt::NoBrush);
+    p.drawRect(s);
+    p.setPen(QColor(230, 230, 230, 200));
+    p.drawText(QRectF(8, 6, width() - 16, 20), Qt::AlignLeft | Qt::AlignVCenter,
+               QStringLiteral("Capas visibles: %1 × %2 mm   (X %3 … %4, Y %5 … %6)")
+                   .arg(mm(b.width(), 2), mm(b.height(), 2), mm(b.left(), 2), mm(b.right(), 2),
+                        mm(b.top(), 2), mm(b.bottom(), 2)));
+}
+
+// ---------------------------------------------------------------------------
+void PcbViewer::mousePressEvent(QMouseEvent *e)
+{
+    setFocus();
+    if (e->button() == Qt::MiddleButton || (e->button() == Qt::LeftButton && tool_ == Tool::Pan)) {
+        panning_ = true;
+        lastMouse_ = e->pos();
+        setCursor(Qt::ClosedHandCursor);
+        return;
+    }
+    if (tool_ == Tool::Measure) {
+        if (e->button() == Qt::RightButton) {
+            measure_ = MeasureState::Idle;
+            emit measurementChanged({});
+            update();
+            return;
+        }
+        if (e->button() == Qt::LeftButton) {
+            const QPointF w = toWorld(e->position());
+            if (measure_ == MeasureState::Dragging) {
+                m1_ = w;
+                measure_ = MeasureState::Fixed;
+            } else {
+                m0_ = m1_ = w;
+                measure_ = MeasureState::Dragging;
+            }
+            emit measurementChanged(measurementText());
+            update();
+        }
+    }
+}
+
+void PcbViewer::mouseMoveEvent(QMouseEvent *e)
+{
+    if (panning_) {
+        origin_ += QPointF(e->pos() - lastMouse_);
+        lastMouse_ = e->pos();
+        update();
+    }
+    const QPointF w = toWorld(e->position());
+    emit cursorMoved(w);
+    if (measure_ == MeasureState::Dragging) {
+        m1_ = w;
+        emit measurementChanged(measurementText());
+        update();
+    }
+}
+
+void PcbViewer::mouseReleaseEvent(QMouseEvent *e)
+{
+    if (panning_ && (e->button() == Qt::MiddleButton || e->button() == Qt::LeftButton)) {
+        panning_ = false;
+        setCursor(tool_ == Tool::Measure ? Qt::CrossCursor : Qt::ArrowCursor);
+    }
+}
+
+void PcbViewer::mouseDoubleClickEvent(QMouseEvent *e)
+{
+    if (e->button() == Qt::MiddleButton)
+        fitToContent();
+}
+
+void PcbViewer::wheelEvent(QWheelEvent *e)
+{
+    const double steps = e->angleDelta().y() / 120.0;
+    zoomAt(e->position(), std::pow(1.2, steps));
+    e->accept();
+}
+
+void PcbViewer::keyPressEvent(QKeyEvent *e)
+{
+    if (e->key() == Qt::Key_Escape && measure_ != MeasureState::Idle) {
+        measure_ = MeasureState::Idle;
+        emit measurementChanged({});
+        update();
+        return;
+    }
+    if (e->key() == Qt::Key_Plus || e->key() == Qt::Key_Equal) {
+        zoomBy(1.25);
+        return;
+    }
+    if (e->key() == Qt::Key_Minus) {
+        zoomBy(1 / 1.25);
+        return;
+    }
+    QWidget::keyPressEvent(e);
+}
+
+void PcbViewer::leaveEvent(QEvent *)
+{
+    emit cursorLeft();
+}
+
+void PcbViewer::resizeEvent(QResizeEvent *)
+{
+    // Se conserva el encuadre del usuario; solo se ajusta antes de la primera vista.
+    if (!fittedOnce_)
+        fitToContent();
+}
+
+} // namespace adza::app

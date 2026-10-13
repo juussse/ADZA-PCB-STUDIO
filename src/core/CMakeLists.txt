@@ -1,0 +1,16 @@
+# Núcleo de Adza PCB Studio: C++17 puro, sin Qt.
+add_library(adza_core STATIC
+    Diagnostics.h
+    geometry/Geometry.h            geometry/Geometry.cpp
+    gerber/GerberLayer.h           gerber/GerberParser.cpp
+    gerber/ApertureMacro.h         gerber/ApertureMacro.cpp
+    excellon/DrillLayer.h          excellon/ExcellonParser.cpp
+    layers/LayerClassifier.h       layers/LayerClassifier.cpp
+    machine/MachineProfile.h       machine/MachineProfile.cpp
+)
+target_include_directories(adza_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(adza_core PUBLIC clipper2)
+target_compile_features(adza_core PUBLIC cxx_std_17)
+if(NOT MSVC)
+    target_compile_options(adza_core PRIVATE -Wall -Wextra)
+endif()

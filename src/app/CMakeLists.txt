@@ -1,0 +1,38 @@
+# Servicios de la aplicación (Qt Core/Gui, sin widgets): reutilizables y probados.
+add_library(adza_app_services STATIC
+    services/ArchiveReader.h        services/ArchiveReader.cpp
+    services/ImportService.h        services/ImportService.cpp
+    services/MachineProfileStore.h  services/MachineProfileStore.cpp
+    services/ProjectModel.h         services/ProjectModel.cpp
+)
+target_include_directories(adza_app_services PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(adza_app_services PUBLIC adza_core miniz Qt6::Core Qt6::Gui)
+set_target_properties(adza_app_services PROPERTIES AUTOMOC ON)
+
+# Interfaz (widgets), separada del ejecutable para poder probarla.
+add_library(adza_app_ui STATIC
+    ui/MainWindow.h            ui/MainWindow.cpp
+    ui/PcbViewer.h             ui/PcbViewer.cpp
+    ui/LayerPanel.h            ui/LayerPanel.cpp
+    ui/MessagesPanel.h         ui/MessagesPanel.cpp
+    ui/MachineProfileDialog.h  ui/MachineProfileDialog.cpp
+    ui/CenterFrameTool.h       ui/CenterFrameTool.cpp
+)
+target_link_libraries(adza_app_ui PUBLIC adza_app_services Qt6::Widgets Qt6::Concurrent)
+target_compile_definitions(adza_app_ui PRIVATE ADZA_VERSION="${PROJECT_VERSION}")
+set_target_properties(adza_app_ui PROPERTIES AUTOMOC ON)
+
+# Ejecutable
+qt_add_executable(Adza_pcb_studio main.cpp)
+target_link_libraries(Adza_pcb_studio PRIVATE adza_app_ui)
+target_compile_definitions(Adza_pcb_studio PRIVATE ADZA_VERSION="${PROJECT_VERSION}")
+set_target_properties(Adza_pcb_studio PROPERTIES
+    WIN32_EXECUTABLE TRUE
+    MACOSX_BUNDLE TRUE
+)
+
+include(GNUInstallDirs)
+install(TARGETS Adza_pcb_studio
+    BUNDLE DESTINATION .
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+)

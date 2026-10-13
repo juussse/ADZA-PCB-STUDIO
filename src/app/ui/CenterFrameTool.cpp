@@ -1,4 +1,6 @@
-#include "centerframetool.h"
+#include "CenterFrameTool.h"
+
+#include <QDebug>
 
 #include <QVBoxLayout>
 #include <QFormLayout>

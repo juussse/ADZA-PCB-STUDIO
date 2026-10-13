@@ -1,0 +1,75 @@
+# Adza PCB Studio
+
+Aplicación de escritorio para preparar, simular y fabricar PCB por fresado con
+CNC cartesianas (objetivo: reunir FlatCAM + Candle con una experiencia tipo
+laminador moderno). Licencia MIT.
+
+## Estado actual (v0.2.0)
+
+| Área | Estado |
+|---|---|
+| Importación Gerber RS-274X/X2 | **Funcional y probada** (ver `docs/ETAPA_0_B_C.md`) |
+| Importación Excellon | **Funcional y probada** |
+| Archivos sueltos y ZIP (con subcarpetas) | **Funcional** |
+| Detección de la función de cada capa + asignación manual | **Funcional** |
+| Visor 2D: capas, color, opacidad, rejilla, área de máquina, zoom, ajuste, medición | **Funcional** |
+| Perfiles de máquina guardados (JSON) con sondas de continuidad y 3D | **Funcional** |
+| Material, área de mecanizado, herramientas, operaciones CAM | Pendiente (Etapa D) |
+| G-code, simulación | Pendiente (Etapa E) |
+| Calibración, fiduciales, mapa de alturas | Pendiente (Etapa F) |
+| Comunicación con la CNC (GRBL 1.1) | Pendiente (Etapa G) |
+| Doble cara | Pendiente (Etapa H) |
+
+La aplicación **todavía no genera G-code ni se comunica con la máquina**.
+
+## Compilar (Windows, Qt Creator + MinGW)
+
+Requisitos: Qt 6.5 o superior con los módulos *Widgets* y *Concurrent*
+(incluidos en qtbase), CMake ≥ 3.16 y un compilador C++17.
+
+1. Abrir `CMakeLists.txt` en Qt Creator y elegir el kit *Desktop Qt 6.x MinGW 64-bit*.
+2. Si existía una carpeta `build/` de la versión anterior: *Compilar → Borrar la caché de CMake y volver a configurar*.
+3. Compilar y ejecutar `Adza_pcb_studio`.
+
+Línea de comandos:
+
+```
+cmake -S . -B build -G Ninja -DCMAKE_PREFIX_PATH=<ruta de Qt>/6.x/mingw_64
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+Opciones de CMake: `ADZA_BUILD_APP` (ON) y `ADZA_BUILD_TESTS` (ON). Con
+`-DADZA_BUILD_APP=OFF` se compilan el núcleo y sus pruebas sin Qt.
+
+## Pruebas
+
+* `adza_core_tests`: geometría, Gerber, Excellon, clasificador de capas, perfil de máquina (sin Qt).
+* `adza_app_tests`: importación de archivos/ZIP, almacén de perfiles JSON, modelo de proyecto.
+* `adza_ui_tests`: diálogo de máquinas y ventana principal en modo sin pantalla.
+
+Si `ctest` no encuentra las DLL de Qt en Windows, añada `<Qt>/bin` al `PATH`.
+
+## Estructura
+
+```
+src/core/        Núcleo C++17 sin Qt (unidades: mm, eje Y hacia arriba)
+  geometry/      Tipos, booleanas y offsets (Clipper2), transformaciones 2D
+  gerber/        Intérprete Gerber y macros de apertura
+  excellon/      Intérprete Excellon
+  layers/        Detección de la función de las capas
+  machine/       Perfil de máquina y sondas
+src/app/
+  services/      Importación, ZIP, perfiles JSON, modelo de proyecto (Qt Core/Gui)
+  ui/            Ventana, visor, panel de capas, mensajes, diálogo de máquinas
+tests/           Pruebas (doctest + CTest)
+external/        Clipper2, miniz, doctest
+docs/            Auditoría e informes de cada etapa
+```
+
+## Seguridad
+
+Este software controlará una máquina con herramientas giratorias. Una parada
+por software nunca sustituye al paro de emergencia físico. Use protección
+ocular, extracción de polvo (fibra de vidrio y cobre) y sujeción firme de la
+placa, y supervise siempre el mecanizado.
