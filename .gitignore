@@ -1,0 +1,8 @@
+# Compilación y archivos del IDE
+build/
+build-*/
+.qtcreator/
+CMakeLists.txt.user*
+*.autosave
+.vscode/
+.idea/
