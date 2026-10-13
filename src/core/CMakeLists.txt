@@ -9,6 +9,9 @@ add_library(adza_core STATIC
     machine/MachineProfile.h       machine/MachineProfile.cpp
     tools/Tool.h                   tools/Tool.cpp
     board/BoardSetup.h             board/BoardSetup.cpp
+    board/Placement.h              board/Placement.cpp
+    cam/Toolpath.h                 cam/Toolpath.cpp
+    cam/Operation.h                cam/Operations.cpp
 )
 target_include_directories(adza_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(adza_core PUBLIC clipper2)

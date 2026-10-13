@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: MIT
+#include "CamContextBuilder.h"
+
+namespace adza::app {
+
+using layers::LayerFunction;
+
+geo::Paths outlineRegionFrom(const gerber::GerberLayer &g, int *openChains)
+{
+    geo::Paths strokes;
+    for (const auto &s : g.strokes)
+        strokes.push_back(s.points);
+    geo::Paths open;
+    // Tolerancia de unión: los extremos de un contorno bien dibujado coinciden
+    // dentro de la resolución del archivo; 10 µm cubre redondeos de formato.
+    const geo::Paths loops = geo::joinIntoLoops(strokes, 0.01, &open);
+    if (openChains)
+        *openChains = static_cast<int>(open.size());
+    if (!loops.empty())
+        return Clipper2Lib::Union(loops, Clipper2Lib::FillRule::EvenOdd, geo::kClipperPrecision);
+    // Contorno dibujado como región rellena (sin trazos)
+    if (strokes.empty() && !g.darkArea.empty())
+        return g.darkArea;
+    return {};
+}
+
+CamInputs buildCamContext(const ProjectModel &model, const machine::MachineProfile &machine,
+                          const std::vector<tools::Tool> &library)
+{
+    CamInputs in;
+    auto &c = in.ctx;
+    c.board = model.board();
+    c.machine = machine;
+    c.library = library;
+    c.arcTolerance = 0.005;
+    const auto T = model.placement().transform();
+    const bool identity = model.placement().isIdentity();
+    auto place = [&](const geo::Paths &p) { return identity ? p : T.apply(p); };
+
+    geo::Paths top, bottom, outline;
+    for (int i = 0; i < model.count(); ++i) {
+        const auto &l = model.at(i);
+        const auto &src = l.source;
+        if (!model.isFabricated(i))
+            continue;
+        switch (l.function) {
+        case LayerFunction::TopCopper:
+        case LayerFunction::BottomCopper: {
+            if (!src.gerber)
+                break;
+            auto &dst = l.function == LayerFunction::TopCopper ? top : bottom;
+            const auto placed = place(src.gerber->darkArea);
+            dst.insert(dst.end(), placed.begin(), placed.end());
+            if (src.gerber->fileAttribute("FilePolarity") == "Negative")
+                in.messages.append({Severity::Error, src.name, 0,
+                                    QStringLiteral("Capa de cobre de polaridad negativa: no se puede usar para CAM "
+                                                   "sin invertirla (no soportado todavía)")});
+            break;
+        }
+        case LayerFunction::BoardOutline: {
+            if (!src.gerber)
+                break;
+            int open = 0;
+            const auto region = outlineRegionFrom(*src.gerber, &open);
+            if (region.empty())
+                in.messages.append({Severity::Warning, src.name, 0,
+                                    QStringLiteral("El contorno no forma ningún lazo cerrado: no se puede usar para "
+                                                   "contornear ni como límite")});
+            else if (open > 0)
+                in.messages.append({Severity::Warning, src.name, 0,
+                                    QStringLiteral("%1 trazo(s) del contorno no cierran y se ignoran").arg(open)});
+            const auto placed = place(region);
+            outline.insert(outline.end(), placed.begin(), placed.end());
+            break;
+        }
+        case LayerFunction::Drill:
+        case LayerFunction::DrillPlated:
+        case LayerFunction::DrillNonPlated: {
+            if (!src.drill)
+                break;
+            const auto &d = *src.drill;
+            auto plating = [&](int tool) {
+                if (l.function == LayerFunction::DrillPlated)
+                    return 1;
+                if (l.function == LayerFunction::DrillNonPlated)
+                    return 2;
+                auto it = d.tools.find(tool);
+                if (it == d.tools.end())
+                    return 0;
+                return it->second.plating == excellon::Plating::Plated      ? 1
+                     : it->second.plating == excellon::Plating::NonPlated ? 2
+                                                                            : 0;
+            };
+            auto dia = [&](int tool) {
+                auto it = d.tools.find(tool);
+                return it == d.tools.end() ? 0.0 : it->second.diameter;
+            };
+            for (const auto &h : d.hits)
+                c.holes.push_back({identity ? h.position : T.apply(h.position), dia(h.tool), plating(h.tool)});
+            for (const auto &s : d.slotPaths)
+                c.slotList.push_back({identity ? s.path : T.apply(s.path), dia(s.tool), plating(s.tool)});
+            break;
+        }
+        default:
+            break;
+        }
+    }
+    c.copperTop = geo::unite(top);
+    c.copperBottom = geo::unite(bottom);
+    if (!outline.empty()) {
+        c.outlineRegion = geo::unite(outline);
+        c.hasOutline = !c.outlineRegion.empty();
+    }
+    return in;
+}
+
+} // namespace adza::app

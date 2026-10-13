@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: MIT
+// Trayectorias de herramienta.
+//
+// Coordenadas: XY en el sistema «colocado» (el del visor, vista superior);
+// Z de trabajo: 0 = superficie del cobre de la cara que se mecaniza,
+// negativo = dentro del material. La transformación a la cara mecanizada y
+// el registro con la placa real se aplican al exportar el G-code (Etapa E).
+#pragma once
+
+#include "../geometry/Geometry.h"
+#include "../tools/Tool.h"
+
+#include <vector>
+
+namespace adza::cam {
+
+struct Point3 {
+    double x = 0, y = 0, z = 0;
+};
+
+/// Cadena de corte continua (la herramienta no se levanta dentro de ella).
+struct CutChain {
+    std::vector<Point3> pts;
+    bool closed = false;
+};
+
+struct DrillHole {
+    geo::Point pos;
+    double depth = 0;   ///< profundidad positiva
+};
+
+/// Trayectoria con una única herramienta.
+struct Toolpath {
+    tools::Tool tool;
+    std::string label;              ///< p. ej. "Broca 0.8 mm (24 agujeros)"
+    std::vector<CutChain> chains;
+    std::vector<DrillHole> drills;
+    int repeat = 1;                 ///< láser: repeticiones completas
+
+    bool empty() const { return chains.empty() && drills.empty(); }
+    /// Profundidad máxima (positiva) alcanzada.
+    double maxDepth() const;
+    geo::BBox bounds() const;
+};
+
+struct ToolpathStats {
+    double cutLength = 0;           ///< mm de corte (o de exposición láser)
+    double rapidLength = 0;         ///< mm de desplazamientos rápidos (estimados)
+    int plunges = 0;
+    int drillCount = 0;
+    double estimatedSeconds = 0;    ///< estimación sin aceleraciones (orientativa)
+};
+
+/// Ancho barrido por la herramienta a la profundidad dada (radio = ancho/2).
+double sweptRadius(const tools::Tool &t, double depth);
+
+/// Área barrida por una trayectoria (para validar la envolvente).
+geo::Paths sweptArea(const Toolpath &tp, double arcTolerance = 0.01);
+
+/// Estadísticas y tiempo estimado. `safeZ` (mm sobre la superficie) y
+/// `rapidFeed` (mm/min) proceden del perfil de máquina.
+ToolpathStats computeStats(const Toolpath &tp, double safeZ, double rapidFeed);
+
+/// Ordena las cadenas para reducir los desplazamientos (vecino más cercano;
+/// en cadenas cerradas elige el punto de entrada más próximo).
+void orderChains(std::vector<CutChain> &chains, geo::Point start);
+void orderDrills(std::vector<DrillHole> &holes, geo::Point start);
+
+} // namespace adza::cam

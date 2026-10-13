@@ -246,6 +246,100 @@ Path stadium(const Point &a, const Point &b, double r, double tol)
     return out;
 }
 
+namespace {
+void collectIslands(const PolyPathD &node, std::vector<Paths> &out)
+{
+    for (const auto &child : node) {
+        // child es un contorno exterior; sus hijos son agujeros
+        Paths island{child->Polygon()};
+        for (const auto &hole : *child) {
+            island.push_back(hole->Polygon());
+            collectIslands(*hole, out); // islas dentro de los agujeros
+        }
+        out.push_back(std::move(island));
+    }
+}
+} // namespace
+
+std::vector<Paths> splitIslands(const Paths &region)
+{
+    std::vector<Paths> out;
+    if (region.empty())
+        return out;
+    ClipperD c(kClipperPrecision);
+    c.AddSubject(region);
+    PolyTreeD tree;
+    c.Execute(ClipType::Union, FillRule::NonZero, tree);
+    collectIslands(tree, out);
+    return out;
+}
+
+Paths clipOpen(const Paths &lines, const Paths &region)
+{
+    if (lines.empty() || region.empty())
+        return {};
+    ClipperD c(kClipperPrecision);
+    c.AddOpenSubject(lines);
+    c.AddClip(region);
+    Paths closed, open;
+    c.Execute(ClipType::Intersection, FillRule::NonZero, closed, open);
+    return open;
+}
+
+double length(const Path &p)
+{
+    double l = 0;
+    for (size_t i = 1; i < p.size(); ++i)
+        l += std::hypot(p[i].x - p[i - 1].x, p[i].y - p[i - 1].y);
+    return l;
+}
+
+Paths joinIntoLoops(const Paths &polylines, double tol, Paths *openOut)
+{
+    auto near = [tol](const Point &a, const Point &b) { return std::hypot(a.x - b.x, a.y - b.y) <= tol; };
+    std::vector<Path> pool;
+    for (const auto &p : polylines)
+        if (p.size() >= 2)
+            pool.push_back(p);
+    std::vector<bool> used(pool.size(), false);
+    Paths loops;
+    for (size_t i = 0; i < pool.size(); ++i) {
+        if (used[i])
+            continue;
+        used[i] = true;
+        Path chain = pool[i];
+        bool grew = true;
+        while (!near(chain.front(), chain.back()) && grew) {
+            grew = false;
+            for (size_t j = 0; j < pool.size(); ++j) {
+                if (used[j])
+                    continue;
+                const Path &q = pool[j];
+                if (near(chain.back(), q.front())) {
+                    chain.insert(chain.end(), q.begin() + 1, q.end());
+                } else if (near(chain.back(), q.back())) {
+                    chain.insert(chain.end(), q.rbegin() + 1, q.rend());
+                } else if (near(chain.front(), q.back())) {
+                    chain.insert(chain.begin(), q.begin(), q.end() - 1);
+                } else if (near(chain.front(), q.front())) {
+                    chain.insert(chain.begin(), q.rbegin(), q.rend() - 1);
+                } else {
+                    continue;
+                }
+                used[j] = true;
+                grew = true;
+            }
+        }
+        if (chain.size() >= 4 && near(chain.front(), chain.back())) {
+            chain.pop_back();
+            loops.push_back(std::move(chain));
+        } else if (openOut) {
+            openOut->push_back(std::move(chain));
+        }
+    }
+    return loops;
+}
+
 Path regularPolygon(const Point &c, double outerDiameter, int vertices, double rotationDeg)
 {
     Path out;

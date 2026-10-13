@@ -1,14 +1,21 @@
 // SPDX-License-Identifier: MIT
-// Estado del proyecto abierto: capas importadas y su presentación.
+// Estado del proyecto abierto: capas importadas, placa, colocación del diseño
+// y secuencia de operaciones de manufactura.
 #pragma once
 
 #include "ImportService.h"
+#include "ToolpathGraphics.h"
 
 #include "board/BoardSetup.h"
+#include "board/Placement.h"
+#include "cam/Operation.h"
 
 #include <QColor>
 #include <QList>
 #include <QObject>
+#include <QTransform>
+
+#include <memory>
 
 namespace adza::app {
 
@@ -21,16 +28,40 @@ struct LayerItem {
     bool visible = true;
 };
 
+enum class OpStatus {
+    NotGenerated,   ///< sin trayectorias
+    Generating,     ///< en cálculo
+    Ready,          ///< trayectorias al día
+    Stale,          ///< cambió algo de lo que depende: hay que regenerar
+};
+
+/// Una operación de la secuencia de fabricación. El orden de la lista es el
+/// orden de ejecución.
+struct OperationItem {
+    cam::OperationSpec spec;
+    std::shared_ptr<const cam::OperationResult> result;
+    std::shared_ptr<const ToolpathGraphics> graphics;
+    OpStatus status = OpStatus::NotGenerated;
+    quint64 revision = 0;   ///< aumenta con cada cambio de la especificación
+};
+
 /// Color por defecto de cada función de capa (vista sobre fondo oscuro).
 QColor defaultColor(layers::LayerFunction f);
 /// Orden de dibujo (mayor = encima).
 int drawOrder(layers::LayerFunction f);
+/// Color con el que se dibujan las trayectorias de cada tipo de operación.
+QColor operationColor(cam::OperationType t);
+const char *statusName(OpStatus s);
+
+/// geo::Transform2D → QTransform (misma convención: x' = a·x + b·y + tx).
+QTransform toQTransform(const geo::Transform2D &t);
 
 class ProjectModel : public QObject {
     Q_OBJECT
 public:
     explicit ProjectModel(QObject *parent = nullptr) : QObject(parent) {}
 
+    // --- Capas ----------------------------------------------------------------
     const QList<LayerItem> &layers() const { return layers_; }
     int count() const { return static_cast<int>(layers_.size()); }
     const LayerItem &at(int i) const { return layers_[i]; }
@@ -46,43 +77,79 @@ public:
     /// personalizó).
     void setFunction(int index, layers::LayerFunction f);
 
-    /// Caja que contiene todas las capas visibles (mm).
+    /// Cajas en coordenadas COLOCADAS (tras rotar/desplazar el diseño).
     QRectF visibleBounds() const;
-    /// Caja de todas las capas.
     QRectF allBounds() const;
-
+    QRectF placedBounds(int index) const;
     /// Índices ordenados para dibujar (de abajo arriba).
     QList<int> drawingOrder() const;
 
     // --- Placa --------------------------------------------------------------
     const board::BoardSetup &board() const { return board_; }
     void setBoard(const board::BoardSetup &b);
-    /// Caja del diseño: la del contorno de placa si existe; si no, la de todas
-    /// las capas.
+    /// Caja del diseño (colocado): la del contorno de placa (línea central)
+    /// si existe; si no, la de todas las capas.
     QRectF designBounds() const;
     bool hasOutline() const;
-    /// ¿Se fabrica esta capa con la configuración actual? (p. ej. el cobre de
-    /// la cara no usada en una placa de una cara no se fabrica).
     bool isFabricated(int index) const;
     QString notFabricatedReason(int index) const;
+
+    // --- Transformaciones del diseño (no son operaciones) -----------------
+    const board::DesignPlacement &placement() const { return placement_; }
+    /// Cambia la colocación. Devuelve false si está bloqueada (salvo que solo
+    /// se cambie el propio bloqueo).
+    bool setPlacement(const board::DesignPlacement &p);
+    QTransform placementTransform() const { return toQTransform(placement_.transform()); }
+    /// Centro del diseño en coordenadas del ARCHIVO (pivote de rotación).
+    QPointF unplacedDesignCenter() const;
+
+    // --- Operaciones de manufactura (secuencia ordenada) -------------------
+    const QList<OperationItem> &operations() const { return ops_; }
+    int operationCount() const { return static_cast<int>(ops_.size()); }
+    const OperationItem &operation(int i) const { return ops_[i]; }
+    int addOperation(const cam::OperationSpec &spec);
+    int duplicateOperation(int i);
+    void removeOperation(int i);
+    /// Mueve la operación `from` a la posición `to` (orden de ejecución).
+    void moveOperation(int from, int to);
+    void setOperationSpec(int i, const cam::OperationSpec &spec);
+    void setOperationEnabled(int i, bool enabled);
+    void markGenerating(int i);
+    /// Guarda el resultado si la especificación no cambió mientras se calculaba.
+    bool setOperationResult(int i, quint64 revision, std::shared_ptr<const cam::OperationResult> r,
+                            std::shared_ptr<const ToolpathGraphics> g = nullptr);
+    int indexOfOperation(const std::string &id) const;
+    /// Revisión de la secuencia (orden arriesgado, volteos innecesarios…).
+    Diagnostics sequenceDiagnostics() const;
 
     // --- Estado del documento ---------------------------------------------
     bool isModified() const { return modified_; }
     void setModified(bool m);
     QString filePath() const { return filePath_; }
     void setFilePath(const QString &p) { filePath_ = p; }
-    /// Reemplaza todo el contenido (al abrir un proyecto).
-    void reset(const QList<LayerItem> &layers, const board::BoardSetup &b);
+    /// Reemplaza todo el contenido (al abrir un proyecto o crear uno nuevo).
+    void reset(const QList<LayerItem> &layers, const board::BoardSetup &b,
+               const board::DesignPlacement &placement = {}, const QList<cam::OperationSpec> &ops = {});
 
 signals:
     void layersReset();
     void layerChanged(int index);
     void boardChanged();
+    void placementChanged();
+    void operationsChanged();          ///< estructura de la secuencia (añadir, quitar, mover)
+    void operationChanged(int index);  ///< especificación, estado o resultado
     void modifiedChanged(bool modified);
 
 private:
+    void recomputePlacedBounds();
+    void invalidateOperations();
+
     QList<LayerItem> layers_;
+    QList<QRectF> placedBounds_;
+    QList<QRectF> placedCenterline_;
     board::BoardSetup board_;
+    board::DesignPlacement placement_;
+    QList<OperationItem> ops_;
     bool modified_ = false;
     QString filePath_;
 };

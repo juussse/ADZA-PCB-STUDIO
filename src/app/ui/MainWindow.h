@@ -21,6 +21,8 @@ class QTreeWidget;
 namespace adza::app {
 
 class BoardSetupPanel;
+class DesignTransformPanel;
+class OperationsPage;
 class LayerPanel;
 class PcbViewer3D;
 class ToolLibraryStore;
@@ -52,6 +54,7 @@ public:
     bool openProject(const QString &path);
     bool saveProjectAs(const QString &path);
     ProjectModel *model() const { return model_; }
+    OperationsPage *operationsPage() const { return opsPage_; }
 
 signals:
     void importFinished();
@@ -94,7 +97,9 @@ private:
     QStackedWidget *viewStack_;
     BoardSetupPanel *boardPanel_;
     std::unique_ptr<ToolLibraryStore> toolStore_;
-    QTreeWidget *toolSummary_;
+    QTreeWidget *toolSummary_ = nullptr;
+    OperationsPage *opsPage_ = nullptr;
+    DesignTransformPanel *transformPanel_ = nullptr;
     QAction *actViewTop_ = nullptr;
     QAction *actViewBottom_ = nullptr;
     QAction *actView3D_ = nullptr;

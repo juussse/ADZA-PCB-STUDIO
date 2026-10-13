@@ -93,6 +93,22 @@ Path stadium(const Point &a, const Point &b, double r, double tol = kDefaultArcT
 Path regularPolygon(const Point &center, double outerDiameter, int vertices,
                     double rotationDeg);
 
+/// Separa un conjunto de polígonos en islas: cada isla es un contorno
+/// exterior con sus agujeros (y lo que haya dentro de ellos queda como otra isla).
+std::vector<Paths> splitIslands(const Paths &region);
+
+/// Recorta polilíneas ABIERTAS contra una región cerrada (intersección).
+/// Para recortar un contorno cerrado como trazo, repita su primer punto al final.
+Paths clipOpen(const Paths &lines, const Paths &region);
+
+/// Une polilíneas cuyos extremos coinciden (tolerancia `tol`) en lazos
+/// cerrados. Devuelve los lazos cerrados; las cadenas que no cierran se
+/// devuelven en `open`.
+Paths joinIntoLoops(const Paths &polylines, double tol, Paths *open = nullptr);
+
+/// Longitud de una polilínea (abierta).
+double length(const Path &p);
+
 /// Envolvente convexa (Andrew monotone chain), orientación antihoraria.
 Path convexHull(std::vector<Point> pts);
 

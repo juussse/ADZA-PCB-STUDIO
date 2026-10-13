@@ -7,6 +7,8 @@
 #include "ui/MachineProfileDialog.h"
 #include "ui/MainWindow.h"
 #include "ui/ToolLibraryDialog.h"
+#include "ui/OperationsPage.h"
+#include "ui/DesignTransformPanel.h"
 #include "services/ProjectModel.h"
 #include "services/ToolLibraryStore.h"
 
@@ -197,6 +199,101 @@ TEST_CASE("Ventana principal: placa, vistas y proyecto .adza")
     CHECK(w2.model()->board().sides == board::Sides::Double);
     CHECK(w2.model()->board().thickness == doctest::Approx(0.8));
     CHECK_FALSE(w2.model()->isModified());
+    m->setModified(false);
+}
+
+TEST_CASE("Operaciones: secuencia ordenada, generación en segundo plano y proyecto")
+{
+    QTemporaryDir tmp;
+    auto write = [](const QString &f, const char *c) {
+        QFile o(f);
+        REQUIRE(o.open(QIODevice::WriteOnly));
+        o.write(c);
+    };
+    const QString bot = tmp.path() + "/p-B_Cu.gbr", edge = tmp.path() + "/p-Edge_Cuts.gbr", drl = tmp.path() + "/p-PTH.drl";
+    write(bot, "%TF.FileFunction,Copper,L2,Bot*%\n%FSLAX26Y26*%\n%MOMM*%\n%ADD10R,2X2*%\n%ADD11C,0.4*%\nD10*\n"
+               "X8000000Y10000000D03*\nX22000000Y10000000D03*\nD11*\nX8000000Y10000000D02*\nX22000000Y10000000D01*\nM02*\n");
+    write(edge, "%TF.FileFunction,Profile,NP*%\n%FSLAX26Y26*%\n%MOMM*%\n%ADD10C,0.1*%\nD10*\nG01*\nX0Y0D02*\n"
+                "X30000000Y0D01*\nX30000000Y20000000D01*\nX0Y20000000D01*\nX0Y0D01*\nM02*\n");
+    write(drl, "M48\nMETRIC\nT1C0.8\n%\nT1\nX8.0Y10.0\nX22.0Y10.0\nM30\n");
+
+    MainWindow w;
+    w.show();
+    QEventLoop loop;
+    QObject::connect(&w, &MainWindow::importFinished, &loop, &QEventLoop::quit);
+    QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+    w.importPaths({bot, edge, drl});
+    loop.exec();
+    auto *m = w.model();
+    REQUIRE(m->count() == 3);
+
+    // Transformación del diseño: girar 90° (no crea ninguna operación)
+    auto *rot = w.findChild<QPushButton *>("rotarIzquierda");
+    REQUIRE(rot);
+    rot->click();
+    CHECK(m->placement().rotationDeg == doctest::Approx(90));
+    CHECK(m->operationCount() == 0);
+    CHECK(m->designBounds().width() == doctest::Approx(20.0));
+    // El material se reajusta al diseño girado
+    auto b = m->board();
+    geo::BBox d;
+    d.extend(geo::Point(m->designBounds().left(), m->designBounds().top()));
+    d.extend(geo::Point(m->designBounds().right(), m->designBounds().bottom()));
+    b.fitStockTo(d);
+    m->setBoard(b);
+
+    auto *page = w.operationsPage();
+    REQUIRE(page);
+    page->addOperation(cam::OperationType::Contour);
+    page->addOperation(cam::OperationType::Isolation);
+    page->addOperation(cam::OperationType::Drilling);
+    REQUIRE(m->operationCount() == 3);
+    // El contorneado va primero: la revisión de la secuencia lo advierte
+    auto *info = w.findChild<QLabel *>("revisionSecuencia");
+    CHECK(info->text().contains("contorneado"));
+    // Subir la perforación dos veces y bajar el contorneado al final
+    page->selectOperation(2);
+    page->moveSelected(-1);
+    page->moveSelected(-1);
+    CHECK(m->operation(0).spec.type == cam::OperationType::Drilling);
+    page->selectOperation(1);
+    page->moveSelected(+1);
+    CHECK(m->operation(2).spec.type == cam::OperationType::Contour);
+    CHECK(info->text().contains("sin observaciones"));
+    auto *tree = w.findChild<QTreeWidget *>("secuencia");
+    CHECK(tree->topLevelItem(0)->text(0) == "1");
+    CHECK(tree->topLevelItem(2)->text(1).contains("Contorneado"));
+
+    QEventLoop gen;
+    QObject::connect(page, &OperationsPage::generationFinished, &gen, &QEventLoop::quit);
+    QTimer::singleShot(30000, &gen, &QEventLoop::quit);
+    page->generateAll();
+    gen.exec();
+    CHECK_FALSE(page->isBusy());
+    for (int i = 0; i < 3; ++i) {
+        INFO(m->operation(i).spec.name);
+        CHECK(m->operation(i).status == OpStatus::Ready);
+        REQUIRE(m->operation(i).result);
+        CHECK(m->operation(i).graphics);
+    }
+    CHECK(m->operation(1).result->ok());   // aislamiento
+    CHECK(m->operation(2).result->ok());   // contorneado
+    // Cambiar la colocación invalida las trayectorias
+    rot->click();
+    CHECK(m->operation(1).status == OpStatus::Stale);
+
+    // Captura de la pestaña (sin fallos al dibujar las trayectorias)
+    w.showTab(MainWindow::TabOperations);
+    w.grab();
+
+    const QString proj = tmp.path() + "/ops.adza";
+    REQUIRE(w.saveProjectAs(proj));
+    MainWindow w2;
+    REQUIRE(w2.openProject(proj));
+    REQUIRE(w2.model()->operationCount() == 3);
+    CHECK(w2.model()->operation(0).spec.type == cam::OperationType::Drilling);
+    CHECK(w2.model()->operation(2).spec.type == cam::OperationType::Contour);
+    CHECK(w2.model()->placement().rotationDeg == doctest::Approx(180));
     m->setModified(false);
 }
 

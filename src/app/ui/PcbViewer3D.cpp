@@ -74,6 +74,9 @@ PcbViewer3D::PcbViewer3D(ProjectModel *model, QWidget *parent) : QWidget(parent)
     connect(model_, &ProjectModel::layersReset, this, refit);
     connect(model_, &ProjectModel::layerChanged, this, [this](int) { update(); });
     connect(model_, &ProjectModel::boardChanged, this, [this] { update(); });
+    connect(model_, &ProjectModel::placementChanged, this, [this] { update(); });
+    connect(model_, &ProjectModel::operationChanged, this, [this](int) { update(); });
+    connect(model_, &ProjectModel::operationsChanged, this, [this] { update(); });
 }
 
 QRectF PcbViewer3D::boardRect() const
@@ -196,7 +199,7 @@ void PcbViewer3D::paintEvent(QPaintEvent *)
                     || side == layers::Side::Inner)
                     continue;
                 p.save();
-                p.setTransform(T);
+                p.setTransform(model_->placementTransform() * T);
                 p.setOpacity(model_->isFabricated(i) ? std::max(0.85, l.opacity) : 0.15);
                 if (!l.source.fill.isEmpty()) {
                     if (layers::isDrill(l.function)) {
@@ -212,6 +215,25 @@ void PcbViewer3D::paintEvent(QPaintEvent *)
                     p.setBrush(Qt::NoBrush);
                     p.drawPath(l.source.hairlines);
                 }
+                p.restore();
+            }
+            // Trayectorias de las operaciones de la cara visible
+            const auto visSide = fromBelow ? board::MachiningSide::Bottom : board::MachiningSide::Top;
+            for (const auto &op : model_->operations()) {
+                if (!op.graphics || !op.spec.enabled)
+                    continue;
+                const bool through = op.spec.type == cam::OperationType::Drilling
+                                  || op.spec.type == cam::OperationType::Contour;
+                if (op.spec.side != visSide && !through)
+                    continue;
+                p.save();
+                p.setTransform(T);
+                QPen pen(operationColor(op.spec.type), 1.0);
+                pen.setCosmetic(true);
+                p.setPen(pen);
+                p.setBrush(Qt::NoBrush);
+                p.drawPath(op.graphics->cuts);
+                p.drawPath(op.graphics->drills);
                 p.restore();
             }
         }

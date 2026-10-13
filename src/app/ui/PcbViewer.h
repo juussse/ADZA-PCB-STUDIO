@@ -30,6 +30,13 @@ public:
     void setShowMachineArea(bool on);
     void setTool(Tool t);
     void setViewSide(ViewSide s);
+    /// Trayectorias de las operaciones
+    void setShowOperations(bool on);
+    void setSelectedOperation(int index);
+    void setOnlySelectedOperation(bool on);
+    void setShowToolWidth(bool on);
+    /// Factor de opacidad de las capas (p. ej. 0.45 para resaltar trayectorias).
+    void setLayerDimming(double factor);
     ViewSide viewSide() const { return side_; }
     Tool tool() const { return tool_; }
 
@@ -43,6 +50,7 @@ public slots:
     void zoomBy(double factor);
 
 signals:
+    void viewSideChanged(ViewSide side);
     void cursorMoved(const QPointF &worldMm);
     void cursorLeft();
     void measurementChanged(const QString &text);
@@ -64,6 +72,7 @@ private:
     void drawStock(QPainter &p);
     double mirror() const { return side_ == ViewSide::Bottom ? -1.0 : 1.0; }
     void drawLayers(QPainter &p);
+    void drawOperations(QPainter &p);
     void drawMeasurement(QPainter &p);
     void drawOverlay(QPainter &p);
     void zoomAt(const QPointF &screen, double factor);
@@ -76,6 +85,11 @@ private:
     bool showMachineArea_ = true;
     Tool tool_ = Tool::Pan;
     ViewSide side_ = ViewSide::Top;
+    bool showOps_ = true;
+    int selectedOp_ = -1;
+    bool onlySelected_ = false;
+    bool showToolWidth_ = false;
+    double layerDim_ = 1.0;
 
     double scale_ = 3.0;          // px/mm
     QPointF origin_{60, 400};     // posición en pantalla del origen (0,0) del mundo

@@ -1,0 +1,419 @@
+// SPDX-License-Identifier: MIT
+// Pruebas del motor CAM con geometrías sintéticas de resultado conocido.
+#include <doctest.h>
+
+#include "board/Placement.h"
+#include "cam/Operation.h"
+
+#include <cmath>
+#include <set>
+
+using namespace adza;
+using namespace adza::cam;
+using geo::Path;
+using geo::Paths;
+using geo::Point;
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+int count(const Diagnostics &d, Severity s)
+{
+    int n = 0;
+    for (const auto &x : d)
+        n += x.severity == s;
+    return n;
+}
+
+/// Distancia de un punto a un rectángulo (0 dentro).
+double distToRect(const Point &p, const geo::BBox &r)
+{
+    const double dx = std::max({r.minX - p.x, 0.0, p.x - r.maxX});
+    const double dy = std::max({r.minY - p.y, 0.0, p.y - r.maxY});
+    return std::hypot(dx, dy);
+}
+
+geo::BBox rectBox(double cx, double cy, double w, double h)
+{
+    geo::BBox b;
+    b.extend(Point(cx - w / 2, cy - h / 2));
+    b.extend(Point(cx + w / 2, cy + h / 2));
+    return b;
+}
+
+CamContext baseContext()
+{
+    CamContext c;
+    c.board.stockOrigin = Point(0., 0.);
+    c.board.stockWidth = 40;
+    c.board.stockHeight = 30;
+    c.board.stockDefined = true;
+    c.board.thickness = 1.6;
+    c.machine = machine::genmitsu3020ProMaxV2();
+    c.library = tools::defaultToolLibrary();
+    c.arcTolerance = 0.002;
+    return c;
+}
+
+tools::Tool endmill(double dia)
+{
+    tools::Tool t;
+    t.id = tools::newToolId();
+    t.name = "recta " + std::to_string(dia);
+    t.type = tools::ToolType::EndMill;
+    t.diameter = dia;
+    t.fluteLength = 6;
+    t.cutDepth = 0.1;
+    t.stepDown = 0.1;
+    t.feedXY = 100;
+    t.feedZ = 30;
+    t.spindleRpm = 10000;
+    return t;
+}
+
+OperationSpec spec(OperationType type, const tools::Tool &t)
+{
+    OperationSpec s;
+    s.id = "op";
+    s.name = operationTypeName(type);
+    s.type = type;
+    s.tool = t;
+    s.hasTool = true;
+    s.side = board::MachiningSide::Top;
+    return s;
+}
+
+} // namespace
+
+TEST_CASE("Colocación del diseño y transformación de mecanizado por cara")
+{
+    board::DesignPlacement pl;
+    pl.pivot = Point(10., 10.);
+    pl.rotationDeg = 90;
+    pl.offsetX = 5;
+    const Point p = pl.transform().apply(Point(20., 10.));
+    CHECK(p.x == doctest::Approx(15.0)); // (10,20) + (5,0)
+    CHECK(p.y == doctest::Approx(20.0));
+    CHECK_FALSE(pl.transform().isReflection());
+
+    board::BoardSetup b;
+    b.stockOrigin = Point(10., 20.);
+    b.stockWidth = 40;
+    b.stockHeight = 30;
+    const auto top = board::machiningTransform(b, board::MachiningSide::Top);
+    CHECK(top.apply(Point(10., 20.)).x == doctest::Approx(0));
+    const auto bot = board::machiningTransform(b, board::MachiningSide::Bottom);
+    CHECK(bot.isReflection());
+    // Volteo alrededor de Y: la esquina inferior izquierda pasa a la derecha
+    const Point q = bot.apply(Point(15., 25.));
+    CHECK(q.x == doctest::Approx(35.0));
+    CHECK(q.y == doctest::Approx(5.0));
+    // El material sigue ocupando [0, ancho] × [0, alto]
+    const Point c1 = bot.apply(Point(10., 20.)), c2 = bot.apply(Point(50., 50.));
+    CHECK(std::min(c1.x, c2.x) == doctest::Approx(0));
+    CHECK(std::max(c1.x, c2.x) == doctest::Approx(40));
+    b.flipAxis = board::FlipAxis::AroundX;
+    const Point r = board::machiningTransform(b, board::MachiningSide::Bottom).apply(Point(15., 25.));
+    CHECK(r.x == doctest::Approx(5.0));
+    CHECK(r.y == doctest::Approx(25.0));
+}
+
+TEST_CASE("Utilidades geométricas: islas, recorte de polilíneas, unión de contornos")
+{
+    Paths ring = geo::subtract({geo::rectangle(Point(0., 0.), 10, 10)}, {geo::rectangle(Point(0., 0.), 6, 6)});
+    Paths withInner = geo::unite(ring, {geo::rectangle(Point(0., 0.), 2, 2)});
+    CHECK(geo::splitIslands(withInner).size() == 2);
+
+    Paths cut = geo::clipOpen({{Point(-5., 5.), Point(15., 5.)}}, {geo::rectangle(Point(5., 5.), 10, 10)});
+    REQUIRE(cut.size() == 1);
+    CHECK(geo::length(cut[0]) == doctest::Approx(10.0));
+
+    // Rectángulo dibujado como 4 segmentos sueltos, en desorden y algunos invertidos
+    Paths segs = {{Point(10., 0.), Point(10., 5.)}, {Point(0., 0.), Point(10., 0.)},
+                  {Point(0., 5.), Point(0., 0.)}, {Point(0., 5.), Point(10., 5.)},
+                  {Point(20., 20.), Point(25., 25.)}};
+    Paths open;
+    Paths loops = geo::joinIntoLoops(segs, 0.01, &open);
+    REQUIRE(loops.size() == 1);
+    CHECK(std::fabs(geo::area(loops)) == doctest::Approx(50.0));
+    CHECK(open.size() == 1);
+}
+
+TEST_CASE("Aislamiento: contornos a la distancia exacta y multipasada")
+{
+    auto ctx = baseContext();
+    const auto a = rectBox(10, 15, 4, 4), b = rectBox(30, 15, 4, 4);
+    ctx.copperTop = {geo::rectangle(Point(10., 15.), 4, 4), geo::rectangle(Point(30., 15.), 4, 4)};
+    auto s = spec(OperationType::Isolation, endmill(0.8));
+    s.passes = 1;
+    auto r = generateOperation(s, ctx);
+    REQUIRE(r.ok());
+    REQUIRE(r.toolpaths.size() == 1);
+    const auto &tp = r.toolpaths[0];
+    CHECK(tp.chains.size() == 2);
+    for (const auto &c : tp.chains) {
+        CHECK(c.closed);
+        for (const auto &p : c.pts) {
+            const double d = std::min(distToRect(Point(p.x, p.y), a), distToRect(Point(p.x, p.y), b));
+            CHECK(d == doctest::Approx(0.4).epsilon(0.01));
+            CHECK(p.z == doctest::Approx(-0.1));
+        }
+    }
+    CHECK(r.conflictRegions.empty());
+    CHECK(r.stats.cutLength == doctest::Approx(2 * (16 + 2 * kPi * 0.4)).epsilon(0.01));
+    CHECK(r.stats.estimatedSeconds > 0);
+
+    s.passes = 3;
+    s.overlap = 0.5;
+    auto r3 = generateOperation(s, ctx);
+    CHECK(r3.toolpaths[0].chains.size() == 6);
+    double maxD = 0;
+    for (const auto &c : r3.toolpaths[0].chains)
+        for (const auto &p : c.pts)
+            maxD = std::max(maxD, std::min(distToRect(Point(p.x, p.y), a), distToRect(Point(p.x, p.y), b)));
+    CHECK(maxD == doctest::Approx(0.4 + 2 * 0.4).epsilon(0.01)); // radio + 2 pasos de 0.4
+}
+
+TEST_CASE("Aislamiento: detecta dónde la herramienta no cabe")
+{
+    auto ctx = baseContext();
+    // Separación de 0.5 mm con una fresa de 0.8 mm
+    ctx.copperTop = {geo::rectangle(Point(10., 15.), 4, 4), geo::rectangle(Point(14.5, 15.), 4, 4)};
+    auto r = generateOperation(spec(OperationType::Isolation, endmill(0.8)), ctx);
+    REQUIRE_FALSE(r.conflictRegions.empty());
+    const auto cb = geo::bounds(r.conflictRegions);
+    CHECK(cb.minX < 12.5); // entre los dos cuadrados (x de 12 a 12.5)
+    CHECK(cb.maxX > 12.0);
+    CHECK(count(r.diagnostics, Severity::Warning) >= 1);
+
+    // Con 0.4 mm sí cabe
+    auto r2 = generateOperation(spec(OperationType::Isolation, endmill(0.4)), ctx);
+    CHECK(r2.conflictRegions.empty());
+}
+
+TEST_CASE("Aislamiento con fresa en V usa el ancho a la profundidad")
+{
+    auto ctx = baseContext();
+    ctx.copperTop = {geo::rectangle(Point(20., 15.), 4, 4)};
+    tools::Tool v = ctx.library[0]; // V 30° punta 0.1
+    REQUIRE(v.type == tools::ToolType::VBit);
+    auto s = spec(OperationType::Isolation, v);
+    s.depth = 0.1;
+    auto r = generateOperation(s, ctx);
+    REQUIRE(r.ok());
+    const double w = v.effectiveWidthAt(0.1);
+    for (const auto &p : r.toolpaths[0].chains[0].pts)
+        CHECK(distToRect(Point(p.x, p.y), rectBox(20, 15, 4, 4)) == doctest::Approx(w / 2).epsilon(0.01));
+}
+
+TEST_CASE("Vaciado: cubre la región, no toca el cobre y estima el residuo de las esquinas")
+{
+    auto ctx = baseContext();
+    ctx.copperTop = {geo::rectangle(Point(20., 15.), 4, 4)};
+    auto s = spec(OperationType::Clearing, endmill(2.0));
+    s.overlap = 0.4;
+    auto r = generateOperation(s, ctx);
+    REQUIRE(r.ok());
+    const auto swept = sweptArea(r.toolpaths[0], 0.002);
+    // No invade el cobre
+    CHECK(std::fabs(geo::area(geo::intersect(swept, ctx.copperTop))) < 0.01);
+    // No sale del material
+    CHECK(r.outOfBounds.empty());
+    // Residuo: las 4 esquinas de 90° del material, r²(1−π/4) cada una
+    CHECK(std::fabs(geo::area(r.residualRegions)) == doctest::Approx(4 * (1 - kPi / 4)).epsilon(0.08));
+}
+
+TEST_CASE("Perforación: asignación de brocas, agujeros sin broca y fresado de agujeros grandes")
+{
+    auto ctx = baseContext();
+    ctx.holes = {{Point(5., 5.), 0.8, 1},  {Point(10., 5.), 0.8, 1}, {Point(15., 5.), 0.81, 1},
+                 {Point(20., 5.), 1.0, 1}, {Point(25., 5.), 0.9, 1}, {Point(30., 15.), 3.0, 2}};
+    OperationSpec s;
+    s.type = OperationType::Drilling;
+    s.name = "Perforación";
+    s.hasTool = false;
+    auto r = generateOperation(s, ctx);
+    CHECK(count(r.diagnostics, Severity::Error) == 2); // Ø0.9 y Ø3.0 sin broca
+    int drilled = 0;
+    for (const auto &tp : r.toolpaths) {
+        drilled += static_cast<int>(tp.drills.size());
+        for (const auto &h : tp.drills)
+            CHECK(h.depth == doctest::Approx(1.6 + 0.3));
+    }
+    CHECK(drilled == 4);
+
+    // Con una fresa de 0.8 los dos restantes se fresan
+    s.tool = endmill(0.8);
+    s.tool.fluteLength = 6;
+    s.tool.stepDown = 0.5;
+    s.hasTool = true;
+    auto r2 = generateOperation(s, ctx);
+    CHECK(r2.ok());
+    const Toolpath *milled = nullptr;
+    for (const auto &tp : r2.toolpaths)
+        if (tp.tool.type == tools::ToolType::EndMill)
+            milled = &tp;
+    REQUIRE(milled);
+    // Agujero de 3 mm: círculo de radio 1.5 − 0.4 = 1.1 alrededor de (30,15)
+    bool found = false;
+    for (const auto &c : milled->chains) {
+        const auto &p = c.pts.front();
+        const double d = std::hypot(p.x - 30, p.y - 15);
+        if (std::fabs(d - 1.1) < 0.01)
+            found = true;
+    }
+    CHECK(found);
+
+    // Solo no metalizados
+    s.includePlated = false;
+    auto r3 = generateOperation(s, ctx);
+    int n = 0;
+    for (const auto &tp : r3.toolpaths)
+        n += static_cast<int>(tp.drills.size()) + static_cast<int>(tp.chains.size() > 0);
+    CHECK(n == 1);
+}
+
+TEST_CASE("Contorneado: compensación de radio, pasadas por profundidad y pestañas")
+{
+    auto ctx = baseContext();
+    ctx.outlineRegion = {geo::rectangle(Point(20., 15.), 30, 20)};
+    ctx.hasOutline = true;
+    auto t = endmill(2.0);
+    t.stepDown = 0.4;
+    auto s = spec(OperationType::Contour, t);
+    s.tabCount = 4;
+    s.tabHeight = 0.6;
+    s.breakthrough = 0.3;
+    auto r = generateOperation(s, ctx);
+    REQUIRE(r.ok());
+    const auto &tp = r.toolpaths[0];
+    // Un único lazo exterior recorrido en 5 pasadas (1.9 mm en pasos ≤ 0.4) sin retraer
+    REQUIRE(tp.chains.size() == 1);
+    const auto b = tp.bounds();
+    CHECK(b.width() == doctest::Approx(32.0).epsilon(1e-3));
+    CHECK(b.height() == doctest::Approx(22.0).epsilon(1e-3));
+    std::set<long> levelsSeen;
+    int atTab = 0;
+    for (const auto &p : tp.chains[0].pts) {
+        levelsSeen.insert(std::lround(p.z * 100));
+        atTab += std::fabs(p.z + 1.0) < 1e-9;
+    }
+    // Niveles −0.38, −0.76, −1.14, −1.52, −1.90 y la parte superior de la pestaña −1.00
+    CHECK(levelsSeen.count(-38) == 1);
+    CHECK(levelsSeen.count(-190) == 1);
+    CHECK(levelsSeen.count(-100) == 1);
+    CHECK(atTab >= 3 * 4 * 2); // 3 pasadas con pestañas × 4 pestañas × 2 bordes
+    // Una sola penetración en las estadísticas
+    CHECK(r.stats.plunges == 1);
+    CHECK(tp.maxDepth() == doctest::Approx(1.9));
+
+    // Sin pestañas: aviso
+    s.tabCount = 0;
+    auto r0 = generateOperation(s, ctx);
+    CHECK(count(r0.diagnostics, Severity::Warning) >= 1);
+
+    // Contorno que ocupa todo el material: la envolvente sale → error
+    ctx.outlineRegion = ctx.stockRegion();
+    auto bad = generateOperation(s, ctx);
+    CHECK_FALSE(bad.ok());
+    CHECK_FALSE(bad.outOfBounds.empty());
+
+    // Sin contorno: error
+    ctx.hasOutline = false;
+    CHECK_FALSE(generateOperation(s, ctx).ok());
+}
+
+TEST_CASE("Láser: expone solo lo que se corroe y respeta el cobre")
+{
+    auto ctx = baseContext();
+    ctx.copperTop = {geo::rectangle(Point(20., 15.), 6, 4)};
+    tools::Tool laser;
+    for (const auto &t : ctx.library)
+        if (t.type == tools::ToolType::Laser)
+            laser = t;
+    REQUIRE(laser.type == tools::ToolType::Laser);
+    auto s = spec(OperationType::LaserExpose, laser);
+    s.overlap = 0.3;
+    auto r = generateOperation(s, ctx);
+    REQUIRE(r.ok());
+    const auto &tp = r.toolpaths[0];
+    CHECK(tp.repeat == laser.laserPasses);
+    // Ningún punto del láser invade el cobre (centro a ≥ spot/2 del cobre)
+    const auto cu = rectBox(20, 15, 6, 4);
+    double minD = 1e9;
+    for (const auto &c : tp.chains)
+        for (const auto &p : c.pts)
+            minD = std::min(minD, distToRect(Point(p.x, p.y), cu));
+    CHECK(minD >= laser.tipDiameter / 2 - 1e-3);
+    // Lo expuesto cubre casi todo lo que debe corroerse
+    const double target = 40 * 30 - 24;
+    const double exposed = std::fabs(geo::area(sweptArea(tp, 0.01)));
+    CHECK(exposed == doctest::Approx(target).epsilon(0.01));
+    CHECK(std::fabs(geo::area(geo::intersect(sweptArea(tp, 0.01), ctx.copperTop))) < 0.05);
+
+    // Modo anillos
+    s.laserMode = LaserMode::Rings;
+    s.laserRings = 4;
+    auto rr = generateOperation(s, ctx);
+    REQUIRE(rr.ok());
+    CHECK(rr.toolpaths[0].chains.size() == 4);
+
+    // Herramienta incompatible
+    auto wrong = spec(OperationType::LaserExpose, endmill(1.0));
+    CHECK_FALSE(generateOperation(wrong, ctx).ok());
+}
+
+TEST_CASE("Validaciones comunes")
+{
+    auto ctx = baseContext();
+    ctx.copperTop = {geo::rectangle(Point(20., 15.), 4, 4)};
+    // Broca en aislamiento: incompatible
+    tools::Tool drill;
+    for (const auto &t : ctx.library)
+        if (t.type == tools::ToolType::Drill)
+            drill = t;
+    CHECK_FALSE(generateOperation(spec(OperationType::Isolation, drill), ctx).ok());
+    // Profundidad que atraviesa la placa
+    auto s = spec(OperationType::Isolation, endmill(0.8));
+    s.depth = 2.0;
+    CHECK_FALSE(generateOperation(s, ctx).ok());
+    // Material sin definir
+    auto c2 = ctx;
+    c2.board.stockDefined = false;
+    CHECK_FALSE(generateOperation(spec(OperationType::Isolation, endmill(0.8)), c2).ok());
+    // Cara sin cobre
+    auto s3 = spec(OperationType::Isolation, endmill(0.8));
+    s3.side = board::MachiningSide::Bottom;
+    CHECK_FALSE(generateOperation(s3, ctx).ok());
+    // Todos los generadores registrados
+    CHECK(operationRegistry().size() == 5);
+    CHECK(isCompatible(OperationType::Contour, tools::ToolType::EndMill));
+    CHECK_FALSE(isCompatible(OperationType::Contour, tools::ToolType::Laser));
+}
+
+TEST_CASE("Secuencia de operaciones")
+{
+    auto lib = tools::defaultToolLibrary();
+    auto iso = defaultSpec(OperationType::Isolation, lib, board::MachiningSide::Bottom);
+    auto drill = defaultSpec(OperationType::Drilling, lib, board::MachiningSide::Bottom);
+    auto contour = defaultSpec(OperationType::Contour, lib, board::MachiningSide::Bottom);
+    CHECK(iso.hasTool);
+    CHECK(contour.tool.type == tools::ToolType::EndMill);
+
+    auto warns = [](const Diagnostics &d) { return count(d, Severity::Warning); };
+    CHECK(warns(checkSequence({drill, iso, contour})) == 0);
+    // Contorneado antes que el aislamiento
+    CHECK(warns(checkSequence({contour, iso, drill})) == 1);
+    // Contorneado desactivado: sin aviso
+    auto off = contour;
+    off.enabled = false;
+    CHECK(warns(checkSequence({off, iso, drill})) == 0);
+    // Cambios de cara innecesarios
+    auto isoTop = defaultSpec(OperationType::Isolation, lib, board::MachiningSide::Top);
+    auto drillTop = defaultSpec(OperationType::Drilling, lib, board::MachiningSide::Top);
+    CHECK(warns(checkSequence({isoTop, iso, drillTop, contour})) >= 1);
+    // Láser y fresado en la misma cara
+    auto laser = defaultSpec(OperationType::LaserExpose, lib, board::MachiningSide::Bottom);
+    CHECK(warns(checkSequence({laser, iso})) == 1);
+}

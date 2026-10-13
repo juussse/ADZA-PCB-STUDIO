@@ -2,6 +2,7 @@
 #include "ProjectFile.h"
 
 #include "ArchiveReader.h"
+#include "ToolLibraryStore.h"
 
 #include <QDateTime>
 #include <QFile>
@@ -15,6 +16,7 @@
 namespace adza::app {
 
 using namespace adza::board;
+using board::MachiningSide;
 
 namespace {
 
@@ -78,6 +80,110 @@ BoardSetup boardFromJson(const QJsonObject &o)
     return b;
 }
 
+QJsonObject placementToJson(const DesignPlacement &p)
+{
+    return QJsonObject{{"rotationDeg", p.rotationDeg}, {"pivotX", p.pivot.x},     {"pivotY", p.pivot.y},
+                       {"pivotSet", p.pivotSet},       {"offsetX", p.offsetX},     {"offsetY", p.offsetY},
+                       {"locked", p.locked}};
+}
+
+DesignPlacement placementFromJson(const QJsonObject &o)
+{
+    DesignPlacement p;
+    p.rotationDeg = o.value("rotationDeg").toDouble(0);
+    p.pivot = geo::Point(o.value("pivotX").toDouble(0), o.value("pivotY").toDouble(0));
+    p.pivotSet = o.value("pivotSet").toBool(false);
+    p.offsetX = o.value("offsetX").toDouble(0);
+    p.offsetY = o.value("offsetY").toDouble(0);
+    p.locked = o.value("locked").toBool(false);
+    return p;
+}
+
+namespace {
+const char *opKey(cam::OperationType t)
+{
+    switch (t) {
+    case cam::OperationType::Isolation: return "isolation";
+    case cam::OperationType::Clearing: return "clearing";
+    case cam::OperationType::Drilling: return "drilling";
+    case cam::OperationType::Contour: return "contour";
+    case cam::OperationType::LaserExpose: return "laser";
+    }
+    return "isolation";
+}
+} // namespace
+
+QJsonObject operationToJson(const cam::OperationSpec &s)
+{
+    return QJsonObject{
+        {"id", QString::fromStdString(s.id)},
+        {"name", QString::fromStdString(s.name)},
+        {"type", opKey(s.type)},
+        {"enabled", s.enabled},
+        {"side", s.side == MachiningSide::Top ? "top" : "bottom"},
+        {"tool", toJson(s.tool)},
+        {"hasTool", s.hasTool},
+        {"depth", s.depth},
+        {"overlap", s.overlap},
+        {"passes", s.passes},
+        {"clearance", s.clearance},
+        {"boundary", s.boundary == cam::ClearBoundary::Stock ? "stock" : "outline"},
+        {"drillTolerance", s.drillTolerance},
+        {"breakthrough", s.breakthrough},
+        {"includePlated", s.includePlated},
+        {"includeNonPlated", s.includeNonPlated},
+        {"contourSide", s.contourSide == cam::ContourSide::Inside ? "inside" : "outside"},
+        {"tabCount", s.tabCount},
+        {"tabWidth", s.tabWidth},
+        {"tabHeight", s.tabHeight},
+        {"laserMode", s.laserMode == cam::LaserMode::Rings ? "rings" : "fill"},
+        {"laserRings", s.laserRings},
+        {"hatchAngleDeg", s.hatchAngleDeg},
+        {"laserInvert", s.laserInvert},
+    };
+}
+
+cam::OperationSpec operationFromJson(const QJsonObject &o, QString *error)
+{
+    cam::OperationSpec s;
+    s.id = o.value("id").toString().toStdString();
+    if (s.id.empty())
+        s.id = tools::newToolId();
+    s.name = o.value("name").toString().toStdString();
+    const QString t = o.value("type").toString();
+    bool known = false;
+    for (auto ty : {cam::OperationType::Isolation, cam::OperationType::Clearing, cam::OperationType::Drilling,
+                    cam::OperationType::Contour, cam::OperationType::LaserExpose})
+        if (t == QLatin1String(opKey(ty))) {
+            s.type = ty;
+            known = true;
+        }
+    if (!known && error)
+        *error = QStringLiteral("Tipo de operación desconocido '%1'").arg(t);
+    s.enabled = o.value("enabled").toBool(true);
+    s.side = o.value("side").toString() == "top" ? MachiningSide::Top : MachiningSide::Bottom;
+    s.tool = toolFromJson(o.value("tool").toObject(), error);
+    s.hasTool = o.value("hasTool").toBool(true);
+    s.depth = o.value("depth").toDouble(s.depth);
+    s.overlap = o.value("overlap").toDouble(s.overlap);
+    s.passes = o.value("passes").toInt(s.passes);
+    s.clearance = o.value("clearance").toDouble(s.clearance);
+    s.boundary = o.value("boundary").toString() == "stock" ? cam::ClearBoundary::Stock : cam::ClearBoundary::Outline;
+    s.drillTolerance = o.value("drillTolerance").toDouble(s.drillTolerance);
+    s.breakthrough = o.value("breakthrough").toDouble(s.breakthrough);
+    s.includePlated = o.value("includePlated").toBool(true);
+    s.includeNonPlated = o.value("includeNonPlated").toBool(true);
+    s.contourSide = o.value("contourSide").toString() == "inside" ? cam::ContourSide::Inside : cam::ContourSide::Outside;
+    s.tabCount = o.value("tabCount").toInt(s.tabCount);
+    s.tabWidth = o.value("tabWidth").toDouble(s.tabWidth);
+    s.tabHeight = o.value("tabHeight").toDouble(s.tabHeight);
+    s.laserMode = o.value("laserMode").toString() == "rings" ? cam::LaserMode::Rings : cam::LaserMode::Fill;
+    s.laserRings = o.value("laserRings").toInt(s.laserRings);
+    s.hatchAngleDeg = o.value("hatchAngleDeg").toDouble(0);
+    s.laserInvert = o.value("laserInvert").toBool(false);
+    return s;
+}
+
 bool saveProject(const QString &path, const ProjectModel &model, const QString &machineName, QString *error)
 {
     QJsonArray layers;
@@ -97,12 +203,17 @@ bool saveProject(const QString &path, const ProjectModel &model, const QString &
             {"visible", l.visible},
         });
     }
+    QJsonArray ops; // en orden de ejecución
+    for (const auto &o : model.operations())
+        ops.append(operationToJson(o.spec));
     const QJsonObject root{
         {"format", kFormatTag},
         {"schemaVersion", kSchema},
         {"savedAt", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)},
         {"machine", machineName},
         {"board", boardToJson(model.board())},
+        {"placement", placementToJson(model.placement())},
+        {"operations", ops},
         {"layers", layers},
     };
     const QByteArray json = QJsonDocument(root).toJson(QJsonDocument::Indented);
@@ -179,6 +290,13 @@ ProjectLoadResult loadProject(const QString &path)
         r.messages.append({Severity::Warning, QString(), 0,
                            QStringLiteral("El proyecto se guardó con una versión más reciente; puede faltar información")});
     r.board = boardFromJson(root.value("board").toObject());
+    r.placement = placementFromJson(root.value("placement").toObject());
+    for (const auto &v : root.value("operations").toArray()) {
+        QString e;
+        r.operations.append(operationFromJson(v.toObject(), &e));
+        if (!e.isEmpty())
+            r.messages.append({Severity::Warning, QString(), 0, QStringLiteral("Operación: ") + e});
+    }
     r.machineName = root.value("machine").toString();
 
     for (const auto &v : root.value("layers").toArray()) {

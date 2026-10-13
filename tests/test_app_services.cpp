@@ -262,3 +262,128 @@ TEST_CASE("Capas que no se fabrican según la configuración de la placa")
     CHECK(m.isFabricated(0));
     CHECK(m.isFabricated(1));
 }
+
+#include "services/CamContextBuilder.h"
+
+namespace {
+// Contorno de 30 × 20 dibujado como 4 trazos sueltos (como lo exporta KiCad)
+const char *kEdgeSegments = "%TF.FileFunction,Profile,NP*%\n%FSLAX26Y26*%\n%MOMM*%\n%ADD10C,0.1*%\nD10*\nG01*\n"
+                            "X0Y0D02*\nX30000000Y0D01*\nX30000000Y20000000D02*\nX30000000Y0D01*\n"
+                            "X30000000Y20000000D02*\nX0Y20000000D01*\nX0Y0D02*\nX0Y20000000D01*\nM02*\n";
+const char *kPads = "%TF.FileFunction,Copper,L2,Bot*%\n%FSLAX26Y26*%\n%MOMM*%\n%ADD10R,2X2*%\nD10*\n"
+                    "X10000000Y10000000D03*\nX20000000Y10000000D03*\nM02*\n";
+const char *kHoles = "M48\nMETRIC\nT1C0.8\nT2C3.0\n%\nT1\nX10.0Y10.0\nX20.0Y10.0\nT2\nX5.0Y5.0\nM30\n";
+} // namespace
+
+TEST_CASE("Contexto CAM: cobre, contorno de trazos sueltos, taladros y rotación del diseño")
+{
+    QTemporaryDir tmp;
+    writeFile(tmp.path() + "/p-Edge_Cuts.gbr", kEdgeSegments);
+    writeFile(tmp.path() + "/p-B_Cu.gbr", kPads);
+    writeFile(tmp.path() + "/p-PTH.drl", kHoles);
+    auto r = importFiles({tmp.path() + "/p-Edge_Cuts.gbr", tmp.path() + "/p-B_Cu.gbr", tmp.path() + "/p-PTH.drl"});
+    ProjectModel m;
+    m.addLayers(r.layers);
+    auto machine = machine::genmitsu3020ProMaxV2();
+    auto lib = tools::defaultToolLibrary();
+
+    auto in = buildCamContext(m, machine, lib);
+    CHECK(in.ctx.hasOutline);
+    CHECK(std::fabs(geo::area(in.ctx.outlineRegion)) == doctest::Approx(600.0));
+    CHECK(std::fabs(geo::area(in.ctx.copperBottom)) == doctest::Approx(8.0));
+    CHECK(in.ctx.copperTop.empty());
+    REQUIRE(in.ctx.holes.size() == 3);
+    CHECK(in.ctx.holes[0].plating == 1);
+
+    // Rotar el diseño 90° alrededor de su centro (15,10): el contorno pasa a 20 × 30
+    board::DesignPlacement pl;
+    pl.pivot = geo::Point(m.unplacedDesignCenter().x(), m.unplacedDesignCenter().y());
+    pl.pivotSet = true;
+    pl.rotationDeg = 90;
+    REQUIRE(m.setPlacement(pl));
+    CHECK(m.designBounds().width() == doctest::Approx(20.0));
+    CHECK(m.designBounds().height() == doctest::Approx(30.0));
+    auto in2 = buildCamContext(m, machine, lib);
+    const auto ob = geo::bounds(in2.ctx.outlineRegion);
+    CHECK(ob.width() == doctest::Approx(20.0));
+    CHECK(ob.height() == doctest::Approx(30.0));
+    // El taladro de (5,5) gira alrededor de (15,10) hasta (20,0)
+    CHECK(in2.ctx.holes[2].pos.x == doctest::Approx(20.0));
+    CHECK(in2.ctx.holes[2].pos.y == doctest::Approx(0.0));
+
+    // Operaciones generadas con el contexto real
+    auto b = m.board();
+    geo::BBox d;
+    d.extend(geo::Point(m.designBounds().left(), m.designBounds().top()));
+    d.extend(geo::Point(m.designBounds().right(), m.designBounds().bottom()));
+    b.fitStockTo(d);
+    m.setBoard(b);
+    auto in3 = buildCamContext(m, machine, lib);
+    auto contour = cam::defaultSpec(cam::OperationType::Contour, lib, board::MachiningSide::Bottom);
+    auto res = cam::generateOperation(contour, in3.ctx);
+    CHECK(res.ok());
+    auto iso = cam::defaultSpec(cam::OperationType::Isolation, lib, board::MachiningSide::Bottom);
+    CHECK(cam::generateOperation(iso, in3.ctx).ok());
+}
+
+TEST_CASE("Secuencia: añadir, mover, invalidar, bloqueo y persistencia")
+{
+    QTemporaryDir tmp;
+    writeFile(tmp.path() + "/p-Edge_Cuts.gbr", kEdgeSegments);
+    writeFile(tmp.path() + "/p-B_Cu.gbr", kPads);
+    auto r = importFiles({tmp.path() + "/p-Edge_Cuts.gbr", tmp.path() + "/p-B_Cu.gbr"});
+    ProjectModel m;
+    m.addLayers(r.layers);
+    auto lib = tools::defaultToolLibrary();
+    const int a = m.addOperation(cam::defaultSpec(cam::OperationType::Contour, lib, board::MachiningSide::Bottom));
+    const int b = m.addOperation(cam::defaultSpec(cam::OperationType::Isolation, lib, board::MachiningSide::Bottom));
+    const int c = m.addOperation(cam::defaultSpec(cam::OperationType::Drilling, lib, board::MachiningSide::Bottom));
+    CHECK(a == 0);
+    CHECK(c == 2);
+    // Contorneado primero: aviso
+    int w = 0;
+    for (const auto &x : m.sequenceDiagnostics())
+        w += x.severity == Severity::Warning;
+    CHECK(w == 1);
+    // Mover el contorneado al final
+    m.moveOperation(0, 2);
+    CHECK(m.operation(2).spec.type == cam::OperationType::Contour);
+    CHECK(m.operation(0).spec.type == cam::OperationType::Isolation);
+    w = 0;
+    for (const auto &x : m.sequenceDiagnostics())
+        w += x.severity == Severity::Warning;
+    CHECK(w == 0);
+    (void)b;
+
+    // Un resultado se descarta si la especificación cambió mientras se calculaba
+    const quint64 rev = m.operation(0).revision;
+    auto spec = m.operation(0).spec;
+    spec.passes = 3;
+    m.setOperationSpec(0, spec);
+    CHECK_FALSE(m.setOperationResult(0, rev, std::make_shared<cam::OperationResult>()));
+    CHECK(m.setOperationResult(0, m.operation(0).revision, std::make_shared<cam::OperationResult>()));
+    CHECK(m.operation(0).status == OpStatus::Ready);
+    // Cambiar la placa invalida las trayectorias
+    m.setBoard(m.board());
+    CHECK(m.operation(0).status == OpStatus::Stale);
+
+    // Bloqueo de la colocación
+    board::DesignPlacement pl = m.placement();
+    pl.locked = true;
+    REQUIRE(m.setPlacement(pl));
+    pl.offsetX = 5;
+    CHECK_FALSE(m.setPlacement(pl));
+    CHECK(m.placement().offsetX == doctest::Approx(0.0));
+
+    // Persistencia de la secuencia (en orden) y de la colocación
+    const QString path = tmp.path() + "/seq.adza";
+    REQUIRE(saveProject(path, m, "x"));
+    auto loaded = loadProject(path);
+    REQUIRE(loaded.ok);
+    REQUIRE(loaded.operations.size() == 3);
+    CHECK(loaded.operations[0].type == cam::OperationType::Isolation);
+    CHECK(loaded.operations[0].passes == 3);
+    CHECK(loaded.operations[2].type == cam::OperationType::Contour);
+    CHECK(loaded.operations[0].tool.name == m.operation(0).spec.tool.name);
+    CHECK(loaded.placement.locked);
+}

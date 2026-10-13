@@ -1,0 +1,923 @@
+// SPDX-License-Identifier: MIT
+// Generadores de las operaciones de manufactura.
+#include "Operation.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <map>
+
+namespace adza::cam {
+
+using geo::Path;
+using geo::Paths;
+using geo::Point;
+using tools::Tool;
+using tools::ToolType;
+
+namespace {
+
+constexpr int kMaxPasses = 4000;   // límite de seguridad para bucles de offsets
+
+std::string fmt(double v, int dec = 3)
+{
+    char b[32];
+    std::snprintf(b, sizeof b, "%.*f", dec, v);
+    return b;
+}
+
+void err(OperationResult &r, const std::string &m) { r.diagnostics.push_back({Severity::Error, 0, m}); }
+void warn(OperationResult &r, const std::string &m) { r.diagnostics.push_back({Severity::Warning, 0, m}); }
+void info(OperationResult &r, const std::string &m) { r.diagnostics.push_back({Severity::Info, 0, m}); }
+
+double opDepth(const OperationSpec &s)
+{
+    return s.depth > 0 ? s.depth : s.tool.cutDepth;
+}
+
+/// Niveles de profundidad (negativos) hasta `total` con pasos `step`.
+std::vector<double> depthLevels(double total, double step)
+{
+    std::vector<double> z;
+    if (total <= 0)
+        return {0.0};
+    if (step <= 0)
+        step = total;
+    const int n = std::max(1, static_cast<int>(std::ceil(total / step - 1e-9)));
+    for (int i = 1; i <= n; ++i)
+        z.push_back(-std::min(total, i * total / n));   // pasos iguales
+    return z;
+}
+
+CutChain chainFrom(const Path &p, double z, bool closed)
+{
+    CutChain c;
+    c.closed = closed;
+    c.pts.reserve(p.size());
+    for (const auto &q : p)
+        c.pts.push_back({q.x, q.y, z});
+    return c;
+}
+
+/// Una sola cadena que recorre `path` en todos los niveles de profundidad sin
+/// levantar la herramienta: en un lazo cerrado vuelve al punto de inicio y baja
+/// en vertical al nivel siguiente; en una polilínea abierta va y vuelve.
+CutChain stackLevels(const Path &path, const std::vector<double> &levels, bool closedLoop)
+{
+    CutChain c;
+    c.closed = levels.size() == 1 && closedLoop;
+    bool forward = true;
+    for (double z : levels) {
+        if (closedLoop) {
+            for (const auto &q : path)
+                c.pts.push_back({q.x, q.y, z});
+            if (levels.size() > 1)
+                c.pts.push_back({path.front().x, path.front().y, z}); // cierra el lazo
+        } else {
+            if (forward)
+                for (const auto &q : path)
+                    c.pts.push_back({q.x, q.y, z});
+            else
+                for (auto it = path.rbegin(); it != path.rend(); ++it)
+                    c.pts.push_back({it->x, it->y, z});
+            forward = !forward;
+        }
+    }
+    return c;
+}
+
+/// Convierte contornos cerrados en cadenas recortadas por `allowed` (rectángulo
+/// alineado con los ejes: se comprueba por caja para conservar los cerrados).
+void addClippedContours(std::vector<CutChain> &out, const Paths &contours, const geo::BBox &allowed,
+                        const Paths &allowedRegion, const std::vector<double> &levels)
+{
+    for (const auto &c : contours) {
+        if (c.size() < 2)
+            continue;
+        const auto b = geo::bounds(c);
+        if (b.minX >= allowed.minX && b.minY >= allowed.minY && b.maxX <= allowed.maxX && b.maxY <= allowed.maxY) {
+            out.push_back(stackLevels(c, levels, true));
+            continue;
+        }
+        Path open = c;
+        open.push_back(c.front());
+        for (const auto &piece : geo::clipOpen({open}, allowedRegion))
+            if (piece.size() >= 2)
+                out.push_back(stackLevels(piece, levels, false));
+    }
+}
+
+geo::BBox insetBox(const geo::BBox &b, double d)
+{
+    geo::BBox r = b;
+    r.minX += d;
+    r.minY += d;
+    r.maxX -= d;
+    r.maxY -= d;
+    r.valid = r.maxX > r.minX && r.maxY > r.minY;
+    return r;
+}
+
+/// Elimina vértices redundantes dentro de la tolerancia (desviación ≤ tol/2).
+Paths simplified(const Paths &p, double tol)
+{
+    return Clipper2Lib::SimplifyPaths(p, tol / 2, true);
+}
+
+Paths boxRegion(const geo::BBox &b)
+{
+    if (!b.valid)
+        return {};
+    return {Path{Point(b.minX, b.minY), Point(b.maxX, b.minY), Point(b.maxX, b.maxY), Point(b.minX, b.maxY)}};
+}
+
+/// Zonas donde dos islas de cobre distintas quedan a menos de `width`: la
+/// herramienta no cabe entre ellas y el cobre quedaría unido.
+Paths findConflicts(const Paths &copper, double width, size_t &pairs)
+{
+    pairs = 0;
+    const auto islands = geo::splitIslands(copper);
+    const double r = width / 2;
+    struct Item {
+        Paths grown;
+        geo::BBox box;
+    };
+    std::vector<Item> items;
+    items.reserve(islands.size());
+    for (const auto &isl : islands) {
+        Item it;
+        it.grown = geo::offsetRound(isl, r, 0.01);
+        it.box = geo::bounds(it.grown);
+        items.push_back(std::move(it));
+    }
+    std::vector<size_t> order(items.size());
+    for (size_t i = 0; i < order.size(); ++i)
+        order[i] = i;
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return items[a].box.minX < items[b].box.minX; });
+    std::vector<Paths> found;
+    for (size_t a = 0; a < order.size(); ++a) {
+        const auto &A = items[order[a]];
+        for (size_t b = a + 1; b < order.size(); ++b) {
+            const auto &B = items[order[b]];
+            if (B.box.minX > A.box.maxX)
+                break;
+            if (B.box.minY > A.box.maxY || B.box.maxY < A.box.minY)
+                continue;
+            Paths x = geo::intersect(A.grown, B.grown);
+            if (std::fabs(geo::area(x)) > 1e-6) {
+                found.push_back(std::move(x));
+                if (++pairs >= 2000)
+                    return geo::uniteMany(std::move(found));
+            }
+        }
+    }
+    return geo::uniteMany(std::move(found));
+}
+
+void reportConflicts(OperationResult &r, const Paths &copper, double width, const char *what)
+{
+    size_t pairs = 0;
+    r.conflictRegions = findConflicts(copper, width, pairs);
+    if (pairs > 0)
+        warn(r, std::to_string(pairs) + " zona(s) donde " + what + " (ancho " + fmt(width)
+                    + " mm) no cabe entre pistas o pads distintos: el cobre quedaría unido. "
+                      "Use una herramienta más fina, menos profundidad (fresa en V) o revise el diseño. "
+                      "Se marcan en rojo.");
+}
+
+/// Región límite: contorno de la placa o material.
+Paths boundaryRegion(const CamContext &ctx, bool preferOutline, OperationResult &r)
+{
+    if (preferOutline && ctx.hasOutline)
+        return ctx.outlineRegion;
+    if (preferOutline)
+        warn(r, "No hay contorno de placa: se usa el rectángulo del material como límite");
+    return ctx.stockRegion();
+}
+
+// ---------------------------------------------------------------------------
+// Aislamiento
+// ---------------------------------------------------------------------------
+class IsolationGenerator : public OperationGenerator {
+public:
+    OperationType type() const override { return OperationType::Isolation; }
+    const char *displayName() const override { return "Aislamiento de pistas"; }
+    std::vector<ToolType> compatibleTools() const override { return {ToolType::VBit, ToolType::EndMill}; }
+
+    OperationResult generate(const OperationSpec &s, const CamContext &ctx) const override
+    {
+        OperationResult r;
+        const Paths &copper = ctx.copper(s.side);
+        if (copper.empty()) {
+            err(r, "No hay cobre en la cara seleccionada (asigne la capa de cobre en Previsualización)");
+            return r;
+        }
+        const double depth = opDepth(s);
+        const double w = s.tool.effectiveWidthAt(depth);
+        if (w <= 0) {
+            err(r, "Ancho de corte nulo");
+            return r;
+        }
+        const double rad = w / 2;
+        const double step = w * (1 - std::clamp(s.overlap, 0.0, 0.9));
+        const geo::BBox allowed = insetBox(ctx.board.stockRect(), rad);
+        const Paths allowedRegion = boxRegion(allowed);
+        if (!allowed.valid) {
+            err(r, "El material es demasiado pequeño para esta herramienta");
+            return r;
+        }
+        Toolpath tp;
+        tp.tool = s.tool;
+        tp.label = s.tool.name;
+        const auto levels = depthLevels(depth, s.tool.stepDown);
+        for (int k = 0; k < std::max(1, s.passes); ++k) {
+            // + tolerancia de arco: los arcos se aproximan por cuerdas interiores;
+            // así la herramienta nunca queda más cerca del cobre de lo calculado.
+            const double d = rad + ctx.arcTolerance + k * step;
+            const Paths contours = geo::offsetRound(copper, d, ctx.arcTolerance);
+            addClippedContours(tp.chains, contours, allowed, allowedRegion, levels);
+        }
+        orderChains(tp.chains, Point(ctx.board.stockOrigin.x, ctx.board.stockOrigin.y));
+        info(r, "Ancho de corte " + fmt(w) + " mm a " + fmt(depth) + " mm de profundidad; aislamiento total "
+                    + fmt(w + (std::max(1, s.passes) - 1) * step) + " mm por lado");
+        reportConflicts(r, copper, w, "la herramienta");
+        r.toolpaths.push_back(std::move(tp));
+        return r;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Vaciado
+// ---------------------------------------------------------------------------
+class ClearingGenerator : public OperationGenerator {
+public:
+    OperationType type() const override { return OperationType::Clearing; }
+    const char *displayName() const override { return "Vaciado de cobre"; }
+    std::vector<ToolType> compatibleTools() const override { return {ToolType::EndMill, ToolType::VBit}; }
+
+    OperationResult generate(const OperationSpec &s, const CamContext &ctx) const override
+    {
+        OperationResult r;
+        const Paths &copper = ctx.copper(s.side);
+        const double depth = opDepth(s);
+        const double w = s.tool.effectiveWidthAt(depth);
+        const double rad = w / 2;
+        const double step = w * (1 - std::clamp(s.overlap, 0.0, 0.9));
+        if (w <= 0 || step <= 0) {
+            err(r, "Ancho de corte nulo");
+            return r;
+        }
+        // Región a retirar dentro del límite y del material. Los centros de la
+        // herramienta van a `rad` hacia dentro, así que el filo nunca sale de ella.
+        const Paths bound = geo::intersect(boundaryRegion(ctx, s.boundary == ClearBoundary::Outline, r),
+                                           ctx.stockRegion());
+        const Paths keep = s.clearance > 0 ? geo::offsetRound(copper, s.clearance, ctx.arcTolerance) : copper;
+        const Paths removal = geo::subtract(bound, keep);
+        if (removal.empty()) {
+            warn(r, "No hay cobre que retirar en la región seleccionada");
+            return r;
+        }
+        Toolpath tp;
+        tp.tool = s.tool;
+        tp.label = s.tool.name;
+        const auto levels = depthLevels(depth, s.tool.stepDown);
+        const double tol = ctx.arcTolerance;
+        auto addContours = [&](const Paths &contours) {
+            for (const auto &c : contours) {
+                if (c.size() < 2)
+                    continue;
+                tp.chains.push_back(stackLevels(c, levels, true));
+            }
+        };
+
+        // Anillos concéntricos. O_k = región de centros del anillo k; la
+        // herramienta recorre su contorno y barre lo que está a ≤ rad de él.
+        // Un punto a más de rad de profundidad dentro de O_k solo lo alcanza el
+        // anillo k+1 si está a ≤ rad de O_{k+1}; lo que no, son "picos" donde los
+        // anillos se encuentran: missed_k = offset(O_k, −rad) − offset(O_{k+1}, +rad).
+        // Esos picos están dentro de la zona válida de centros, así que se
+        // repasan siguiendo su propio contorno (y anillos interiores si son anchos).
+        // El primer anillo (junto al cobre) se calcula directamente desde la
+        // región, con margen de seguridad. Los siguientes se obtienen erosionando
+        // el anterior un paso (la erosión con disco es componible) y
+        // simplificando: los desplazamientos pequeños son baratos y la
+        // simplificación evita que se acumulen vértices de los arcos.
+        const double d0 = rad + tol; // + tol: nunca más cerca del cobre de lo calculado
+        Paths current = simplified(geo::offsetRound(removal, -d0, tol), tol);
+        std::vector<Paths> missed;
+        int k = 0;
+        for (; k < kMaxPasses && !current.empty(); ++k) {
+            addContours(current);
+            const Paths next = simplified(geo::offsetRound(current, -step, tol), tol);
+            const Paths deep = geo::offsetRound(current, -rad, tol);
+            if (!deep.empty()) {
+                Paths m = next.empty() ? deep : geo::subtract(deep, geo::offsetRound(next, rad, tol));
+                if (!m.empty())
+                    missed.push_back(std::move(m));
+            }
+            current = next;
+        }
+        if (k >= kMaxPasses)
+            warn(r, "Se alcanzó el límite de pasadas; revise el solapamiento");
+
+        int cleanups = 0;
+        for (const auto &m : missed) {
+            for (auto &isl : geo::splitIslands(m)) {
+                if (std::fabs(geo::area(isl)) <= 1e-4)
+                    continue;
+                Paths ringC = isl;
+                for (int j = 0; j < kMaxPasses && !ringC.empty(); ++j) {
+                    addContours(ringC);
+                    ringC = geo::offsetRound(ringC, -step, tol);
+                }
+                ++cleanups;
+            }
+        }
+        orderChains(tp.chains, Point(ctx.board.stockOrigin.x, ctx.board.stockOrigin.y));
+
+        // Lo realmente inalcanzable: lo que no cubre ninguna posición válida de
+        // la herramienta (apertura morfológica). Se ignora la franja de 2× la
+        // tolerancia junto a los bordes, dejada a propósito por seguridad.
+        const Paths centers = geo::offsetRound(removal, -(rad + tol), tol);
+        const Paths reachable = geo::offsetRound(centers, rad + tol, tol);
+        const Paths residual =
+            geo::subtract(geo::offsetRound(removal, -2 * tol, tol), reachable);
+        Paths significant;
+        double resArea = 0;
+        for (auto &isl : geo::splitIslands(residual)) {
+            const double a = std::fabs(geo::area(isl));
+            if (a > 0.01) { // ignora restos menores de 0.01 mm²
+                resArea += a;
+                significant.insert(significant.end(), isl.begin(), isl.end());
+            }
+        }
+        if (cleanups)
+            info(r, std::to_string(cleanups) + " repaso(s) de limpieza donde se encuentran los anillos");
+        r.residualRegions = significant;
+        info(r, std::to_string(k) + " pasada(s) concéntricas; ancho de corte " + fmt(w) + " mm, paso " + fmt(step) + " mm");
+        if (resArea > 0)
+            warn(r, "Quedan " + fmt(resArea, 2) + " mm² de cobre sin retirar en zonas donde la herramienta no entra "
+                    "(se marcan en naranja). Use una herramienta más fina o añada un aislamiento.");
+        r.toolpaths.push_back(std::move(tp));
+        return r;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Perforación
+// ---------------------------------------------------------------------------
+class DrillingGenerator : public OperationGenerator {
+public:
+    OperationType type() const override { return OperationType::Drilling; }
+    const char *displayName() const override { return "Perforación"; }
+    std::vector<ToolType> compatibleTools() const override { return {ToolType::EndMill}; }
+    bool requiresTool() const override { return false; }
+
+    OperationResult generate(const OperationSpec &s, const CamContext &ctx) const override
+    {
+        OperationResult r;
+        const double depth = ctx.board.thickness + std::max(0.0, s.breakthrough);
+        std::vector<Tool> drills;
+        for (const auto &t : ctx.library)
+            if (t.type == ToolType::Drill && t.diameter > 0)
+                drills.push_back(t);
+        std::sort(drills.begin(), drills.end(), [](const Tool &a, const Tool &b) { return a.diameter < b.diameter; });
+
+        std::map<std::string, Toolpath> byDrill;     // id → trayectoria
+        Toolpath milled;                               // agujeros grandes y ranuras con fresa
+        milled.tool = s.tool;
+        std::map<long, int> missing;                   // diámetro en µm → cantidad
+        int included = 0;
+        const auto levels = s.hasTool ? depthLevels(depth, s.tool.stepDown) : std::vector<double>{};
+
+        for (const auto &h : ctx.holes) {
+            if ((h.plating == 1 && !s.includePlated) || (h.plating == 2 && !s.includeNonPlated))
+                continue;
+            ++included;
+            const Tool *best = nullptr;
+            for (const auto &d : drills)
+                if (std::fabs(d.diameter - h.diameter) <= s.drillTolerance + 1e-9
+                    && (!best || std::fabs(d.diameter - h.diameter) < std::fabs(best->diameter - h.diameter)))
+                    best = &d;
+            if (best) {
+                auto &tp = byDrill[best->id];
+                tp.tool = *best;
+                tp.drills.push_back({h.pos, depth});
+                continue;
+            }
+            // Agujero mayor que la fresa: fresado circular
+            if (s.hasTool && s.tool.type == ToolType::EndMill && h.diameter / 2 - s.tool.diameter / 2 >= 0.02) {
+                const double rr = h.diameter / 2 - s.tool.diameter / 2;
+                milled.chains.push_back(stackLevels(geo::circle(h.pos, rr, ctx.arcTolerance), levels, true));
+                continue;
+            }
+            missing[std::lround(h.diameter * 1000)]++;
+        }
+        // Ranuras
+        int slotMissing = 0;
+        for (const auto &sl : ctx.slotList) {
+            if (s.hasTool && s.tool.type == ToolType::EndMill && sl.width + s.drillTolerance >= s.tool.diameter) {
+                const double extra = (sl.width - s.tool.diameter) / 2;
+                Paths paths;
+                if (extra <= s.drillTolerance)
+                    paths = {sl.path};
+                else
+                    paths = geo::offsetRound(geo::inflateOpenRound({sl.path}, sl.width / 2, ctx.arcTolerance),
+                                             -s.tool.diameter / 2, ctx.arcTolerance);
+                for (const auto &p : paths)
+                    milled.chains.push_back(stackLevels(p, levels, extra > s.drillTolerance));
+            } else {
+                ++slotMissing;
+            }
+        }
+
+        const Point start(ctx.board.stockOrigin.x, ctx.board.stockOrigin.y);
+        for (auto &[id, tp] : byDrill) {
+            orderDrills(tp.drills, start);
+            tp.label = tp.tool.name + " (" + std::to_string(tp.drills.size()) + " agujeros)";
+            r.toolpaths.push_back(std::move(tp));
+        }
+        if (!milled.chains.empty()) {
+            orderChains(milled.chains, start);
+            milled.label = s.tool.name + " (agujeros grandes y ranuras)";
+            r.toolpaths.push_back(std::move(milled));
+        }
+        for (const auto &[um, n] : missing)
+            err(r, "No hay broca para Ø " + fmt(um / 1000.0) + " mm (" + std::to_string(n)
+                       + " agujero(s)); tolerancia ±" + fmt(s.drillTolerance) + " mm. Añada la broca a la biblioteca"
+                       + (s.hasTool ? "." : " o elija una fresa para fresar los agujeros grandes."));
+        if (slotMissing)
+            err(r, std::to_string(slotMissing) + " ranura(s) sin fresa adecuada (elija una fresa recta no más ancha que la ranura)");
+        if (included == 0 && ctx.slotList.empty())
+            warn(r, "No hay taladros que perforar (importe el archivo Excellon o revise los filtros de metalizado)");
+        info(r, "Profundidad " + fmt(depth) + " mm (placa " + fmt(ctx.board.thickness) + " + " + fmt(s.breakthrough)
+                    + " mm). Use una base de sacrificio bajo la placa.");
+        if (r.toolpaths.size() > 1)
+            info(r, std::to_string(r.toolpaths.size()) + " herramientas: habrá cambios de herramienta con pausa");
+        return r;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Contorneado
+// ---------------------------------------------------------------------------
+/// Aplica pestañas a un lazo cerrado: dentro de los tramos de pestaña la Z no
+/// baja de `tabTop`.
+std::vector<Point3> loopWithTabs(const Path &loop, double z, double tabTop,
+                                 const std::vector<std::pair<double, double>> &spans)
+{
+    std::vector<Point3> out;
+    Path pts = loop;
+    pts.push_back(loop.front());
+    auto inTab = [&](double d) {
+        for (const auto &[a, b] : spans)
+            if (d >= a && d <= b)
+                return true;
+        return false;
+    };
+    auto zAt = [&](double d) { return inTab(d) ? std::max(z, tabTop) : z; };
+    double acc = 0;
+    out.push_back({pts[0].x, pts[0].y, zAt(0)});
+    for (size_t i = 1; i < pts.size(); ++i) {
+        const Point a = pts[i - 1], b = pts[i];
+        const double len = std::hypot(b.x - a.x, b.y - a.y);
+        // Cortes por los bordes de pestaña que caen dentro del segmento
+        std::vector<double> cuts;
+        for (const auto &[sa, sb] : spans)
+            for (double e : {sa, sb})
+                if (e > acc && e < acc + len)
+                    cuts.push_back(e);
+        std::sort(cuts.begin(), cuts.end());
+        for (double e : cuts) {
+            const double t = (e - acc) / len;
+            const Point p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+            // Escalón vertical: Z antes y después del borde
+            out.push_back({p.x, p.y, zAt(e - 1e-6)});
+            out.push_back({p.x, p.y, zAt(e + 1e-6)});
+        }
+        acc += len;
+        out.push_back({b.x, b.y, zAt(acc - 1e-9)});
+    }
+    return out;
+}
+
+class ContourGenerator : public OperationGenerator {
+public:
+    OperationType type() const override { return OperationType::Contour; }
+    const char *displayName() const override { return "Contorneado"; }
+    std::vector<ToolType> compatibleTools() const override { return {ToolType::EndMill}; }
+
+    OperationResult generate(const OperationSpec &s, const CamContext &ctx) const override
+    {
+        OperationResult r;
+        if (!ctx.hasOutline) {
+            err(r, "No hay contorno de placa cerrado: asigne una capa como «Contorno de placa»");
+            return r;
+        }
+        const double rad = s.tool.diameter / 2;
+        const double total = ctx.board.thickness + std::max(0.0, s.breakthrough);
+        const double off = s.contourSide == ContourSide::Outside ? rad : -rad;
+        const Paths loops = geo::offsetRound(ctx.outlineRegion, off, ctx.arcTolerance);
+        if (loops.empty()) {
+            err(r, "La placa es más pequeña que la herramienta");
+            return r;
+        }
+        const auto levels = depthLevels(total, s.tool.stepDown);
+        const double tabTop = -(ctx.board.thickness - s.tabHeight);
+        const bool tabs = s.tabCount > 0 && s.tabHeight > 0 && s.tabHeight < ctx.board.thickness;
+
+        Toolpath tp;
+        tp.tool = s.tool;
+        tp.label = s.tool.name;
+        // Primero los recortes interiores (agujeros del contorno), después el exterior
+        std::vector<Path> inner, outer;
+        for (const auto &l : loops)
+            (geo::area({l}) < 0 ? inner : outer).push_back(l);
+        auto emit = [&](const Path &l, bool withTabs) {
+            const double per = geo::length(l) + std::hypot(l.front().x - l.back().x, l.front().y - l.back().y);
+            std::vector<std::pair<double, double>> spans;
+            if (withTabs) {
+                const double tw = s.tabWidth + s.tool.diameter;
+                for (int i = 0; i < s.tabCount; ++i) {
+                    const double c = per * (i + 0.5) / s.tabCount;
+                    spans.push_back({c - tw / 2, c + tw / 2});
+                }
+            }
+            // Todas las pasadas en una sola cadena: baja en vertical en el punto de
+            // inicio al terminar cada vuelta (sin retraer la fresa).
+            CutChain c;
+            c.closed = false;
+            for (double z : levels) {
+                std::vector<Point3> lap = withTabs && z < tabTop ? loopWithTabs(l, z, tabTop, spans)
+                                                                : stackLevels(l, {z, z}, true).pts;
+                if (!(withTabs && z < tabTop))
+                    lap.resize(l.size() + 1); // una vuelta cerrada
+                c.pts.insert(c.pts.end(), lap.begin(), lap.end());
+            }
+            tp.chains.push_back(std::move(c));
+        };
+        for (const auto &l : inner)
+            emit(l, false);
+        for (const auto &l : outer)
+            emit(l, tabs);
+        if (!tabs)
+            warn(r, "Sin pestañas: la placa quedará suelta en la última pasada y puede moverse o dañar la fresa. "
+                    "Sujétela con cinta o tornillos.");
+        else
+            info(r, std::to_string(s.tabCount) + " pestaña(s) de " + fmt(s.tabWidth, 1) + " mm dejando "
+                        + fmt(s.tabHeight, 2) + " mm de material");
+        info(r, std::to_string(levels.size()) + " pasada(s) hasta " + fmt(total) + " mm; corte "
+                    + (s.contourSide == ContourSide::Outside ? "por fuera" : "por dentro") + " de la línea");
+        r.toolpaths.push_back(std::move(tp));
+        return r;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Láser: exposición de la capa protectora
+// ---------------------------------------------------------------------------
+Paths rotated(const Paths &p, double deg)
+{
+    return geo::Transform2D::rotation(deg * geo::kPi / 180).apply(p);
+}
+
+class LaserGenerator : public OperationGenerator {
+public:
+    OperationType type() const override { return OperationType::LaserExpose; }
+    const char *displayName() const override { return "Láser: exponer para corrosión"; }
+    std::vector<ToolType> compatibleTools() const override { return {ToolType::Laser}; }
+
+    OperationResult generate(const OperationSpec &s, const CamContext &ctx) const override
+    {
+        OperationResult r;
+        const Paths &copper = ctx.copper(s.side);
+        const double spot = s.tool.tipDiameter;
+        const double step = spot * (1 - std::clamp(s.overlap, 0.0, 0.9));
+        if (spot <= 0 || step <= 0) {
+            err(r, "Diámetro de punto nulo");
+            return r;
+        }
+        const Paths bound = geo::intersect(boundaryRegion(ctx, true, r), ctx.stockRegion());
+        // Los centros del punto quedan a spot/2 dentro del límite
+        const Paths centerBound = geo::offsetRound(bound, -spot / 2, ctx.arcTolerance);
+        Toolpath tp;
+        tp.tool = s.tool;
+        tp.label = s.tool.name;
+        tp.repeat = std::max(1, s.tool.laserPasses);
+
+        if (s.laserMode == LaserMode::Rings) {
+            if (copper.empty()) {
+                err(r, "No hay cobre en la cara seleccionada");
+                return r;
+            }
+            for (int k = 0; k < std::max(1, s.laserRings); ++k) {
+                const Paths ring = geo::offsetRound(copper, spot / 2 + ctx.arcTolerance + k * step, ctx.arcTolerance);
+                for (const auto &c : ring) {
+                    Path open = c;
+                    open.push_back(c.front());
+                    for (const auto &piece : geo::clipOpen({open}, centerBound))
+                        tp.chains.push_back(chainFrom(piece, 0.0, false));
+                }
+            }
+            reportConflicts(r, copper, spot, "el punto del láser");
+            info(r, "Anillos de exposición: " + fmt(spot + (std::max(1, s.laserRings) - 1) * step) + " mm alrededor del cobre");
+        } else {
+            Paths expose = s.laserInvert ? geo::intersect(bound, copper) : geo::subtract(bound, copper);
+            // El borde del punto no debe invadir lo que se protege
+            expose = geo::offsetRound(expose, -(spot / 2 + ctx.arcTolerance), ctx.arcTolerance);
+            if (expose.empty()) {
+                warn(r, "No hay nada que exponer");
+                return r;
+            }
+            // Contorno primero (bordes nítidos)
+            for (const auto &c : expose)
+                if (c.size() >= 2)
+                    tp.chains.push_back(chainFrom(c, 0.0, true));
+            // Relleno por líneas paralelas, en zigzag
+            const Paths rot = rotated(expose, -s.hatchAngleDeg);
+            const auto b = geo::bounds(rot);
+            Paths lines;
+            for (double y = b.minY + step / 2; y < b.maxY; y += step)
+                lines.push_back({Point(b.minX - 1, y), Point(b.maxX + 1, y)});
+            Paths clipped = geo::clipOpen(lines, rot);
+            // Orden en zigzag: por fila (y) y alternando el sentido
+            std::sort(clipped.begin(), clipped.end(), [](const Path &a, const Path &c) {
+                const double ya = a.front().y, yc = c.front().y;
+                if (std::fabs(ya - yc) > 1e-6)
+                    return ya < yc;
+                return std::min(a.front().x, a.back().x) < std::min(c.front().x, c.back().x);
+            });
+            double lastY = std::numeric_limits<double>::lowest();
+            bool forward = true;
+            std::vector<Path> row;
+            auto flush = [&] {
+                if (!forward)
+                    std::reverse(row.begin(), row.end());
+                for (auto &seg : row) {
+                    if ((seg.front().x > seg.back().x) == forward)
+                        std::reverse(seg.begin(), seg.end());
+                    tp.chains.push_back(chainFrom(geo::Transform2D::rotation(s.hatchAngleDeg * geo::kPi / 180).apply(seg),
+                                                  0.0, false));
+                }
+                row.clear();
+                forward = !forward;
+            };
+            for (auto &seg : clipped) {
+                if (seg.size() < 2)
+                    continue;
+                if (std::fabs(seg.front().y - lastY) > 1e-6 && !row.empty())
+                    flush();
+                lastY = seg.front().y;
+                row.push_back(seg);
+            }
+            if (!row.empty())
+                flush();
+            info(r, "Relleno con líneas cada " + fmt(step) + " mm (punto " + fmt(spot) + " mm, solapamiento "
+                        + fmt(s.overlap * 100, 0) + " %)");
+            // Restos sin exponer: zonas más estrechas que el punto
+            const Paths full = s.laserInvert ? geo::intersect(bound, copper) : geo::subtract(bound, copper);
+            const Paths reach = geo::offsetRound(expose, spot / 2, ctx.arcTolerance);
+            Paths missed;
+            double a = 0;
+            for (auto &isl : geo::splitIslands(geo::subtract(full, reach))) {
+                const double ia = std::fabs(geo::area(isl));
+                if (ia > 0.01) {
+                    a += ia;
+                    missed.insert(missed.end(), isl.begin(), isl.end());
+                }
+            }
+            r.residualRegions = missed;
+            if (a > 0)
+                warn(r, "Quedan " + fmt(a, 2) + " mm² sin exponer (separaciones más estrechas que el punto del "
+                        "láser): ahí el cobre no se corroerá y podría quedar unido. Se marcan en naranja.");
+        }
+        info(r, "El láser solo retira la capa protectora; el cobre se elimina después por corrosión química. "
+                "Potencia " + fmt(s.tool.laserPower, 0) + " %, " + std::to_string(tp.repeat) + " repetición(es).");
+        r.toolpaths.push_back(std::move(tp));
+        return r;
+    }
+};
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+geo::Paths CamContext::stockRegion() const
+{
+    return boxRegion(board.stockRect());
+}
+
+const std::map<OperationType, std::unique_ptr<OperationGenerator>> &operationRegistry()
+{
+    static const auto reg = [] {
+        std::map<OperationType, std::unique_ptr<OperationGenerator>> m;
+        auto add = [&](std::unique_ptr<OperationGenerator> g) { m[g->type()] = std::move(g); };
+        add(std::make_unique<IsolationGenerator>());
+        add(std::make_unique<ClearingGenerator>());
+        add(std::make_unique<DrillingGenerator>());
+        add(std::make_unique<ContourGenerator>());
+        add(std::make_unique<LaserGenerator>());
+        return m;
+    }();
+    return reg;
+}
+
+const OperationGenerator *generatorFor(OperationType t)
+{
+    const auto &reg = operationRegistry();
+    auto it = reg.find(t);
+    return it == reg.end() ? nullptr : it->second.get();
+}
+
+const char *operationTypeName(OperationType t)
+{
+    const auto *g = generatorFor(t);
+    return g ? g->displayName() : "?";
+}
+
+bool isCompatible(OperationType op, ToolType tool)
+{
+    const auto *g = generatorFor(op);
+    if (!g)
+        return false;
+    const auto v = g->compatibleTools();
+    return std::find(v.begin(), v.end(), tool) != v.end();
+}
+
+OperationResult generateOperation(const OperationSpec &s, const CamContext &ctx)
+{
+    OperationResult r;
+    const auto *g = generatorFor(s.type);
+    if (!g) {
+        err(r, "Tipo de operación desconocido");
+        return r;
+    }
+    if (!ctx.board.stockDefined) {
+        err(r, "Defina el material bruto (pestaña Proyecto) antes de generar trayectorias");
+        return r;
+    }
+    const bool needTool = g->requiresTool() || s.hasTool;
+    if (needTool) {
+        if (!isCompatible(s.type, s.tool.type)) {
+            err(r, std::string("La herramienta «") + s.tool.name + "» (" + tools::toolTypeName(s.tool.type)
+                       + ") no es compatible con " + g->displayName());
+            return r;
+        }
+        for (const auto &d : tools::validate(s.tool, &ctx.machine))
+            r.diagnostics.push_back({d.severity, 0, "Herramienta: " + d.message});
+        if (!r.ok())
+            return r;
+    }
+    if (s.tool.isMechanical() && needTool) {
+        const double d = opDepth(s);
+        if ((s.type == OperationType::Isolation || s.type == OperationType::Clearing) && d >= ctx.board.thickness) {
+            err(r, "La profundidad (" + fmt(d) + " mm) atraviesa la placa (" + fmt(ctx.board.thickness) + " mm)");
+            return r;
+        }
+        if ((s.type == OperationType::Isolation || s.type == OperationType::Clearing)
+            && d < ctx.board.copperThickness)
+            warn(r, "La profundidad (" + fmt(d) + " mm) es menor que el espesor del cobre (" + fmt(ctx.board.copperThickness)
+                        + " mm): el cobre podría no cortarse del todo");
+    }
+
+    OperationResult g_r = g->generate(s, ctx);
+    r.diagnostics.insert(r.diagnostics.end(), g_r.diagnostics.begin(), g_r.diagnostics.end());
+    r.toolpaths = std::move(g_r.toolpaths);
+    r.conflictRegions = std::move(g_r.conflictRegions);
+    r.residualRegions = std::move(g_r.residualRegions);
+
+    // --- Validación común: envolvente real dentro del material -------------
+    const geo::BBox stock = ctx.board.stockRect();
+    for (const auto &tp : r.toolpaths) {
+        const double rad = tp.tool.type == ToolType::Drill ? tp.tool.diameter / 2
+                                                            : sweptRadius(tp.tool, tp.maxDepth());
+        const auto b = tp.bounds();
+        if (!b.valid)
+            continue;
+        const bool outside = b.minX - rad < stock.minX - 1e-6 || b.minY - rad < stock.minY - 1e-6
+                          || b.maxX + rad > stock.maxX + 1e-6 || b.maxY + rad > stock.maxY + 1e-6;
+        if (outside) {
+            Paths out = geo::subtract(sweptArea(tp, 0.01), ctx.stockRegion());
+            if (std::fabs(geo::area(out)) > 1e-6) {
+                r.outOfBounds.insert(r.outOfBounds.end(), out.begin(), out.end());
+                err(r, "La envolvente de «" + tp.tool.name + "» sale del material (" + fmt(std::fabs(geo::area(out)), 2)
+                           + " mm²): mueva el diseño, agrande el material o reduzca la operación");
+            }
+        }
+        if (tp.tool.isMechanical() && tp.tool.fluteLength > 0 && tp.maxDepth() > tp.tool.fluteLength + 1e-9)
+            err(r, "«" + tp.tool.name + "» corta más profundo (" + fmt(tp.maxDepth()) + " mm) que su longitud útil");
+        auto st = computeStats(tp, ctx.machine.safeZ, ctx.machine.maxFeedXY);
+        r.stats.cutLength += st.cutLength;
+        r.stats.rapidLength += st.rapidLength;
+        r.stats.plunges += st.plunges;
+        r.stats.drillCount += st.drillCount;
+        r.stats.estimatedSeconds += st.estimatedSeconds;
+    }
+    if (r.toolpaths.empty() && r.ok())
+        warn(r, "La operación no produjo trayectorias");
+    return r;
+}
+
+Diagnostics checkSequence(const std::vector<OperationSpec> &ops)
+{
+    Diagnostics d;
+    auto at = [](size_t i) { return "Paso " + std::to_string(i + 1) + ": "; };
+    // Índices de las operaciones activas
+    std::vector<size_t> act;
+    for (size_t i = 0; i < ops.size(); ++i)
+        if (ops[i].enabled)
+            act.push_back(i);
+    // 1) Contorneado: debe ir después de todo lo que se mecaniza con la placa
+    //    sujeta a la mesa (la placa se suelta o queda solo con pestañas).
+    for (size_t a = 0; a < act.size(); ++a) {
+        const auto &op = ops[act[a]];
+        if (op.type != OperationType::Contour)
+            continue;
+        for (size_t b = a + 1; b < act.size(); ++b) {
+            const auto &later = ops[act[b]];
+            if (later.type != OperationType::Contour) {
+                d.push_back({Severity::Warning, 0,
+                             at(act[a]) + "el contorneado va antes que «" + later.name + "» (paso "
+                                 + std::to_string(act[b] + 1)
+                                 + "). Tras contornear, la placa queda suelta o sujeta solo por pestañas: "
+                                   "normalmente el contorneado es la última operación."});
+                break;
+            }
+        }
+    }
+    // 2) Cambios de cara: cada cambio implica voltear la placa y volver a registrarla.
+    int flips = 0;
+    for (size_t a = 1; a < act.size(); ++a)
+        if (ops[act[a]].side != ops[act[a - 1]].side)
+            ++flips;
+    if (flips > 1)
+        d.push_back({Severity::Warning, 0,
+                     "La secuencia cambia de cara " + std::to_string(flips)
+                         + " veces: cada cambio exige voltear y volver a registrar la placa. "
+                           "Agrupe las operaciones de cada cara."});
+    // 3) Perforación después del aislamiento de la misma cara: las rebabas de
+    //    los taladros pueden levantar el cobre ya aislado (solo informativo).
+    for (size_t a = 0; a < act.size(); ++a)
+        for (size_t b = a + 1; b < act.size(); ++b)
+            if (ops[act[a]].type == OperationType::Isolation && ops[act[b]].type == OperationType::Drilling
+                && ops[act[a]].side == ops[act[b]].side) {
+                d.push_back({Severity::Info, 0,
+                             at(act[b]) + "la perforación va después del aislamiento: es válido, pero conviene "
+                                          "repasar las rebabas antes de corroer o soldar."});
+                a = act.size();
+                break;
+            }
+    // 4) Láser y fresado de cobre en la misma cara: métodos alternativos.
+    for (auto side : {board::MachiningSide::Top, board::MachiningSide::Bottom}) {
+        bool laser = false, mill = false;
+        for (size_t i : act) {
+            if (ops[i].side != side)
+                continue;
+            laser |= ops[i].type == OperationType::LaserExpose;
+            mill |= ops[i].type == OperationType::Isolation || ops[i].type == OperationType::Clearing;
+        }
+        if (laser && mill)
+            d.push_back({Severity::Warning, 0,
+                         std::string("La cara ") + (side == board::MachiningSide::Top ? "superior" : "inferior")
+                             + " tiene exposición láser y fresado de cobre: normalmente se usa uno u otro método."});
+    }
+    if (act.empty() && !ops.empty())
+        d.push_back({Severity::Info, 0, "Todas las operaciones están desactivadas"});
+    return d;
+}
+
+OperationSpec defaultSpec(OperationType t, const std::vector<Tool> &lib, board::MachiningSide side)
+{
+    OperationSpec s;
+    s.id = tools::newToolId();
+    s.type = t;
+    s.side = side;
+    s.name = operationTypeName(t);
+    auto pick = [&](std::initializer_list<ToolType> types, double prefDia) -> bool {
+        const Tool *best = nullptr;
+        for (ToolType tt : types) {
+            for (const auto &tool : lib)
+                if (tool.type == tt
+                    && (!best || std::fabs(tool.diameter - prefDia) < std::fabs(best->diameter - prefDia)))
+                    best = &tool;
+            if (best)
+                break;
+        }
+        if (best) {
+            s.tool = *best;
+            s.hasTool = true;
+            s.overlap = best->overlap;
+        }
+        return best != nullptr;
+    };
+    switch (t) {
+    case OperationType::Isolation: pick({ToolType::VBit, ToolType::EndMill}, 3.175); s.passes = 2; break;
+    case OperationType::Clearing: pick({ToolType::EndMill, ToolType::VBit}, 0.8); break;
+    case OperationType::Drilling: pick({ToolType::EndMill}, 0.8); break;
+    case OperationType::Contour: pick({ToolType::EndMill}, 2.0); break;
+    case OperationType::LaserExpose: pick({ToolType::Laser}, 0); s.overlap = 0.3; break;
+    }
+    return s;
+}
+
+} // namespace adza::cam

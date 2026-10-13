@@ -42,6 +42,39 @@ PcbViewer::PcbViewer(ProjectModel *model, QWidget *parent)
     });
     connect(model_, &ProjectModel::layerChanged, this, [this](int) { update(); });
     connect(model_, &ProjectModel::boardChanged, this, [this] { update(); });
+    connect(model_, &ProjectModel::placementChanged, this, [this] { update(); });
+    connect(model_, &ProjectModel::operationsChanged, this, [this] { update(); });
+    connect(model_, &ProjectModel::operationChanged, this, [this](int) { update(); });
+}
+
+void PcbViewer::setShowOperations(bool on)
+{
+    showOps_ = on;
+    update();
+}
+
+void PcbViewer::setSelectedOperation(int index)
+{
+    selectedOp_ = index;
+    update();
+}
+
+void PcbViewer::setOnlySelectedOperation(bool on)
+{
+    onlySelected_ = on;
+    update();
+}
+
+void PcbViewer::setLayerDimming(double factor)
+{
+    layerDim_ = std::clamp(factor, 0.05, 1.0);
+    update();
+}
+
+void PcbViewer::setShowToolWidth(bool on)
+{
+    showToolWidth_ = on;
+    update();
 }
 
 void PcbViewer::setViewSide(ViewSide s)
@@ -52,6 +85,7 @@ void PcbViewer::setViewSide(ViewSide s)
     const QPointF c = toWorld(QPointF(width() / 2.0, height() / 2.0));
     side_ = s;
     origin_.setX(width() / 2.0 - mirror() * c.x() * scale_);
+    emit viewSideChanged(s);
     update();
 }
 
@@ -142,6 +176,8 @@ void PcbViewer::paintEvent(QPaintEvent *)
         drawMachineArea(p);
     drawStock(p);
     drawLayers(p);
+    if (showOps_)
+        drawOperations(p);
     drawMeasurement(p);
     drawOverlay(p);
 }
@@ -265,9 +301,10 @@ void PcbViewer::drawLayers(QPainter &p)
         if (!l.visible)
             continue;
         p.save();
-        p.setTransform(t, false);
+        // Colocación del diseño (rotar/desplazar) y después la vista
+        p.setTransform(model_->placementTransform() * t, false);
         // Las capas que no se fabrican con la configuración actual se atenúan
-        p.setOpacity(model_->isFabricated(i) ? l.opacity : l.opacity * 0.18);
+        p.setOpacity((model_->isFabricated(i) ? l.opacity : l.opacity * 0.18) * layerDim_);
         if (!l.source.fill.isEmpty()) {
             p.setPen(Qt::NoPen);
             if (layers::isDrill(l.function)) {
@@ -289,6 +326,70 @@ void PcbViewer::drawLayers(QPainter &p)
             p.drawPath(l.source.hairlines);
         }
         p.restore();
+    }
+}
+
+void PcbViewer::drawOperations(QPainter &p)
+{
+    const auto t = worldToScreen();
+    const auto &ops = model_->operations();
+    // Primero las no seleccionadas; la seleccionada encima
+    QList<int> order;
+    for (int i = 0; i < ops.size(); ++i)
+        if (i != selectedOp_)
+            order << i;
+    if (selectedOp_ >= 0 && selectedOp_ < ops.size())
+        order << selectedOp_;
+    for (int i : order) {
+        const auto &op = ops[i];
+        if (!op.graphics || (!op.spec.enabled && i != selectedOp_))
+            continue;
+        if (onlySelected_ && i != selectedOp_)
+            continue;
+        const auto &g = *op.graphics;
+        const bool sel = i == selectedOp_;
+        const bool stale = op.status == OpStatus::Stale;
+        QColor c = operationColor(op.spec.type);
+        c.setAlpha(stale ? 70 : (sel || selectedOp_ < 0 ? 230 : 110));
+        p.save();
+        p.setTransform(t, false);
+        p.setBrush(Qt::NoBrush);
+        // Ancho barrido por la herramienta (en mm reales)
+        if (showToolWidth_ && g.toolWidth > 0 && !g.cuts.isEmpty()) {
+            QColor w = c;
+            w.setAlpha(sel ? 70 : 35);
+            QPen wp(w, g.toolWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+            p.setPen(wp);
+            p.drawPath(g.cuts);
+        }
+        QPen pen(c, sel ? 1.8 : 1.0, stale ? Qt::DashLine : Qt::SolidLine);
+        pen.setCosmetic(true);
+        p.setPen(pen);
+        p.drawPath(g.cuts);
+        p.drawPath(g.drills);
+        // Zonas problemáticas
+        p.setPen(Qt::NoPen);
+        if (!g.conflicts.isEmpty())
+            p.fillPath(g.conflicts, QColor(255, 40, 40, 170));
+        if (!g.residual.isEmpty())
+            p.fillPath(g.residual, QColor(255, 150, 0, 150));
+        if (!g.outOfBounds.isEmpty())
+            p.fillPath(g.outOfBounds, QColor(255, 0, 255, 170));
+        p.restore();
+        // Cruces en los taladros y punto de inicio (en píxeles)
+        p.setPen(QPen(c, 1));
+        for (const QPointF &dc : g.drillCenters) {
+            const QPointF s = t.map(dc);
+            p.drawLine(s + QPointF(-3, 0), s + QPointF(3, 0));
+            p.drawLine(s + QPointF(0, -3), s + QPointF(0, 3));
+        }
+        if (sel && g.hasFirstPoint) {
+            const QPointF s = t.map(g.firstPoint);
+            p.setBrush(c);
+            p.drawEllipse(s, 4, 4);
+            p.setBrush(Qt::NoBrush);
+            p.drawText(s + QPointF(7, -7), QStringLiteral("inicio (paso %1)").arg(i + 1));
+        }
     }
 }
 

@@ -2,6 +2,8 @@
 #include "MainWindow.h"
 
 #include "BoardSetupPanel.h"
+#include "DesignTransformPanel.h"
+#include "OperationsPage.h"
 #include "CenterFrameTool.h"
 #include "LayerPanel.h"
 #include "MachineProfileDialog.h"
@@ -77,6 +79,7 @@ MainWindow::MainWindow(QWidget *parent)
     viewer3d_ = new PcbViewer3D(model_);
     layerPanel_ = new LayerPanel(model_);
     boardPanel_ = new BoardSetupPanel(model_);
+    transformPanel_ = new DesignTransformPanel(model_);
 
     tabs_->addTab(buildProjectPage(), QStringLiteral("Proyecto"));
     tabs_->addTab(buildPreviewPage(), QStringLiteral("Previsualización"));
@@ -226,6 +229,7 @@ QWidget *MainWindow::buildProjectPage()
             [this](int i) { setActiveMachine(machineCombo_->itemText(i)); });
 
     right->addWidget(boardPanel_);
+    right->addWidget(transformPanel_);
     right->addStretch();
     lay->addLayout(right, 2);
     return page;
@@ -601,48 +605,18 @@ void MainWindow::dropEvent(QDropEvent *e)
 // ---------------------------------------------------------------------------
 QWidget *MainWindow::buildOperationsPage()
 {
-    auto *w = new QWidget;
-    auto *l = new QHBoxLayout(w);
-    auto *left = buildPlaceholder(
-        QStringLiteral("Operaciones CAM"), QStringLiteral("siguiente entrega (Etapa D2)"),
-        QStringLiteral("Aquí se crearán las operaciones de aislamiento de pistas, vaciado de cobre, perforación, "
-                       "contorneado y grabado láser, cada una con su herramienta de la biblioteca, validando la "
-                       "envolvente real de la herramienta frente al material y al área de mecanizado.<br><br>"
-                       "Todavía no hay ninguna operación implementada. La biblioteca de herramientas sí está "
-                       "disponible y se guarda para todos los proyectos."));
-    l->addWidget(left, 3);
-    auto *g = new QGroupBox(QStringLiteral("Biblioteca de herramientas"));
-    auto *gl = new QVBoxLayout(g);
-    toolSummary_ = new QTreeWidget;
-    toolSummary_->setHeaderLabels({QStringLiteral("Herramienta"), QStringLiteral("Ancho"), QStringLiteral("Avance")});
-    toolSummary_->setRootIsDecorated(false);
-    gl->addWidget(toolSummary_, 1);
-    auto *b = new QPushButton(QStringLiteral("Editar biblioteca…"));
-    connect(b, &QPushButton::clicked, this, &MainWindow::openToolLibrary);
-    gl->addWidget(b);
-    l->addWidget(g, 2);
-    return w;
+    opsPage_ = new OperationsPage(model_, toolStore_.get(), [this] { return machine_; });
+    return opsPage_;
 }
 
 void MainWindow::refreshToolSummary()
 {
-    toolSummary_->clear();
     QString err;
-    const auto lib = toolStore_->load(&err);
+    toolStore_->load(&err);
     if (!err.isEmpty())
         messages_->addMessage(Severity::Warning, QStringLiteral("Herramientas"), err);
-    for (const auto &t : lib) {
-        auto *it = new QTreeWidgetItem(toolSummary_);
-        it->setText(0, QStringLiteral("%1 · %2").arg(QString::fromUtf8(tools::toolTypeName(t.type)),
-                                                     QString::fromStdString(t.name)));
-        it->setText(1, QStringLiteral("%1 mm").arg(t.defaultWidth(), 0, 'f', 3));
-        it->setText(2, QStringLiteral("%1 mm/min").arg(t.feedXY, 0, 'f', 0));
-        if (hasErrors(tools::validate(t, &machine_))) {
-            it->setForeground(0, QColor(192, 57, 43));
-            it->setToolTip(0, QStringLiteral("La herramienta no es válida para la máquina activa"));
-        }
-    }
-    toolSummary_->resizeColumnToContents(0);
+    if (opsPage_)
+        opsPage_->refreshTools();
 }
 
 void MainWindow::openToolLibrary()
@@ -729,7 +703,7 @@ bool MainWindow::openProject(const QString &path)
     }
     messages_->clear();
     messages_->addMessages(r.messages);
-    model_->reset(r.layers, r.board);
+    model_->reset(r.layers, r.board, r.placement, r.operations);
     model_->setFilePath(path);
     model_->setModified(false);
     if (!r.machineName.isEmpty() && r.machineName != QString::fromStdString(machine_.name))

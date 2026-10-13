@@ -6,15 +6,20 @@
 //   --captura <archivo.png>   guarda una captura de la ventana tras importar y sale
 //   --pestana <n>             pestaña a mostrar en la captura (0-5; 8 = herramientas; 9 = máquinas)
 //   --vista <s>               superior | inferior | 3d (previsualización)
+//   --demo-operaciones <tipos> crea y genera una secuencia antes de la captura,
+//                             p. ej. "aislamiento,perforacion,contorno" (también vaciado, laser)
 #include "ui/MainWindow.h"
 #include "ui/PcbViewer.h"
 #include "services/ProjectModel.h"
+#include "ui/OperationsPage.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QPalette>
 #include <QStyleFactory>
 #include <QTimer>
+
+#include <functional>
 
 namespace {
 
@@ -69,6 +74,8 @@ int main(int argc, char *argv[])
     cli.addOption(shot);
     cli.addOption(tab);
     cli.addOption(view);
+    QCommandLineOption demo(QStringLiteral("demo-operaciones"), QStringLiteral("Secuencia de demostración."), QStringLiteral("tipos"));
+    cli.addOption(demo);
     cli.addPositionalArgument(QStringLiteral("archivos"), QStringLiteral("Gerber, Excellon o ZIP a importar."));
     cli.process(app);
 
@@ -106,10 +113,30 @@ int main(int argc, char *argv[])
                 QApplication::quit();
             });
         };
+        std::function<void()> afterImport = grab;
+        if (cli.isSet(demo)) {
+            const QStringList kinds = cli.value(demo).split(',', Qt::SkipEmptyParts);
+            afterImport = [&w, kinds, grab] {
+                using T = adza::cam::OperationType;
+                auto *page = w.operationsPage();
+                for (const QString &k : kinds) {
+                    if (k == "aislamiento") page->addOperation(T::Isolation);
+                    else if (k == "vaciado") page->addOperation(T::Clearing);
+                    else if (k == "perforacion") page->addOperation(T::Drilling);
+                    else if (k == "contorno") page->addOperation(T::Contour);
+                    else if (k == "laser") page->addOperation(T::LaserExpose);
+                }
+                QObject::connect(page, &adza::app::OperationsPage::generationFinished, &w, [page, grab] {
+                    page->selectOperation(0);
+                    grab();
+                }, Qt::SingleShotConnection);
+                page->generateAll();
+            };
+        }
         if (files.isEmpty())
-            QTimer::singleShot(200, &w, grab);
+            QTimer::singleShot(200, &w, afterImport);
         else
-            QObject::connect(&w, &adza::app::MainWindow::importFinished, &w, grab);
+            QObject::connect(&w, &adza::app::MainWindow::importFinished, &w, afterImport);
     }
     if (!files.isEmpty())
         QTimer::singleShot(0, &w, [&w, files] { w.importPaths(files); });

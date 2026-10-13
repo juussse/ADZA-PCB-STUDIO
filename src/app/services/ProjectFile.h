@@ -15,6 +15,8 @@ namespace adza::app {
 struct ProjectLoadResult {
     QList<LayerItem> layers;
     board::BoardSetup board;
+    board::DesignPlacement placement;
+    QList<cam::OperationSpec> operations;
     QString machineName;            ///< máquina activa al guardar (informativo)
     QList<ImportMessage> messages;
     bool ok = false;
@@ -29,5 +31,9 @@ ProjectLoadResult loadProject(const QString &path);
 
 QJsonObject boardToJson(const board::BoardSetup &b);
 board::BoardSetup boardFromJson(const QJsonObject &o);
+QJsonObject placementToJson(const board::DesignPlacement &p);
+board::DesignPlacement placementFromJson(const QJsonObject &o);
+QJsonObject operationToJson(const cam::OperationSpec &s);
+cam::OperationSpec operationFromJson(const QJsonObject &o, QString *error = nullptr);
 
 } // namespace adza::app

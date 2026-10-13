@@ -4,7 +4,7 @@ Aplicación de escritorio para preparar, simular y fabricar PCB por fresado con
 CNC cartesianas (objetivo: reunir FlatCAM + Candle con una experiencia tipo
 laminador moderno). Licencia MIT.
 
-## Estado actual (v0.3.0)
+## Estado actual (v0.4.0)
 
 | Área | Estado |
 |---|---|
@@ -18,8 +18,10 @@ laminador moderno). Licencia MIT.
 | Placa de una o doble cara, espesor, cobre, material bruto y origen de trabajo | **Funcional** |
 | Biblioteca de herramientas: fresa en V, fresa recta, broca, láser | **Funcional** |
 | Proyecto `.adza` autocontenido (guardar/abrir) | **Funcional** |
-| Operaciones CAM (aislamiento, vaciado, perforación, contorno, láser) | Pendiente (Etapa D2) |
-| G-code, simulación | Pendiente (Etapa E) |
+| Transformaciones del diseño (rotar, desplazar, centrar, bloquear) | **Funcional** |
+| Operaciones: aislamiento, vaciado, perforación, contorneado con pestañas, exposición láser | **Funcional y probada** (trayectorias; sin G-code aún) |
+| Secuencia de fabricación ordenada y reordenable, con revisión del orden | **Funcional** |
+| Exportación de G-code, simulación | Pendiente (Etapa E) |
 | Calibración, fiduciales, mapa de alturas | Pendiente (Etapa F) |
 | Comunicación con la CNC (GRBL 1.1), incluida la lectura y edición de `$$` | Pendiente (Etapa G) |
 | Doble cara | Pendiente (Etapa H) |
@@ -64,7 +66,8 @@ src/core/        Núcleo C++17 sin Qt (unidades: mm, eje Y hacia arriba)
   layers/        Detección de la función de las capas
   machine/       Perfil de máquina y sondas
   tools/         Herramientas y ancho efectivo de corte
-  board/         Placa, material bruto y origen de trabajo
+  board/         Placa, material bruto, colocación del diseño y volteo
+  cam/           Operaciones de manufactura, trayectorias y validación
 src/app/
   services/      Importación, ZIP, proyecto .adza, perfiles y herramientas (JSON), modelo
   ui/            Ventana, visores 2D/3D, capas, placa, mensajes, máquinas, herramientas
