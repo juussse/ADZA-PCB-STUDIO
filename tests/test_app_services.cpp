@@ -144,3 +144,121 @@ TEST_CASE("Modelo de proyecto: función manual, colores y orden de dibujo")
     CHECK(order.back() == 2);  // contorno encima
     CHECK(m.allBounds().width() == doctest::Approx(14.0));
 }
+
+#include "services/ProjectFile.h"
+#include "services/ToolLibraryStore.h"
+
+TEST_CASE("Biblioteca de herramientas: creación inicial, ida y vuelta, archivo dañado")
+{
+    QTemporaryDir tmp;
+    ToolLibraryStore store(tmp.path() + "/tools.json");
+    auto lib = store.load();
+    REQUIRE(lib.size() == tools::defaultToolLibrary().size());
+    CHECK(QFile::exists(store.filePath()));
+
+    tools::Tool laser;
+    laser.id = tools::newToolId();
+    laser.name = "Láser 5 W";
+    laser.type = tools::ToolType::Laser;
+    laser.tipDiameter = 0.08;
+    laser.laserPower = 65;
+    laser.laserPasses = 3;
+    lib.push_back(laser);
+    REQUIRE(store.save(lib));
+
+    auto again = store.load();
+    REQUIRE(again.size() == lib.size());
+    const auto &l = again.back();
+    CHECK(l.id == laser.id);
+    CHECK(l.type == tools::ToolType::Laser);
+    CHECK(l.tipDiameter == doctest::Approx(0.08));
+    CHECK(l.laserPasses == 3);
+    CHECK(QString::fromStdString(l.name) == QString::fromUtf8("Láser 5 W"));
+
+    writeFile(store.filePath(), "{ roto");
+    QString err;
+    auto fallback = store.load(&err);
+    CHECK_FALSE(err.isEmpty());
+    CHECK(fallback.size() == tools::defaultToolLibrary().size());
+}
+
+TEST_CASE("Proyecto .adza: guardar y abrir conserva capas, estilos y placa")
+{
+    QTemporaryDir tmp;
+    writeFile(tmp.path() + "/placa-F_Cu.gbr", kTopCopper);
+    writeFile(tmp.path() + "/rara.gbr", "%FSLAX26Y26*%\n%MOMM*%\n%ADD10C,1*%\nD10*\nX0Y0D03*\nM02*\n");
+    writeFile(tmp.path() + "/placa-Edge_Cuts.gbr", kEdge);
+    writeFile(tmp.path() + "/placa.drl", kDrill);
+    auto r = importFiles({tmp.path() + "/placa-F_Cu.gbr", tmp.path() + "/rara.gbr",
+                          tmp.path() + "/placa-Edge_Cuts.gbr", tmp.path() + "/placa.drl"});
+    REQUIRE(r.layers.size() == 4);
+
+    ProjectModel m;
+    m.addLayers(r.layers);
+    m.setFunction(1, layers::LayerFunction::BottomCopper);
+    m.setColor(0, QColor(10, 20, 30));
+    m.setOpacity(0, 0.5);
+    m.setVisible(3, false);
+    CHECK(m.designBounds().width() == doctest::Approx(14.0)); // contorno
+    board::BoardSetup b = m.board();
+    b.sides = board::Sides::Double;
+    b.thickness = 0.8;
+    b.margin = 3;
+    geo::BBox d;
+    d.extend(geo::Point(m.designBounds().left(), m.designBounds().top()));
+    d.extend(geo::Point(m.designBounds().right(), m.designBounds().bottom()));
+    b.fitStockTo(d);
+    m.setBoard(b);
+    CHECK(m.isModified());
+
+    const QString path = tmp.path() + "/prueba.adza";
+    QString err;
+    REQUIRE(saveProject(path, m, "Genmitsu", &err));
+
+    // Los archivos originales pueden desaparecer: el proyecto es autocontenido
+    QFile::remove(tmp.path() + "/placa-F_Cu.gbr");
+
+    auto loaded = loadProject(path);
+    REQUIRE(loaded.ok);
+    REQUIRE(loaded.layers.size() == 4);
+    CHECK(loaded.machineName == "Genmitsu");
+    CHECK(loaded.layers[1].function == layers::LayerFunction::BottomCopper);
+    CHECK(loaded.layers[1].functionAssignedManually);
+    CHECK(loaded.layers[0].color == QColor(10, 20, 30));
+    CHECK(loaded.layers[0].opacity == doctest::Approx(0.5));
+    CHECK_FALSE(loaded.layers[3].visible);
+    CHECK(loaded.layers[0].source.bounds.width() == doctest::Approx(12.0));
+    CHECK(loaded.board.sides == board::Sides::Double);
+    CHECK(loaded.board.thickness == doctest::Approx(0.8));
+    CHECK(loaded.board.stockDefined);
+    CHECK(loaded.board.stockWidth == doctest::Approx(20.0));
+
+    ProjectModel m2;
+    m2.reset(loaded.layers, loaded.board);
+    CHECK_FALSE(m2.isModified());
+
+    // Archivo que no es un proyecto
+    auto bad = loadProject(tmp.path() + "/placa.drl");
+    CHECK_FALSE(bad.ok);
+    CHECK_FALSE(bad.error.isEmpty());
+}
+
+TEST_CASE("Capas que no se fabrican según la configuración de la placa")
+{
+    QTemporaryDir tmp;
+    writeFile(tmp.path() + "/p-F_Cu.gbr", kTopCopper);
+    writeFile(tmp.path() + "/p-B_Cu.gbr", "%TF.FileFunction,Copper,L2,Bot*%\n%FSLAX26Y26*%\n%MOMM*%\n%ADD10C,1*%\nD10*\nX0Y0D03*\nM02*\n");
+    auto r = importFiles({tmp.path() + "/p-F_Cu.gbr", tmp.path() + "/p-B_Cu.gbr"});
+    ProjectModel m;
+    m.addLayers(r.layers);
+    auto b = m.board();
+    b.sides = board::Sides::Single;
+    b.singleSidedCopper = board::CopperSide::Bottom;
+    m.setBoard(b);
+    CHECK_FALSE(m.isFabricated(0));  // cobre superior
+    CHECK(m.isFabricated(1));
+    b.sides = board::Sides::Double;
+    m.setBoard(b);
+    CHECK(m.isFabricated(0));
+    CHECK(m.isFabricated(1));
+}

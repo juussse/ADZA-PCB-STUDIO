@@ -9,6 +9,7 @@
 #include <QPainterPath>
 #include <QWheelEvent>
 
+#include <algorithm>
 #include <cmath>
 
 namespace adza::app {
@@ -40,6 +41,18 @@ PcbViewer::PcbViewer(ProjectModel *model, QWidget *parent)
         update();
     });
     connect(model_, &ProjectModel::layerChanged, this, [this](int) { update(); });
+    connect(model_, &ProjectModel::boardChanged, this, [this] { update(); });
+}
+
+void PcbViewer::setViewSide(ViewSide s)
+{
+    if (s == side_)
+        return;
+    // Conservar el punto del mundo que está en el centro de la pantalla
+    const QPointF c = toWorld(QPointF(width() / 2.0, height() / 2.0));
+    side_ = s;
+    origin_.setX(width() / 2.0 - mirror() * c.x() * scale_);
+    update();
 }
 
 void PcbViewer::setMachine(const machine::MachineProfile &m)
@@ -75,12 +88,13 @@ void PcbViewer::setTool(Tool t)
 QTransform PcbViewer::worldToScreen() const
 {
     // x' = s·x + ox ;  y' = −s·y + oy   (Y hacia arriba en el mundo)
-    return QTransform(scale_, 0, 0, -scale_, origin_.x(), origin_.y());
+    // En la vista inferior además x' = −s·x + ox (espejo horizontal).
+    return QTransform(mirror() * scale_, 0, 0, -scale_, origin_.x(), origin_.y());
 }
 
 QPointF PcbViewer::toWorld(const QPointF &s) const
 {
-    return QPointF((s.x() - origin_.x()) / scale_, (origin_.y() - s.y()) / scale_);
+    return QPointF((s.x() - origin_.x()) / (mirror() * scale_), (origin_.y() - s.y()) / scale_);
 }
 
 void PcbViewer::fitToContent()
@@ -98,7 +112,7 @@ void PcbViewer::fitToContent()
     const double sy = height() / (r.height() * (1 + 2 * margin));
     scale_ = std::clamp(std::min(sx, sy), 0.05, 20000.0);
     const QPointF c = r.center();
-    origin_ = QPointF(width() / 2.0 - c.x() * scale_, height() / 2.0 + c.y() * scale_);
+    origin_ = QPointF(width() / 2.0 - mirror() * c.x() * scale_, height() / 2.0 + c.y() * scale_);
     update();
 }
 
@@ -112,7 +126,7 @@ void PcbViewer::zoomAt(const QPointF &screen, double factor)
     const QPointF w = toWorld(screen);
     scale_ = std::clamp(scale_ * factor, 0.05, 20000.0);
     // Mantener el punto bajo el cursor fijo
-    origin_ = QPointF(screen.x() - w.x() * scale_, screen.y() + w.y() * scale_);
+    origin_ = QPointF(screen.x() - mirror() * w.x() * scale_, screen.y() + w.y() * scale_);
     update();
 }
 
@@ -126,6 +140,7 @@ void PcbViewer::paintEvent(QPaintEvent *)
         drawGrid(p);
     if (showMachineArea_ && hasMachine_)
         drawMachineArea(p);
+    drawStock(p);
     drawLayers(p);
     drawMeasurement(p);
     drawOverlay(p);
@@ -155,7 +170,8 @@ void PcbViewer::drawGrid(QPainter &p)
 
     const QPointF tl = toWorld(QPointF(0, 0));
     const QPointF br = toWorld(QPointF(width(), height()));
-    const double x0 = std::floor(tl.x() / step) * step, x1 = br.x();
+    const double xlo = std::min(tl.x(), br.x()), xhi = std::max(tl.x(), br.x());
+    const double x0 = std::floor(xlo / step) * step, x1 = xhi;
     const double y0 = std::floor(br.y() / step) * step, y1 = tl.y();
     const auto t = worldToScreen();
 
@@ -176,11 +192,11 @@ void PcbViewer::drawGrid(QPainter &p)
     // Ejes del origen de coordenadas de los archivos
     const QPointF o = t.map(QPointF(0, 0));
     p.setPen(QPen(kAxisX, 1.5));
-    p.drawLine(QPointF(o.x(), o.y()), QPointF(o.x() + 40, o.y()));
+    p.drawLine(QPointF(o.x(), o.y()), QPointF(o.x() + 40 * mirror(), o.y()));
     p.setPen(QPen(kAxisY, 1.5));
     p.drawLine(QPointF(o.x(), o.y()), QPointF(o.x(), o.y() - 40));
     p.setPen(QColor(200, 200, 200, 160));
-    p.drawText(QPointF(o.x() + 44, o.y() + 4), QStringLiteral("X"));
+    p.drawText(QPointF(o.x() + (mirror() > 0 ? 44 : -54), o.y() + 4), QStringLiteral("X"));
     p.drawText(QPointF(o.x() - 4, o.y() - 44), QStringLiteral("Y"));
 
     // Escala de la rejilla
@@ -191,7 +207,11 @@ void PcbViewer::drawGrid(QPainter &p)
 
 void PcbViewer::drawMachineArea(QPainter &p)
 {
-    const QRectF area(0, 0, machine_.travelX, machine_.travelY);
+    // Referencia: si hay material definido, el área útil se dibuja desde el
+    // origen de trabajo (suponiendo que coincide con el origen de la máquina).
+    const auto &b = model_->board();
+    const QPointF o = b.stockDefined ? QPointF(b.stockOrigin.x, b.stockOrigin.y) : QPointF(0, 0);
+    const QRectF area(o.x(), o.y(), machine_.travelX, machine_.travelY);
     const QRectF s = worldToScreen().mapRect(area);
     QPen pen(kMachine, 1.2, Qt::DashLine);
     p.setPen(pen);
@@ -200,22 +220,54 @@ void PcbViewer::drawMachineArea(QPainter &p)
     p.setBrush(Qt::NoBrush);
     p.setPen(kMachine);
     p.drawText(s.topLeft() + QPointF(6, -6),
-               QStringLiteral("Área útil: %1 × %2 mm (%3) — referencia en el origen de los archivos")
+               QStringLiteral("Área útil %1 × %2 mm (%3) — %4")
                    .arg(machine_.travelX)
                    .arg(machine_.travelY)
-                   .arg(QString::fromStdString(machine_.name)));
+                   .arg(QString::fromStdString(machine_.name),
+                        b.stockDefined ? QStringLiteral("desde el origen de trabajo")
+                                       : QStringLiteral("desde el origen de los archivos")));
+}
+
+void PcbViewer::drawStock(QPainter &p)
+{
+    const auto &b = model_->board();
+    if (!b.stockDefined)
+        return;
+    const QRectF stock(b.stockOrigin.x, b.stockOrigin.y, b.stockWidth, b.stockHeight);
+    const QRectF s = worldToScreen().mapRect(stock);
+    p.setPen(QPen(QColor(196, 160, 90), 1.2));
+    p.setBrush(QColor(150, 120, 60, 55));
+    p.drawRect(s);
+    // Origen de trabajo: esquina inferior izquierda del material, Z=0 en el cobre
+    const QPointF o = worldToScreen().map(QPointF(b.stockOrigin.x, b.stockOrigin.y));
+    p.setPen(QPen(QColor(255, 255, 255, 220), 1.6));
+    p.setBrush(Qt::NoBrush);
+    p.drawEllipse(o, 6, 6);
+    p.drawLine(o + QPointF(-10, 0), o + QPointF(10, 0));
+    p.drawLine(o + QPointF(0, -10), o + QPointF(0, 10));
+    p.drawText(o + QPointF(mirror() > 0 ? 10 : -120, 18), QStringLiteral("X0 Y0 (trabajo)"));
+    p.setPen(QColor(220, 200, 150));
+    p.drawText(QRectF(s.left(), s.bottom() + 4, std::max(260.0, s.width()), 18), Qt::AlignLeft | Qt::AlignTop,
+               QStringLiteral("Material %1 × %2 × %3 mm")
+                   .arg(b.stockWidth, 0, 'f', 1)
+                   .arg(b.stockHeight, 0, 'f', 1)
+                   .arg(b.thickness, 0, 'f', 2));
 }
 
 void PcbViewer::drawLayers(QPainter &p)
 {
     const auto t = worldToScreen();
-    for (int i : model_->drawingOrder()) {
+    QList<int> order = model_->drawingOrder();
+    if (side_ == ViewSide::Bottom)
+        std::reverse(order.begin(), order.end()); // desde abajo, la cara inferior queda encima
+    for (int i : order) {
         const LayerItem &l = model_->at(i);
         if (!l.visible)
             continue;
         p.save();
         p.setTransform(t, false);
-        p.setOpacity(l.opacity);
+        // Las capas que no se fabrican con la configuración actual se atenúan
+        p.setOpacity(model_->isFabricated(i) ? l.opacity : l.opacity * 0.18);
         if (!l.source.fill.isEmpty()) {
             p.setPen(Qt::NoPen);
             if (layers::isDrill(l.function)) {
@@ -275,6 +327,18 @@ QString PcbViewer::measurementText() const
 
 void PcbViewer::drawOverlay(QPainter &p)
 {
+    // Indicador de la cara vista
+    {
+        const QString txt = side_ == ViewSide::Top ? QStringLiteral("VISTA SUPERIOR")
+                                                   : QStringLiteral("VISTA INFERIOR (espejada, como vista desde abajo)");
+        QFontMetrics fm(font());
+        const QRectF box(width() - fm.horizontalAdvance(txt) - 24, 6, fm.horizontalAdvance(txt) + 16, fm.height() + 6);
+        p.setPen(Qt::NoPen);
+        p.setBrush(side_ == ViewSide::Top ? QColor(0, 120, 70, 200) : QColor(40, 90, 190, 200));
+        p.drawRoundedRect(box, 4, 4);
+        p.setPen(Qt::white);
+        p.drawText(box, Qt::AlignCenter, txt);
+    }
     const QRectF b = model_->visibleBounds();
     if (b.isNull() || b.width() <= 0)
         return;

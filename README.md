@@ -4,7 +4,7 @@ Aplicación de escritorio para preparar, simular y fabricar PCB por fresado con
 CNC cartesianas (objetivo: reunir FlatCAM + Candle con una experiencia tipo
 laminador moderno). Licencia MIT.
 
-## Estado actual (v0.2.0)
+## Estado actual (v0.3.0)
 
 | Área | Estado |
 |---|---|
@@ -14,10 +14,14 @@ laminador moderno). Licencia MIT.
 | Detección de la función de cada capa + asignación manual | **Funcional** |
 | Visor 2D: capas, color, opacidad, rejilla, área de máquina, zoom, ajuste, medición | **Funcional** |
 | Perfiles de máquina guardados (JSON) con sondas de continuidad y 3D | **Funcional** |
-| Material, área de mecanizado, herramientas, operaciones CAM | Pendiente (Etapa D) |
+| Vista superior e inferior (espejada) y vista previa 3D con espesor | **Funcional** |
+| Placa de una o doble cara, espesor, cobre, material bruto y origen de trabajo | **Funcional** |
+| Biblioteca de herramientas: fresa en V, fresa recta, broca, láser | **Funcional** |
+| Proyecto `.adza` autocontenido (guardar/abrir) | **Funcional** |
+| Operaciones CAM (aislamiento, vaciado, perforación, contorno, láser) | Pendiente (Etapa D2) |
 | G-code, simulación | Pendiente (Etapa E) |
 | Calibración, fiduciales, mapa de alturas | Pendiente (Etapa F) |
-| Comunicación con la CNC (GRBL 1.1) | Pendiente (Etapa G) |
+| Comunicación con la CNC (GRBL 1.1), incluida la lectura y edición de `$$` | Pendiente (Etapa G) |
 | Doble cara | Pendiente (Etapa H) |
 
 La aplicación **todavía no genera G-code ni se comunica con la máquina**.
@@ -59,9 +63,11 @@ src/core/        Núcleo C++17 sin Qt (unidades: mm, eje Y hacia arriba)
   excellon/      Intérprete Excellon
   layers/        Detección de la función de las capas
   machine/       Perfil de máquina y sondas
+  tools/         Herramientas y ancho efectivo de corte
+  board/         Placa, material bruto y origen de trabajo
 src/app/
-  services/      Importación, ZIP, perfiles JSON, modelo de proyecto (Qt Core/Gui)
-  ui/            Ventana, visor, panel de capas, mensajes, diálogo de máquinas
+  services/      Importación, ZIP, proyecto .adza, perfiles y herramientas (JSON), modelo
+  ui/            Ventana, visores 2D/3D, capas, placa, mensajes, máquinas, herramientas
 tests/           Pruebas (doctest + CTest)
 external/        Clipper2, miniz, doctest
 docs/            Auditoría e informes de cada etapa

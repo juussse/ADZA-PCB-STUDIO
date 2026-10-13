@@ -74,7 +74,21 @@ ImportResult importFiles(const QStringList &paths, const std::atomic_bool *cance
         const QList<SourceFile> files = readInput(path, err);
         if (!err.isEmpty())
             r.messages.append({Severity::Error, QFileInfo(path).fileName(), 0, err});
+        ImportResult part = importSources(files, cancel);
+        r.layers.append(part.layers);
+        r.messages.append(part.messages);
+        if (part.cancelled) {
+            r.cancelled = true;
+            break;
+        }
+    }
+    return r;
+}
 
+ImportResult importSources(const QList<SourceFile> &files, const std::atomic_bool *cancel)
+{
+    ImportResult r;
+    {
         for (const SourceFile &sf : files) {
             if (cancel && cancel->load()) {
                 r.cancelled = true;
@@ -91,6 +105,7 @@ ImportResult importFiles(const QStringList &paths, const std::atomic_bool *cance
             ImportedLayer layer;
             layer.name = sf.name;
             layer.origin = sf.origin;
+            layer.raw = sf.data;
 
             layers::ClassifierInput ci;
             ci.fileName = name;
@@ -127,6 +142,10 @@ ImportResult importFiles(const QStringList &paths, const std::atomic_bool *cance
                 layer.fill = toPainterPath(g->darkArea);
                 layer.hairlines = strokesToPath(g->strokes, true);
                 layer.bounds = toRect(g->bounds);
+                geo::BBox cb;
+                for (const auto &st : g->strokes)
+                    cb.extend(geo::bounds(st.points));
+                layer.centerlineBounds = cb.valid ? toRect(cb) : layer.bounds;
                 collect(r, sf.name, g->diagnostics, layer);
                 if (g->darkArea.empty() && g->strokes.empty())
                     r.messages.append({Severity::Warning, sf.name, 0,

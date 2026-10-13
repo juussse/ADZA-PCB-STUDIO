@@ -7,6 +7,7 @@
 #include "excellon/DrillLayer.h"
 #include "gerber/GerberLayer.h"
 #include "layers/LayerClassifier.h"
+#include "ArchiveReader.h"
 
 #include <QList>
 #include <QPainterPath>
@@ -32,6 +33,7 @@ struct ImportMessage {
 struct ImportedLayer {
     QString name;                       ///< nombre del archivo (o entrada del ZIP)
     QString origin;                     ///< ruta en disco
+    QByteArray raw;                     ///< contenido original (se guarda en el proyecto)
     SourceFormat format = SourceFormat::Gerber;
     layers::Classification detected;    ///< clasificación automática
 
@@ -42,6 +44,9 @@ struct ImportedLayer {
     QPainterPath fill;                  ///< áreas oscuras / taladros
     QPainterPath hairlines;             ///< trazos de ancho cero (p. ej. contornos)
     QRectF bounds;
+    /// Caja de las líneas centrales de los trazos (sin su ancho). Para un
+    /// contorno de placa, el borde real es la línea central.
+    QRectF centerlineBounds;
 
     int warningCount = 0;
     int errorCount = 0;
@@ -56,6 +61,9 @@ struct ImportResult {
 /// Importa una lista de rutas (archivos sueltos o ZIP). `cancel` permite
 /// abortar entre archivos.
 ImportResult importFiles(const QStringList &paths, const std::atomic_bool *cancel = nullptr);
+
+/// Interpreta contenidos ya leídos (p. ej. desde un archivo de proyecto).
+ImportResult importSources(const QList<SourceFile> &files, const std::atomic_bool *cancel = nullptr);
 
 /// Convierte polígonos del núcleo en un QPainterPath (regla de relleno de
 /// enrollamiento: los agujeros tienen orientación opuesta).

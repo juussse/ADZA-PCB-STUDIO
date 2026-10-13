@@ -4,6 +4,8 @@
 
 #include "ImportService.h"
 
+#include "board/BoardSetup.h"
+
 #include <QColor>
 #include <QList>
 #include <QObject>
@@ -52,12 +54,37 @@ public:
     /// Índices ordenados para dibujar (de abajo arriba).
     QList<int> drawingOrder() const;
 
+    // --- Placa --------------------------------------------------------------
+    const board::BoardSetup &board() const { return board_; }
+    void setBoard(const board::BoardSetup &b);
+    /// Caja del diseño: la del contorno de placa si existe; si no, la de todas
+    /// las capas.
+    QRectF designBounds() const;
+    bool hasOutline() const;
+    /// ¿Se fabrica esta capa con la configuración actual? (p. ej. el cobre de
+    /// la cara no usada en una placa de una cara no se fabrica).
+    bool isFabricated(int index) const;
+    QString notFabricatedReason(int index) const;
+
+    // --- Estado del documento ---------------------------------------------
+    bool isModified() const { return modified_; }
+    void setModified(bool m);
+    QString filePath() const { return filePath_; }
+    void setFilePath(const QString &p) { filePath_ = p; }
+    /// Reemplaza todo el contenido (al abrir un proyecto).
+    void reset(const QList<LayerItem> &layers, const board::BoardSetup &b);
+
 signals:
     void layersReset();
     void layerChanged(int index);
+    void boardChanged();
+    void modifiedChanged(bool modified);
 
 private:
     QList<LayerItem> layers_;
+    board::BoardSetup board_;
+    bool modified_ = false;
+    QString filePath_;
 };
 
 } // namespace adza::app

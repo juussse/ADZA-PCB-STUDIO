@@ -4,9 +4,11 @@
 // Uso:  Adza_pcb_studio [archivos o ZIP a importar...]
 // Opciones de prueba (sin interfaz interactiva, para verificación automática):
 //   --captura <archivo.png>   guarda una captura de la ventana tras importar y sale
-//   --pestana <n>             pestaña a mostrar en la captura (0-5; 9 = diálogo de máquinas)
+//   --pestana <n>             pestaña a mostrar en la captura (0-5; 8 = herramientas; 9 = máquinas)
+//   --vista <s>               superior | inferior | 3d (previsualización)
 #include "ui/MainWindow.h"
 #include "ui/PcbViewer.h"
+#include "services/ProjectModel.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
@@ -63,8 +65,10 @@ int main(int argc, char *argv[])
     cli.addVersionOption();
     QCommandLineOption shot(QStringLiteral("captura"), QStringLiteral("Guardar captura y salir."), QStringLiteral("png"));
     QCommandLineOption tab(QStringLiteral("pestana"), QStringLiteral("Pestaña para la captura."), QStringLiteral("n"), QStringLiteral("1"));
+    QCommandLineOption view(QStringLiteral("vista"), QStringLiteral("Vista de la previsualización."), QStringLiteral("vista"), QStringLiteral("superior"));
     cli.addOption(shot);
     cli.addOption(tab);
+    cli.addOption(view);
     cli.addPositionalArgument(QStringLiteral("archivos"), QStringLiteral("Gerber, Excellon o ZIP a importar."));
     cli.process(app);
 
@@ -76,17 +80,29 @@ int main(int argc, char *argv[])
         const QString out = cli.value(shot);
         const int t = cli.value(tab).toInt();
         w.resize(1400, 900);
-        auto grab = [&w, out, t] {
+        const QString v = cli.value(view);
+        auto grab = [&w, out, t, v] {
+            if (t == 8) {
+                w.grabToolDialog().save(out);
+                w.model()->setModified(false); // modo captura: salir sin preguntar
+                QApplication::quit();
+                return;
+            }
             if (t == 9) {
                 w.grabMachineDialog().save(out);
+                w.model()->setModified(false); // modo captura: salir sin preguntar
                 QApplication::quit();
                 return;
             }
             w.showTab(static_cast<adza::app::MainWindow::Tab>(t));
-            if (t == adza::app::MainWindow::TabPreview)
+            if (t == adza::app::MainWindow::TabPreview) {
+                using V = adza::app::MainWindow::View;
+                w.setView(v == QLatin1String("3d") ? V::ThreeD : v == QLatin1String("inferior") ? V::Bottom : V::Top);
                 w.viewer()->fitToContent();
+            }
             QTimer::singleShot(300, &w, [&w, out] {
                 w.grab().save(out);
+                w.model()->setModified(false); // modo captura: salir sin preguntar
                 QApplication::quit();
             });
         };

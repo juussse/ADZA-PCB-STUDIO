@@ -18,6 +18,10 @@ class PcbViewer : public QWidget {
     Q_OBJECT
 public:
     enum class Tool { Pan, Measure };
+    /// Cara desde la que se mira. La vista inferior es un espejo horizontal
+    /// de pantalla (la placa vista desde abajo); no altera el modelo ni define
+    /// el eje físico de volteo, que se configura en la placa.
+    enum class ViewSide { Top, Bottom };
 
     explicit PcbViewer(ProjectModel *model, QWidget *parent = nullptr);
 
@@ -25,6 +29,8 @@ public:
     void setShowGrid(bool on);
     void setShowMachineArea(bool on);
     void setTool(Tool t);
+    void setViewSide(ViewSide s);
+    ViewSide viewSide() const { return side_; }
     Tool tool() const { return tool_; }
 
     /// Escala actual (píxeles por mm).
@@ -55,6 +61,8 @@ protected:
 private:
     void drawGrid(QPainter &p);
     void drawMachineArea(QPainter &p);
+    void drawStock(QPainter &p);
+    double mirror() const { return side_ == ViewSide::Bottom ? -1.0 : 1.0; }
     void drawLayers(QPainter &p);
     void drawMeasurement(QPainter &p);
     void drawOverlay(QPainter &p);
@@ -67,6 +75,7 @@ private:
     bool showGrid_ = true;
     bool showMachineArea_ = true;
     Tool tool_ = Tool::Pan;
+    ViewSide side_ = ViewSide::Top;
 
     double scale_ = 3.0;          // px/mm
     QPointF origin_{60, 400};     // posición en pantalla del origen (0,0) del mundo

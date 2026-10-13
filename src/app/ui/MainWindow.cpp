@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: MIT
 #include "MainWindow.h"
 
+#include "BoardSetupPanel.h"
 #include "CenterFrameTool.h"
 #include "LayerPanel.h"
 #include "MachineProfileDialog.h"
 #include "MessagesPanel.h"
 #include "PcbViewer.h"
+#include "PcbViewer3D.h"
+#include "ToolLibraryDialog.h"
+#include "services/ProjectFile.h"
+#include "services/ToolLibraryStore.h"
 #include "services/MachineProfileStore.h"
 #include "services/ProjectModel.h"
 
@@ -28,6 +33,8 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QSplitter>
+#include <QStackedWidget>
+#include <QTreeWidget>
 #include <QStatusBar>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -57,7 +64,8 @@ QLabel *note(const QString &html)
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent),
       model_(new ProjectModel(this)),
-      store_(std::make_unique<MachineProfileStore>())
+      store_(std::make_unique<MachineProfileStore>()),
+      toolStore_(std::make_unique<ToolLibraryStore>())
 {
     setWindowTitle(QStringLiteral("Adza PCB Studio"));
     setAcceptDrops(true);
@@ -66,17 +74,13 @@ MainWindow::MainWindow(QWidget *parent)
     tabs_ = new QTabWidget;
     tabs_->setDocumentMode(true);
     viewer_ = new PcbViewer(model_);
+    viewer3d_ = new PcbViewer3D(model_);
     layerPanel_ = new LayerPanel(model_);
+    boardPanel_ = new BoardSetupPanel(model_);
 
     tabs_->addTab(buildProjectPage(), QStringLiteral("Proyecto"));
     tabs_->addTab(buildPreviewPage(), QStringLiteral("Previsualización"));
-    tabs_->addTab(buildPlaceholder(
-                      QStringLiteral("Operaciones CAM"), QStringLiteral("Etapa D"),
-                      QStringLiteral("Aquí se configurarán la biblioteca de herramientas y las operaciones de "
-                                     "aislamiento de pistas, vaciado de cobre, perforación y contorneado, con "
-                                     "validación de la envolvente real de la herramienta frente al material y "
-                                     "al área de mecanizado.<br><br>Todavía no hay ninguna operación implementada.")),
-                  QStringLiteral("Operaciones"));
+    tabs_->addTab(buildOperationsPage(), QStringLiteral("Operaciones"));
     tabs_->addTab(buildCalibrationPage(), QStringLiteral("Calibración"));
     tabs_->addTab(buildPlaceholder(
                       QStringLiteral("Simulación"), QStringLiteral("Etapa E"),
@@ -125,6 +129,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(model_, &ProjectModel::layersReset, this, &MainWindow::refreshFileTable);
     connect(model_, &ProjectModel::layerChanged, this, [this](int) { refreshFileTable(); });
     connect(&watcher_, &QFutureWatcher<ImportResult>::finished, this, &MainWindow::onImportDone);
+    connect(model_, &ProjectModel::modifiedChanged, this, [this](bool) { updateTitle(); });
 
     buildMenus();
     if (store_->ensureDefault())
@@ -132,6 +137,8 @@ MainWindow::MainWindow(QWidget *parent)
                               QStringLiteral("Se creó el perfil de máquina «Genmitsu 3020-PRO MAX V2» en %1")
                                   .arg(store_->directory()));
     reloadMachines();
+    refreshToolSummary();
+    updateTitle();
 
     QSettings s;
     restoreGeometry(s.value(QStringLiteral("ventana/geometria")).toByteArray());
@@ -218,12 +225,7 @@ QWidget *MainWindow::buildProjectPage()
     connect(machineCombo_, &QComboBox::activated, this,
             [this](int i) { setActiveMachine(machineCombo_->itemText(i)); });
 
-    auto *gStock = new QGroupBox(QStringLiteral("Material y área de mecanizado"));
-    auto *sl = new QVBoxLayout(gStock);
-    sl->addWidget(note(QStringLiteral(
-        "La definición del material bruto, el contorno final, las zonas excluidas y el sistema de coordenadas de "
-        "trabajo se implementará en la <b>Etapa D</b>, junto con las operaciones CAM.")));
-    right->addWidget(gStock);
+    right->addWidget(boardPanel_);
     right->addStretch();
     lay->addLayout(right, 2);
     return page;
@@ -241,6 +243,22 @@ QWidget *MainWindow::buildPreviewPage()
     auto *tb = new QToolBar;
     tb->setIconSize(QSize(16, 16));
     tb->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    auto *viewGrp = new QActionGroup(tb);
+    actViewTop_ = tb->addAction(QStringLiteral("Superior"));
+    actViewBottom_ = tb->addAction(QStringLiteral("Inferior"));
+    actView3D_ = tb->addAction(QStringLiteral("3D"));
+    for (auto *a : {actViewTop_, actViewBottom_, actView3D_}) {
+        a->setCheckable(true);
+        viewGrp->addAction(a);
+    }
+    actViewTop_->setChecked(true);
+    actViewTop_->setToolTip(QStringLiteral("Vista superior (2D)."));
+    actViewBottom_->setToolTip(QStringLiteral("Vista inferior (2D), espejada como si se mirara la placa desde abajo."));
+    actView3D_->setToolTip(QStringLiteral("Vista previa 3D con el espesor de la placa y ambas caras."));
+    connect(actViewTop_, &QAction::triggered, this, [this] { setView(View::Top); });
+    connect(actViewBottom_, &QAction::triggered, this, [this] { setView(View::Bottom); });
+    connect(actView3D_, &QAction::triggered, this, [this] { setView(View::ThreeD); });
+    tb->addSeparator();
     auto *actFit = tb->addAction(QStringLiteral("Ajustar a la vista"));
     actFit->setShortcut(QKeySequence(Qt::Key_F));
     actFit->setToolTip(QStringLiteral("Ajustar a las capas visibles (F). También: doble clic con el botón central."));
@@ -264,12 +282,21 @@ QWidget *MainWindow::buildPreviewPage()
     actArea->setCheckable(true);
     actArea->setChecked(true);
     vl->addWidget(tb);
-    vl->addWidget(viewer_, 1);
+    viewStack_ = new QStackedWidget;
+    viewStack_->addWidget(viewer_);
+    viewStack_->addWidget(viewer3d_);
+    vl->addWidget(viewStack_, 1);
+    actions2D_ = {actPan, actMeasure, actGrid, actArea};
     split->addWidget(viewBox);
     split->setStretchFactor(1, 1);
     split->setSizes({330, 1000});
 
-    connect(actFit, &QAction::triggered, viewer_, &PcbViewer::fitToContent);
+    connect(actFit, &QAction::triggered, this, [this] {
+        if (viewStack_->currentWidget() == viewer3d_)
+            viewer3d_->viewIsometric();
+        else
+            viewer_->fitToContent();
+    });
     connect(actPan, &QAction::triggered, this, [this] { viewer_->setTool(PcbViewer::Tool::Pan); });
     connect(actMeasure, &QAction::triggered, this, [this] { viewer_->setTool(PcbViewer::Tool::Measure); });
     connect(actGrid, &QAction::toggled, viewer_, &PcbViewer::setShowGrid);
@@ -317,7 +344,12 @@ QWidget *MainWindow::buildCalibrationPage()
 void MainWindow::buildMenus()
 {
     auto *mFile = menuBar()->addMenu(QStringLiteral("&Archivo"));
-    actImport_ = mFile->addAction(QStringLiteral("Importar archivos…"), QKeySequence::Open, this, &MainWindow::chooseFiles);
+    mFile->addAction(QStringLiteral("Nuevo proyecto"), QKeySequence::New, this, &MainWindow::newProject);
+    mFile->addAction(QStringLiteral("Abrir proyecto…"), QKeySequence::Open, this, &MainWindow::chooseOpenProject);
+    mFile->addAction(QStringLiteral("Guardar proyecto"), QKeySequence::Save, this, &MainWindow::save);
+    mFile->addAction(QStringLiteral("Guardar proyecto como…"), QKeySequence::SaveAs, this, &MainWindow::saveAs);
+    mFile->addSeparator();
+    actImport_ = mFile->addAction(QStringLiteral("Importar archivos de fabricación…"), QKeySequence(Qt::CTRL | Qt::Key_I), this, &MainWindow::chooseFiles);
     actImportZip_ = mFile->addAction(QStringLiteral("Importar ZIP…"), this, &MainWindow::chooseZip);
     mFile->addSeparator();
     mFile->addAction(QStringLiteral("Quitar todas las capas"), this, [this] { model_->clear(); });
@@ -328,6 +360,9 @@ void MainWindow::buildMenus()
     mView->addAction(QStringLiteral("Ajustar a la vista"), viewer_, &PcbViewer::fitToContent);
     mView->addAction(QStringLiteral("Acercar"), QKeySequence::ZoomIn, this, [this] { viewer_->zoomBy(1.25); });
     mView->addAction(QStringLiteral("Alejar"), QKeySequence::ZoomOut, this, [this] { viewer_->zoomBy(1 / 1.25); });
+
+    auto *mTools = menuBar()->addMenu(QStringLiteral("&Herramientas"));
+    mTools->addAction(QStringLiteral("Biblioteca de herramientas…"), this, &MainWindow::openToolLibrary);
 
     auto *mMachine = menuBar()->addMenu(QStringLiteral("&Máquina"));
     mMachine->addAction(QStringLiteral("Perfiles de máquina…"), this, &MainWindow::openMachineDialog);
@@ -343,9 +378,9 @@ void MainWindow::buildMenus()
             QStringLiteral("<h3>Adza PCB Studio %1</h3>"
                            "<p>Preparación, simulación y fabricación de PCB por fresado CNC.</p>"
                            "<p>Licencia MIT. Usa Qt (LGPLv3), Clipper2 (Boost 1.0) y miniz (MIT).</p>"
-                           "<p><b>Estado:</b> importación y visualización de Gerber/Excellon y perfiles de "
-                           "máquina. Las operaciones CAM, la simulación, la calibración y el control de la CNC "
-                           "aún no están implementados.</p>")
+                           "<p><b>Estado:</b> importación y visualización 2D/3D de Gerber/Excellon, proyectos, "
+                           "placa y material, biblioteca de herramientas y perfiles de máquina. Las operaciones "
+                           "CAM, la simulación, la calibración y el control de la CNC aún no están implementados.</p>")
                 .arg(QApplication::applicationVersion()));
     });
 }
@@ -384,6 +419,13 @@ void MainWindow::importPaths(const QStringList &paths)
 {
     if (paths.isEmpty())
         return;
+    // Un proyecto .adza se abre en lugar de importarse
+    if (paths.size() == 1 && paths.first().endsWith(QLatin1String(".adza"), Qt::CaseInsensitive)) {
+        if (maybeSave())
+            openProject(paths.first());
+        emit importFinished();
+        return;
+    }
     if (watcher_.isRunning()) {
         pendingPaths_ << paths;
         return;
@@ -477,6 +519,7 @@ void MainWindow::setActiveMachine(const QString &name)
     store_->setActiveName(name);
     machine_ = p;
     viewer_->setMachine(p);
+    boardPanel_->setMachine(p);
     const auto *probe = p.activeProbeConfig();
     const auto diags = machine::validate(p);
     machineSummary_->setText(
@@ -509,6 +552,14 @@ void MainWindow::showTab(Tab t)
     tabs_->setCurrentIndex(t);
 }
 
+QPixmap MainWindow::grabToolDialog()
+{
+    ToolLibraryDialog dlg(toolStore_.get(), &machine_, this);
+    dlg.show();
+    QApplication::processEvents();
+    return dlg.grab();
+}
+
 QPixmap MainWindow::grabMachineDialog()
 {
     MachineProfileDialog dlg(store_.get(), this);
@@ -520,6 +571,10 @@ QPixmap MainWindow::grabMachineDialog()
 // ---------------------------------------------------------------------------
 void MainWindow::closeEvent(QCloseEvent *e)
 {
+    if (!maybeSave()) {
+        e->ignore();
+        return;
+    }
     QSettings s;
     s.setValue(QStringLiteral("ventana/geometria"), saveGeometry());
     s.setValue(QStringLiteral("ventana/estado"), saveState());
@@ -539,6 +594,188 @@ void MainWindow::dropEvent(QDropEvent *e)
         if (u.isLocalFile())
             paths << u.toLocalFile();
     importPaths(paths);
+}
+
+// ---------------------------------------------------------------------------
+// Operaciones / herramientas
+// ---------------------------------------------------------------------------
+QWidget *MainWindow::buildOperationsPage()
+{
+    auto *w = new QWidget;
+    auto *l = new QHBoxLayout(w);
+    auto *left = buildPlaceholder(
+        QStringLiteral("Operaciones CAM"), QStringLiteral("siguiente entrega (Etapa D2)"),
+        QStringLiteral("Aquí se crearán las operaciones de aislamiento de pistas, vaciado de cobre, perforación, "
+                       "contorneado y grabado láser, cada una con su herramienta de la biblioteca, validando la "
+                       "envolvente real de la herramienta frente al material y al área de mecanizado.<br><br>"
+                       "Todavía no hay ninguna operación implementada. La biblioteca de herramientas sí está "
+                       "disponible y se guarda para todos los proyectos."));
+    l->addWidget(left, 3);
+    auto *g = new QGroupBox(QStringLiteral("Biblioteca de herramientas"));
+    auto *gl = new QVBoxLayout(g);
+    toolSummary_ = new QTreeWidget;
+    toolSummary_->setHeaderLabels({QStringLiteral("Herramienta"), QStringLiteral("Ancho"), QStringLiteral("Avance")});
+    toolSummary_->setRootIsDecorated(false);
+    gl->addWidget(toolSummary_, 1);
+    auto *b = new QPushButton(QStringLiteral("Editar biblioteca…"));
+    connect(b, &QPushButton::clicked, this, &MainWindow::openToolLibrary);
+    gl->addWidget(b);
+    l->addWidget(g, 2);
+    return w;
+}
+
+void MainWindow::refreshToolSummary()
+{
+    toolSummary_->clear();
+    QString err;
+    const auto lib = toolStore_->load(&err);
+    if (!err.isEmpty())
+        messages_->addMessage(Severity::Warning, QStringLiteral("Herramientas"), err);
+    for (const auto &t : lib) {
+        auto *it = new QTreeWidgetItem(toolSummary_);
+        it->setText(0, QStringLiteral("%1 · %2").arg(QString::fromUtf8(tools::toolTypeName(t.type)),
+                                                     QString::fromStdString(t.name)));
+        it->setText(1, QStringLiteral("%1 mm").arg(t.defaultWidth(), 0, 'f', 3));
+        it->setText(2, QStringLiteral("%1 mm/min").arg(t.feedXY, 0, 'f', 0));
+        if (hasErrors(tools::validate(t, &machine_))) {
+            it->setForeground(0, QColor(192, 57, 43));
+            it->setToolTip(0, QStringLiteral("La herramienta no es válida para la máquina activa"));
+        }
+    }
+    toolSummary_->resizeColumnToContents(0);
+}
+
+void MainWindow::openToolLibrary()
+{
+    ToolLibraryDialog dlg(toolStore_.get(), &machine_, this);
+    dlg.exec();
+    refreshToolSummary();
+}
+
+// ---------------------------------------------------------------------------
+// Vistas
+// ---------------------------------------------------------------------------
+void MainWindow::setView(View v)
+{
+    if (v == View::ThreeD) {
+        viewStack_->setCurrentWidget(viewer3d_);
+        actView3D_->setChecked(true);
+    } else {
+        viewer_->setViewSide(v == View::Top ? PcbViewer::ViewSide::Top : PcbViewer::ViewSide::Bottom);
+        viewStack_->setCurrentWidget(viewer_);
+        (v == View::Top ? actViewTop_ : actViewBottom_)->setChecked(true);
+    }
+    for (auto *a : actions2D_)
+        a->setEnabled(v != View::ThreeD);
+}
+
+// ---------------------------------------------------------------------------
+// Proyecto
+// ---------------------------------------------------------------------------
+void MainWindow::updateTitle()
+{
+    const QString name = model_->filePath().isEmpty() ? QStringLiteral("Sin título")
+                                                       : QFileInfo(model_->filePath()).fileName();
+    setWindowTitle(QStringLiteral("%1%2 — Adza PCB Studio").arg(name, model_->isModified() ? "*" : ""));
+}
+
+bool MainWindow::maybeSave()
+{
+    if (!model_->isModified() || model_->count() == 0)
+        return true;
+    const auto r = QMessageBox::question(this, QStringLiteral("Proyecto modificado"),
+                                         QStringLiteral("¿Guardar los cambios del proyecto?"),
+                                         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel);
+    if (r == QMessageBox::Cancel)
+        return false;
+    if (r == QMessageBox::Save)
+        return save();
+    return true;
+}
+
+void MainWindow::newProject()
+{
+    if (!maybeSave())
+        return;
+    model_->reset({}, board::BoardSetup{});
+    model_->setFilePath({});
+    messages_->clear();
+    updateTitle();
+    tabs_->setCurrentIndex(TabProject);
+}
+
+void MainWindow::chooseOpenProject()
+{
+    if (!maybeSave())
+        return;
+    QSettings s;
+    const QString f = QFileDialog::getOpenFileName(this, QStringLiteral("Abrir proyecto"),
+                                                   s.value(QStringLiteral("rutas/proyectos")).toString(),
+                                                   QStringLiteral("Proyecto Adza (*.adza)"));
+    if (f.isEmpty())
+        return;
+    s.setValue(QStringLiteral("rutas/proyectos"), QFileInfo(f).absolutePath());
+    openProject(f);
+}
+
+bool MainWindow::openProject(const QString &path)
+{
+    QApplication::setOverrideCursor(Qt::BusyCursor);
+    const ProjectLoadResult r = loadProject(path);
+    QApplication::restoreOverrideCursor();
+    if (!r.ok) {
+        QMessageBox::warning(this, QStringLiteral("Abrir proyecto"), r.error);
+        return false;
+    }
+    messages_->clear();
+    messages_->addMessages(r.messages);
+    model_->reset(r.layers, r.board);
+    model_->setFilePath(path);
+    model_->setModified(false);
+    if (!r.machineName.isEmpty() && r.machineName != QString::fromStdString(machine_.name))
+        messages_->addMessage(Severity::Info, QFileInfo(path).fileName(),
+                              QStringLiteral("El proyecto se guardó con la máquina «%1»; la activa es «%2».")
+                                  .arg(r.machineName, QString::fromStdString(machine_.name)));
+    viewer_->fitToContent();
+    viewer3d_->fitToBoard();
+    updateTitle();
+    tabs_->setCurrentIndex(TabPreview);
+    return true;
+}
+
+bool MainWindow::saveProjectAs(const QString &path)
+{
+    QString err;
+    if (!saveProject(path, *model_, QString::fromStdString(machine_.name), &err)) {
+        QMessageBox::warning(this, QStringLiteral("Guardar proyecto"), err);
+        return false;
+    }
+    model_->setFilePath(path);
+    model_->setModified(false);
+    updateTitle();
+    statusBar()->showMessage(QStringLiteral("Proyecto guardado en %1").arg(path), 6000);
+    return true;
+}
+
+bool MainWindow::save()
+{
+    if (model_->filePath().isEmpty())
+        return saveAs();
+    return saveProjectAs(model_->filePath());
+}
+
+bool MainWindow::saveAs()
+{
+    QSettings s;
+    QString f = QFileDialog::getSaveFileName(this, QStringLiteral("Guardar proyecto"),
+                                             s.value(QStringLiteral("rutas/proyectos")).toString(),
+                                             QStringLiteral("Proyecto Adza (*.adza)"));
+    if (f.isEmpty())
+        return false;
+    if (!f.endsWith(QLatin1String(".adza"), Qt::CaseInsensitive))
+        f += QStringLiteral(".adza");
+    s.setValue(QStringLiteral("rutas/proyectos"), QFileInfo(f).absolutePath());
+    return saveProjectAs(f);
 }
 
 } // namespace adza::app

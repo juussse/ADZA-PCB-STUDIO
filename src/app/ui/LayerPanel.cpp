@@ -69,6 +69,10 @@ LayerPanel::LayerPanel(ProjectModel *model, QWidget *parent)
 
     connect(model_, &ProjectModel::layersReset, this, &LayerPanel::rebuild);
     connect(model_, &ProjectModel::layerChanged, this, &LayerPanel::refreshRow);
+    connect(model_, &ProjectModel::boardChanged, this, [this] {
+        for (int i = 0; i < model_->count(); ++i)
+            refreshRow(i);
+    });
 
     connect(tree_, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *it, int col) {
         if (updating_ || col != 0)
@@ -142,6 +146,16 @@ void LayerPanel::refreshRow(int index)
         fn += QStringLiteral(" ⚠");
     it->setText(1, fn);
     it->setForeground(1, l.function == LayerFunction::Unknown ? QBrush(QColor(200, 120, 0)) : QBrush());
+    // Capas que no se fabrican con la configuración de placa actual
+    const QString why = model_->notFabricatedReason(index);
+    QFont f = it->font(0);
+    f.setItalic(!why.isEmpty());
+    it->setFont(0, f);
+    it->setFont(1, f);
+    it->setForeground(0, why.isEmpty() ? QBrush() : QBrush(QColor(150, 150, 150)));
+    it->setToolTip(1, why);
+    if (!why.isEmpty())
+        it->setText(1, fn + QStringLiteral(" (no se fabrica)"));
     updating_ = false;
     if (index == currentIndex())
         showProperties(index);

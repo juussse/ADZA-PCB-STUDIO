@@ -4,6 +4,8 @@ add_library(adza_app_services STATIC
     services/ImportService.h        services/ImportService.cpp
     services/MachineProfileStore.h  services/MachineProfileStore.cpp
     services/ProjectModel.h         services/ProjectModel.cpp
+    services/ProjectFile.h          services/ProjectFile.cpp
+    services/ToolLibraryStore.h     services/ToolLibraryStore.cpp
 )
 target_include_directories(adza_app_services PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(adza_app_services PUBLIC adza_core miniz Qt6::Core Qt6::Gui)
@@ -17,6 +19,9 @@ add_library(adza_app_ui STATIC
     ui/MessagesPanel.h         ui/MessagesPanel.cpp
     ui/MachineProfileDialog.h  ui/MachineProfileDialog.cpp
     ui/CenterFrameTool.h       ui/CenterFrameTool.cpp
+    ui/BoardSetupPanel.h       ui/BoardSetupPanel.cpp
+    ui/PcbViewer3D.h           ui/PcbViewer3D.cpp
+    ui/ToolLibraryDialog.h     ui/ToolLibraryDialog.cpp
 )
 target_link_libraries(adza_app_ui PUBLIC adza_app_services Qt6::Widgets Qt6::Concurrent)
 target_compile_definitions(adza_app_ui PRIVATE ADZA_VERSION="${PROJECT_VERSION}")

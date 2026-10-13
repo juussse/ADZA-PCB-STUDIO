@@ -83,6 +83,7 @@ void ProjectModel::addLayers(const QList<ImportedLayer> &imported)
                        || it.function == LF::TopSolderMask || it.function == LF::Other);
         layers_.append(std::move(it));
     }
+    setModified(true);
     emit layersReset();
 }
 
@@ -91,12 +92,14 @@ void ProjectModel::removeLayer(int index)
     if (index < 0 || index >= count())
         return;
     layers_.removeAt(index);
+    setModified(true);
     emit layersReset();
 }
 
 void ProjectModel::clear()
 {
     layers_.clear();
+    setModified(true);
     emit layersReset();
 }
 
@@ -105,6 +108,7 @@ void ProjectModel::setVisible(int index, bool v)
     if (index < 0 || index >= count() || layers_[index].visible == v)
         return;
     layers_[index].visible = v;
+    setModified(true);
     emit layerChanged(index);
 }
 
@@ -113,6 +117,7 @@ void ProjectModel::setColor(int index, const QColor &c)
     if (index < 0 || index >= count())
         return;
     layers_[index].color = c;
+    setModified(true);
     emit layerChanged(index);
 }
 
@@ -121,6 +126,7 @@ void ProjectModel::setOpacity(int index, double o)
     if (index < 0 || index >= count())
         return;
     layers_[index].opacity = std::clamp(o, 0.05, 1.0);
+    setModified(true);
     emit layerChanged(index);
 }
 
@@ -134,6 +140,7 @@ void ProjectModel::setFunction(int index, LayerFunction f)
     l.functionAssignedManually = f != l.source.detected.function;
     if (colorWasDefault)
         l.color = defaultColor(f);
+    setModified(true);
     emit layerChanged(index);
 }
 
@@ -163,6 +170,70 @@ QList<int> ProjectModel::drawingOrder() const
     std::stable_sort(idx.begin(), idx.end(),
                      [&](int a, int b) { return drawOrder(layers_[a].function) < drawOrder(layers_[b].function); });
     return idx;
+}
+
+void ProjectModel::setBoard(const board::BoardSetup &b)
+{
+    board_ = b;
+    setModified(true);
+    emit boardChanged();
+}
+
+bool ProjectModel::hasOutline() const
+{
+    for (const auto &l : layers_)
+        if (l.function == LayerFunction::BoardOutline && l.source.bounds.isValid())
+            return true;
+    return false;
+}
+
+QRectF ProjectModel::designBounds() const
+{
+    QRectF r;
+    for (const auto &l : layers_)
+        if (l.function == LayerFunction::BoardOutline && l.source.bounds.isValid()) {
+            const QRectF b = l.source.centerlineBounds.isValid() ? l.source.centerlineBounds : l.source.bounds;
+            r = r.isNull() ? b : r.united(b);
+        }
+    return r.isNull() ? allBounds() : r;
+}
+
+QString ProjectModel::notFabricatedReason(int index) const
+{
+    if (index < 0 || index >= count())
+        return {};
+    const auto f = layers_[index].function;
+    if (f == LayerFunction::InnerCopper)
+        return QStringLiteral("Las capas internas no se pueden fabricar por fresado");
+    if (board_.sides == board::Sides::Single) {
+        const bool usesTop = board_.singleSidedCopper == board::CopperSide::Top;
+        if ((f == LayerFunction::TopCopper && !usesTop) || (f == LayerFunction::BottomCopper && usesTop))
+            return QStringLiteral("Placa de una cara: solo se fabrica el cobre %1")
+                .arg(usesTop ? QStringLiteral("superior") : QStringLiteral("inferior"));
+    }
+    return {};
+}
+
+bool ProjectModel::isFabricated(int index) const
+{
+    return notFabricatedReason(index).isEmpty();
+}
+
+void ProjectModel::setModified(bool m)
+{
+    if (modified_ == m)
+        return;
+    modified_ = m;
+    emit modifiedChanged(m);
+}
+
+void ProjectModel::reset(const QList<LayerItem> &layers, const board::BoardSetup &b)
+{
+    layers_ = layers;
+    board_ = b;
+    emit layersReset();
+    emit boardChanged();
+    setModified(false);
 }
 
 } // namespace adza::app

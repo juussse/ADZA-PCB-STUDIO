@@ -15,10 +15,15 @@ class QComboBox;
 class QLabel;
 class QTabWidget;
 class QTableWidget;
+class QStackedWidget;
+class QTreeWidget;
 
 namespace adza::app {
 
+class BoardSetupPanel;
 class LayerPanel;
+class PcbViewer3D;
+class ToolLibraryStore;
 class MachineProfileStore;
 class MessagesPanel;
 class PcbViewer;
@@ -39,6 +44,14 @@ public:
     PcbViewer *viewer() const { return viewer_; }
     /// Captura del diálogo de perfiles de máquina (verificación automática).
     QPixmap grabMachineDialog();
+    QPixmap grabToolDialog();
+    /// Vistas de la previsualización.
+    enum class View { Top, Bottom, ThreeD };
+    void setView(View v);
+
+    bool openProject(const QString &path);
+    bool saveProjectAs(const QString &path);
+    ProjectModel *model() const { return model_; }
 
 signals:
     void importFinished();
@@ -53,6 +66,15 @@ private:
     QWidget *buildPreviewPage();
     QWidget *buildPlaceholder(const QString &title, const QString &stage, const QString &body);
     QWidget *buildCalibrationPage();
+    QWidget *buildOperationsPage();
+    void refreshToolSummary();
+    void openToolLibrary();
+    void updateTitle();
+    bool maybeSave();
+    void newProject();
+    void chooseOpenProject();
+    bool save();
+    bool saveAs();
     void buildMenus();
     void onImportDone();
     void refreshFileTable();
@@ -68,6 +90,15 @@ private:
 
     QTabWidget *tabs_;
     PcbViewer *viewer_;
+    PcbViewer3D *viewer3d_;
+    QStackedWidget *viewStack_;
+    BoardSetupPanel *boardPanel_;
+    std::unique_ptr<ToolLibraryStore> toolStore_;
+    QTreeWidget *toolSummary_;
+    QAction *actViewTop_ = nullptr;
+    QAction *actViewBottom_ = nullptr;
+    QAction *actView3D_ = nullptr;
+    QList<QAction *> actions2D_;
     LayerPanel *layerPanel_;
     MessagesPanel *messages_;
     QTableWidget *fileTable_;
