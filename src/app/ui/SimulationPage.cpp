@@ -1,0 +1,443 @@
+// SPDX-License-Identifier: MIT
+#include "SimulationPage.h"
+
+#include "SimulationView.h"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QListWidget>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QSettings>
+#include <QSlider>
+#include <QSplitter>
+#include <QTextBlock>
+#include <QVBoxLayout>
+
+#include <algorithm>
+
+namespace adza::app {
+
+namespace {
+QString hms(double s)
+{
+    const long v = std::lround(std::max(0.0, s));
+    return QStringLiteral("%1:%2:%3")
+        .arg(v / 3600)
+        .arg((v % 3600) / 60, 2, 10, QLatin1Char('0'))
+        .arg(v % 60, 2, 10, QLatin1Char('0'));
+}
+
+gcode::MotionLimits limitsOf(const machine::MachineProfile &m)
+{
+    gcode::MotionLimits l;
+    l.maxRateXY = m.maxFeedXY;
+    l.maxRateZ = m.maxFeedZ;
+    l.accelXY = m.accelXY;
+    l.accelZ = m.accelZ;
+    l.junctionDeviation = m.junctionDeviation;
+    return l;
+}
+
+constexpr int kSliderSteps = 10000;
+} // namespace
+
+SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent)
+    : QWidget(parent), machine_(std::move(machine)), stock_(std::move(stock))
+{
+    auto *root = new QVBoxLayout(this);
+
+    // --- Barra superior -------------------------------------------------------
+    auto *top = new QHBoxLayout;
+    top->addWidget(new QLabel(QStringLiteral("Programa:")));
+    fileCombo_ = new QComboBox;
+    fileCombo_->setMinimumWidth(320);
+    fileCombo_->setObjectName(QStringLiteral("archivoSimulacion"));
+    top->addWidget(fileCombo_);
+    auto *btnReload = new QPushButton(QStringLiteral("Generar desde la secuencia"));
+    btnReload->setToolTip(QStringLiteral("Vuelve a generar el G-code con la secuencia actual de la pestaña Operaciones."));
+    auto *btnOpen = new QPushButton(QStringLiteral("Abrir G-code…"));
+    btnOpen->setToolTip(QStringLiteral("Valida y simula un archivo de G-code cualquiera."));
+    top->addWidget(btnReload);
+    top->addWidget(btnOpen);
+    top->addSpacing(16);
+    auto *btnPlan = new QPushButton(QStringLiteral("Planta"));
+    auto *btn3D = new QPushButton(QStringLiteral("3D"));
+    btnPlan->setCheckable(true);
+    btn3D->setCheckable(true);
+    btnPlan->setChecked(true);
+    btnPlan->setAutoExclusive(true);
+    btn3D->setAutoExclusive(true);
+    top->addWidget(btnPlan);
+    top->addWidget(btn3D);
+    top->addWidget(new QLabel(QStringLiteral("Exagerar profundidad:")));
+    zScale_ = new QDoubleSpinBox;
+    zScale_->setRange(1, 100);
+    zScale_->setDecimals(0);
+    zScale_->setValue(10);
+    zScale_->setPrefix(QStringLiteral("×"));
+    zScale_->setToolTip(QStringLiteral("En 3D, multiplica las profundidades bajo la superficie para que se aprecien\n"
+                                       "(0,1 mm es muy poco). La altura sobre la placa se dibuja a escala real."));
+    top->addWidget(zScale_);
+    auto *rapids = new QCheckBox(QStringLiteral("Rápidos"));
+    rapids->setChecked(true);
+    top->addWidget(rapids);
+    auto *btnFit = new QPushButton(QStringLiteral("Ajustar"));
+    top->addWidget(btnFit);
+    top->addStretch();
+    root->addLayout(top);
+
+    // --- Centro ------------------------------------------------------------------
+    auto *split = new QSplitter;
+    view_ = new SimulationView;
+    split->addWidget(view_);
+    auto *side = new QWidget;
+    auto *sv = new QVBoxLayout(side);
+    sv->setContentsMargins(0, 0, 0, 0);
+    info_ = new QLabel;
+    info_->setWordWrap(true);
+    info_->setTextFormat(Qt::RichText);
+    info_->setObjectName(QStringLiteral("resumenSimulacion"));
+    sv->addWidget(info_);
+    auto *evBox = new QGroupBox(QStringLiteral("Pausas del programa (clic para ir)"));
+    auto *el = new QVBoxLayout(evBox);
+    events_ = new QListWidget;
+    events_->setObjectName(QStringLiteral("pausasSimulacion"));
+    events_->setMaximumHeight(130);
+    el->addWidget(events_);
+    sv->addWidget(evBox);
+    code_ = new QPlainTextEdit;
+    code_->setReadOnly(true);
+    code_->setLineWrapMode(QPlainTextEdit::NoWrap);
+    QFont mono(QStringLiteral("monospace"));
+    mono.setStyleHint(QFont::Monospace);
+    mono.setPointSizeF(9);
+    code_->setFont(mono);
+    sv->addWidget(code_, 1);
+    diag_ = new QLabel;
+    diag_->setWordWrap(true);
+    diag_->setTextFormat(Qt::RichText);
+    diag_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    diag_->setObjectName(QStringLiteral("diagnosticoSimulacion"));
+    sv->addWidget(diag_);
+    split->addWidget(side);
+    split->setStretchFactor(0, 1);
+    split->setSizes({950, 420});
+    root->addWidget(split, 1);
+
+    // --- Reproducción -----------------------------------------------------------
+    auto *bar = new QHBoxLayout;
+    btnRestart_ = new QPushButton(QStringLiteral("⏮"));
+    btnRestart_->setToolTip(QStringLiteral("Volver al principio"));
+    btnPlay_ = new QPushButton(QStringLiteral("▶ Reproducir"));
+    btnPlay_->setObjectName(QStringLiteral("reproducir"));
+    btnNextPause_ = new QPushButton(QStringLiteral("⏭ Siguiente pausa"));
+    speed_ = new QComboBox;
+    for (int s : {1, 2, 5, 10, 25, 50, 100, 250, 1000})
+        speed_->addItem(QStringLiteral("×%1").arg(s), s);
+    speed_->setCurrentIndex(speed_->findData(25));
+    speed_->setToolTip(QStringLiteral("Velocidad de la reproducción respecto al tiempo real estimado"));
+    speed_->setObjectName(QStringLiteral("velocidadSimulacion"));
+    slider_ = new QSlider(Qt::Horizontal);
+    slider_->setRange(0, kSliderSteps);
+    timeLabel_ = new QLabel(QStringLiteral("0:00:00 / 0:00:00"));
+    bar->addWidget(btnRestart_);
+    bar->addWidget(btnPlay_);
+    bar->addWidget(btnNextPause_);
+    bar->addWidget(speed_);
+    bar->addWidget(slider_, 1);
+    bar->addWidget(timeLabel_);
+    root->addLayout(bar);
+    status_ = new QLabel;
+    status_->setTextFormat(Qt::RichText);
+    status_->setObjectName(QStringLiteral("estadoSimulacion"));
+    root->addWidget(status_);
+
+    timer_.setInterval(33);
+    connect(&timer_, &QTimer::timeout, this, &SimulationPage::tick);
+    connect(btnPlay_, &QPushButton::clicked, this, [this] { isPlaying() ? pause() : play(); });
+    connect(btnRestart_, &QPushButton::clicked, this, [this] {
+        pause();
+        seek(0);
+    });
+    connect(btnNextPause_, &QPushButton::clicked, this, [this] {
+        if (!prog_)
+            return;
+        for (const auto &e : prog_->events)
+            if (e.kind == gcode::EventKind::Pause && e.time > t_ + 1e-6) {
+                pause();
+                seek(e.time);
+                stopMessage_ = QStringLiteral("⏸ %1").arg(QString::fromStdString(e.text));
+                refreshTime();
+                return;
+            }
+    });
+    connect(slider_, &QSlider::sliderMoved, this, [this](int v) { seek(totalTime() * v / kSliderSteps); });
+    connect(fileCombo_, &QComboBox::activated, this, &SimulationPage::selectFile);
+    connect(btnReload, &QPushButton::clicked, this, &SimulationPage::reloadRequested);
+    connect(btnOpen, &QPushButton::clicked, this, &SimulationPage::openFile);
+    connect(btnPlan, &QPushButton::toggled, this, [this](bool on) {
+        if (on)
+            view_->setMode(SimulationView::Mode::Plan);
+    });
+    connect(btn3D, &QPushButton::toggled, this, [this](bool on) {
+        if (on)
+            view_->setMode(SimulationView::Mode::ThreeD);
+    });
+    view_->setZScale(zScale_->value());
+    connect(zScale_, &QDoubleSpinBox::valueChanged, view_, &SimulationView::setZScale);
+    connect(rapids, &QCheckBox::toggled, view_, &SimulationView::setShowRapids);
+    connect(btnFit, &QPushButton::clicked, view_, &SimulationView::fit);
+    connect(events_, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
+        pause();
+        seek(it->data(Qt::UserRole).toDouble());
+    });
+    selectFile(-1);
+}
+
+int SimulationPage::fileCount() const
+{
+    return static_cast<int>(files_.size());
+}
+
+double SimulationPage::totalTime() const
+{
+    return prog_ ? prog_->totalSeconds : 0.0;
+}
+
+void SimulationPage::loadFiles(const std::vector<cam::GcodeFile> &files)
+{
+    files_.clear();
+    fileCombo_->clear();
+    for (const auto &f : files) {
+        files_.push_back({QString::fromStdString(f.name), f.text});
+        fileCombo_->addItem(files.size() > 1 ? QStringLiteral("%1 — %2").arg(QString::fromStdString(f.name),
+                                                                           QString::fromStdString(f.title))
+                                             : QString::fromStdString(f.name));
+    }
+    selectFile(files_.empty() ? -1 : 0);
+}
+
+void SimulationPage::loadText(const QString &name, const std::string &text)
+{
+    files_.clear();
+    fileCombo_->clear();
+    files_.push_back({name, text});
+    fileCombo_->addItem(name);
+    selectFile(0);
+}
+
+void SimulationPage::openFile()
+{
+    QSettings s;
+    const QString f = QFileDialog::getOpenFileName(this, QStringLiteral("Abrir G-code"),
+                                                   s.value(QStringLiteral("rutas/gcode")).toString(),
+                                                   QStringLiteral("G-code (*.nc *.gcode *.ngc *.tap *.cnc *.txt);;Todos (*)"));
+    if (f.isEmpty())
+        return;
+    s.setValue(QStringLiteral("rutas/gcode"), QFileInfo(f).absolutePath());
+    QFile file(f);
+    if (!file.open(QIODevice::ReadOnly)) {
+        diag_->setText(QStringLiteral("<span style='color:#c0392b'>No se pudo abrir %1</span>").arg(f.toHtmlEscaped()));
+        return;
+    }
+    loadText(QFileInfo(f).fileName(), file.readAll().toStdString());
+}
+
+void SimulationPage::selectFile(int index)
+{
+    pause();
+    t_ = 0;
+    nextEvent_ = 0;
+    stopMessage_.clear();
+    currentLine_ = -1;
+    events_->clear();
+    const Stock st = stock_();
+    if (index < 0 || index >= static_cast<int>(files_.size())) {
+        prog_.reset();
+        view_->setProgram(nullptr, st.width, st.height, st.thickness);
+        code_->clear();
+        info_->setText(QStringLiteral("<span style='color:#555'>Genere las trayectorias en <b>Operaciones</b> y pulse "
+                                      "<b>Simular</b>, o abra un archivo de G-code.<br>La simulación es geométrica: "
+                                      "no demuestra que el material se haya retirado realmente.</span>"));
+        diag_->clear();
+        refreshTime();
+        return;
+    }
+    fileCombo_->setCurrentIndex(index);
+    const auto &[name, text] = files_[static_cast<size_t>(index)];
+    prog_ = std::make_shared<gcode::Program>(gcode::parseProgram(text, limitsOf(machine_())));
+    view_->setProgram(prog_, st.width, st.height, st.thickness);
+    code_->setPlainText(QString::fromStdString(text));
+
+    const auto &p = *prog_;
+    info_->setText(QStringLiteral("<b>%1</b><br>%2 líneas · %3 movimientos · <b>%4 pausa(s)</b><br>"
+                                  "Tiempo estimado: <b>%5</b> (planificador con aceleraciones; sin contar las pausas)<br>"
+                                  "Corte %6 mm · rápidos %7 mm · Z de %8 a %9 mm")
+                       .arg(name.toHtmlEscaped())
+                       .arg(p.lineCount)
+                       .arg(p.moves.size())
+                       .arg(p.pauseCount)
+                       .arg(QString::fromStdString(gcode::formatDuration(p.totalSeconds)))
+                       .arg(p.cutLength, 0, 'f', 0)
+                       .arg(p.rapidLength, 0, 'f', 0)
+                       .arg(p.minZ, 0, 'f', 3)
+                       .arg(p.maxZ, 0, 'f', 3));
+    int n = 0;
+    for (const auto &e : p.events) {
+        if (e.kind != gcode::EventKind::Pause)
+            continue;
+        ++n;
+        auto *it = new QListWidgetItem(QStringLiteral("⏸ %1 · %2 · línea %3: %4")
+                                           .arg(n)
+                                           .arg(hms(e.time))
+                                           .arg(e.line)
+                                           .arg(QString::fromStdString(e.text)));
+        it->setData(Qt::UserRole, e.time);
+        it->setToolTip(QString::fromStdString(e.text));
+        events_->addItem(it);
+    }
+    if (n == 0)
+        events_->addItem(QStringLiteral("(sin pausas)"));
+    QStringList rows;
+    int shown = 0;
+    for (const auto &d : p.diagnostics) {
+        if (d.severity == Severity::Info || ++shown > 30)
+            continue;
+        const QString c = d.severity == Severity::Error ? "#c0392b" : "#b9770e";
+        rows << QStringLiteral("<span style='color:%1'>%2%3</span>")
+                    .arg(c, d.line ? QStringLiteral("Línea %1: ").arg(d.line) : QString(),
+                         QString::fromStdString(d.message).toHtmlEscaped());
+    }
+    diag_->setText(rows.isEmpty() ? QStringLiteral("<span style='color:#1e8449'>Sin errores para GRBL 1.1.</span>")
+                                  : rows.join(QStringLiteral("<br>")));
+    refreshTime();
+}
+
+void SimulationPage::play()
+{
+    if (!prog_ || prog_->moves.empty())
+        return;
+    if (t_ >= totalTime() - 1e-9)
+        seek(0);
+    stopMessage_.clear();
+    clock_.restart();
+    timer_.start();
+    btnPlay_->setText(QStringLiteral("⏸ Pausa"));
+    refreshTime();
+}
+
+void SimulationPage::pause()
+{
+    timer_.stop();
+    btnPlay_->setText(QStringLiteral("▶ Reproducir"));
+}
+
+void SimulationPage::seek(double s)
+{
+    t_ = std::clamp(s, 0.0, totalTime());
+    // La siguiente pausa a detenerse es la primera posterior a t
+    nextEvent_ = 0;
+    if (prog_)
+        for (const auto &e : prog_->events)
+            if (e.kind == gcode::EventKind::Pause && e.time <= t_ + 1e-9)
+                ++nextEvent_;
+    refreshTime();
+}
+
+void SimulationPage::tick()
+{
+    if (!prog_) {
+        pause();
+        return;
+    }
+    const double dt = clock_.restart() / 1000.0 * speed_->currentData().toDouble();
+    double next = t_ + dt;
+    // ¿Hay una pausa del programa antes de `next`?
+    size_t k = 0;
+    for (const auto &e : prog_->events) {
+        if (e.kind != gcode::EventKind::Pause)
+            continue;
+        if (k++ < nextEvent_)
+            continue;
+        if (e.time <= next) {
+            t_ = e.time;
+            ++nextEvent_;
+            pause();
+            stopMessage_ = QStringLiteral("⏸ <b>Pausa del programa</b> (línea %1): %2 — pulse ▶ para continuar, como "
+                                          "«Iniciar ciclo» en la máquina.")
+                               .arg(e.line)
+                               .arg(QString::fromStdString(e.text).toHtmlEscaped());
+            refreshTime();
+            return;
+        }
+        break;
+    }
+    t_ = next;
+    if (t_ >= totalTime()) {
+        t_ = totalTime();
+        pause();
+        stopMessage_ = QStringLiteral("Fin del programa.");
+    }
+    refreshTime();
+}
+
+void SimulationPage::highlightLine(int line)
+{
+    if (line == currentLine_ || line <= 0)
+        return;
+    currentLine_ = line;
+    QTextBlock b = code_->document()->findBlockByNumber(line - 1);
+    if (!b.isValid())
+        return;
+    QTextCursor c(b);
+    QTextEdit::ExtraSelection sel;
+    sel.cursor = c;
+    sel.cursor.clearSelection();
+    sel.format.setBackground(QColor(255, 235, 150));
+    sel.format.setProperty(QTextFormat::FullWidthSelection, true);
+    code_->setExtraSelections({sel});
+    code_->setTextCursor(c);
+    code_->centerCursor();
+}
+
+void SimulationPage::refreshTime()
+{
+    const double total = totalTime();
+    view_->setTime(t_);
+    slider_->blockSignals(true);
+    slider_->setValue(total > 0 ? static_cast<int>(std::lround(t_ / total * kSliderSteps)) : 0);
+    slider_->blockSignals(false);
+    timeLabel_->setText(QStringLiteral("%1 / %2").arg(hms(t_), hms(total)));
+    if (!prog_ || prog_->moves.empty()) {
+        status_->setText(stopMessage_);
+        return;
+    }
+    size_t idx = 0;
+    const cam::Point3 pos = prog_->positionAt(t_, &idx);
+    idx = std::min(idx, prog_->moves.size() - 1);
+    const auto &m = prog_->moves[idx];
+    highlightLine(m.line);
+    const QString kind = m.kind == gcode::MoveKind::Rapid ? QStringLiteral("rápido") : QStringLiteral("avance F%1").arg(m.feed, 0, 'f', 0);
+    const QString spindle = m.spindleDir == 0 ? QStringLiteral("husillo parado")
+                            : m.spindleDir == 4 ? QStringLiteral("láser S%1").arg(m.spindle, 0, 'f', 0)
+                                                : QStringLiteral("husillo S%1").arg(m.spindle, 0, 'f', 0);
+    QString txt = QStringLiteral("Línea %1 · %2 · %3 · X %4 Y %5 Z %6")
+                      .arg(m.line)
+                      .arg(kind, spindle)
+                      .arg(pos.x, 0, 'f', 3)
+                      .arg(pos.y, 0, 'f', 3)
+                      .arg(pos.z, 0, 'f', 3);
+    if (!stopMessage_.isEmpty())
+        txt = stopMessage_ + QStringLiteral("<br>") + txt;
+    status_->setText(txt);
+}
+
+} // namespace adza::app

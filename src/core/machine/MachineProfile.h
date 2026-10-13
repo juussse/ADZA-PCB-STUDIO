@@ -78,8 +78,22 @@ struct MachineProfile {
     // --- Comunicación ----------------------------------------------------
     int baudRate = 115200;
 
+    // --- Dinámica (para estimar tiempos como el planificador de GRBL) ----
+    double accelXY = 200.0;                 ///< mm/s² ($120/$121)
+    double accelZ = 100.0;                  ///< mm/s² ($122)
+    double junctionDeviation = 0.01;        ///< mm ($11)
+
     // --- Seguridad -------------------------------------------------------
     double safeZ = 5.0;                     ///< altura segura por defecto sobre el material (mm)
+    /// Altura (sobre el cero de trabajo) para cambiar de herramienta, en las
+    /// pausas y al terminar. Debe dejar sitio para sacar la fresa.
+    double toolChangeZ = 20.0;
+
+    // --- Programa --------------------------------------------------------
+    double spindleSpinup = 3.0;             ///< s de espera tras encender el husillo (G4)
+    /// Valor de S que corresponde a la potencia máxima del láser ($30 con el
+    /// módulo láser y $32=1).
+    double laserMaxS = 1000.0;
 
     // --- Sondas ----------------------------------------------------------
     std::vector<ProbeConfig> probes;

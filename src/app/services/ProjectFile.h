@@ -17,6 +17,7 @@ struct ProjectLoadResult {
     board::BoardSetup board;
     board::DesignPlacement placement;
     QList<cam::OperationSpec> operations;
+    SequenceSettings sequence;
     QString machineName;            ///< máquina activa al guardar (informativo)
     QList<ImportMessage> messages;
     bool ok = false;

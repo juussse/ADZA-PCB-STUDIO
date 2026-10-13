@@ -9,10 +9,16 @@
 #include "ui/ToolLibraryDialog.h"
 #include "ui/OperationsPage.h"
 #include "ui/DesignTransformPanel.h"
+#include "ui/GcodeExportDialog.h"
+#include "ui/SimulationPage.h"
+#include "gcode/GcodeProgram.h"
 #include "services/ProjectModel.h"
 #include "services/ToolLibraryStore.h"
 
 #include <QAction>
+#include <QCheckBox>
+#include <QRadioButton>
+#include <QTabWidget>
 #include <QComboBox>
 #include <QMenu>
 #include <QTreeWidget>
@@ -244,6 +250,11 @@ TEST_CASE("Operaciones: secuencia ordenada, generación en segundo plano y proye
 
     auto *page = w.operationsPage();
     REQUIRE(page);
+    // Esta prueba trata del orden; las pausas automáticas tienen la suya
+    auto *autoP = w.findChild<QCheckBox *>("pausasAutomaticas");
+    REQUIRE(autoP);
+    autoP->setChecked(false);
+    CHECK_FALSE(m->sequenceSettings().autoPauses);
     page->addOperation(cam::OperationType::Contour);
     page->addOperation(cam::OperationType::Isolation);
     page->addOperation(cam::OperationType::Drilling);
@@ -294,6 +305,134 @@ TEST_CASE("Operaciones: secuencia ordenada, generación en segundo plano y proye
     CHECK(w2.model()->operation(0).spec.type == cam::OperationType::Drilling);
     CHECK(w2.model()->operation(2).spec.type == cam::OperationType::Contour);
     CHECK(w2.model()->placement().rotationDeg == doctest::Approx(180));
+    m->setModified(false);
+}
+
+TEST_CASE("Etapa E: transformaciones en Previsualización, pausas, exportación y simulación")
+{
+    QTemporaryDir tmp;
+    auto write = [](const QString &f, const char *c) {
+        QFile o(f);
+        REQUIRE(o.open(QIODevice::WriteOnly));
+        o.write(c);
+    };
+    const QString bot = tmp.path() + "/p-B_Cu.gbr", edge = tmp.path() + "/p-Edge_Cuts.gbr", drl = tmp.path() + "/p-PTH.drl";
+    write(bot, "%TF.FileFunction,Copper,L2,Bot*%\n%FSLAX26Y26*%\n%MOMM*%\n%ADD10R,2X2*%\n%ADD11C,0.4*%\nD10*\n"
+               "X8000000Y10000000D03*\nX22000000Y10000000D03*\nD11*\nX8000000Y10000000D02*\nX22000000Y10000000D01*\nM02*\n");
+    write(edge, "%TF.FileFunction,Profile,NP*%\n%FSLAX26Y26*%\n%MOMM*%\n%ADD10C,0.1*%\nD10*\nG01*\nX0Y0D02*\n"
+                "X30000000Y0D01*\nX30000000Y20000000D01*\nX0Y20000000D01*\nX0Y0D01*\nM02*\n");
+    write(drl, "M48\nMETRIC\nT1C0.8\nT2C1.0\n%\nT1\nX8.0Y10.0\nX22.0Y10.0\nT2\nX15.0Y15.0\nM30\n");
+
+    MainWindow w;
+    w.show();
+    QEventLoop loop;
+    QObject::connect(&w, &MainWindow::importFinished, &loop, &QEventLoop::quit);
+    QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+    w.importPaths({bot, edge, drl});
+    loop.exec();
+    auto *m = w.model();
+    REQUIRE(m->count() == 3);
+
+    // Las transformaciones del diseño están en la pestaña Previsualización
+    auto *tabs = w.findChild<QTabWidget *>();
+    auto *panel = w.findChild<DesignTransformPanel *>();
+    REQUIRE(tabs);
+    REQUIRE(panel);
+    CHECK(tabs->widget(MainWindow::TabPreview)->isAncestorOf(panel));
+    CHECK_FALSE(tabs->widget(MainWindow::TabProject)->isAncestorOf(panel));
+    const double x0 = m->designBounds().left();
+    panel->nudge(2.0, 0);
+    CHECK(m->designBounds().left() == doctest::Approx(x0 + 2.0));
+    panel->nudge(-2.0, 0);
+    auto b = m->board();
+    geo::BBox d;
+    d.extend(geo::Point(m->designBounds().left(), m->designBounds().top()));
+    d.extend(geo::Point(m->designBounds().right(), m->designBounds().bottom()));
+    b.fitStockTo(d);
+    m->setBoard(b);
+
+    // Secuencia con pausas automáticas
+    auto *page = w.operationsPage();
+    CHECK(w.findChild<QCheckBox *>("pausasAutomaticas")->isChecked());
+    page->addOperation(cam::OperationType::Isolation);
+    page->addOperation(cam::OperationType::Drilling);
+    page->addOperation(cam::OperationType::Contour);
+    // aislamiento · pausa · perforación · pausa · contorneado
+    REQUIRE(m->operationCount() == 5);
+    CHECK(m->operation(1).spec.isPause());
+    CHECK(m->operation(3).spec.isPause());
+    auto *tree = w.findChild<QTreeWidget *>("secuencia");
+    CHECK(tree->topLevelItem(1)->text(1).startsWith(QStringLiteral("⏸")));
+    CHECK(tree->topLevelItem(1)->text(4) == "Automática");
+    // Pausa manual después del aislamiento → sustituye a la automática
+    page->selectOperation(0);
+    const int manual = page->addPause();
+    CHECK(manual == 1);
+    CHECK(m->operationCount() == 5);
+    CHECK_FALSE(m->operation(1).spec.automatic);
+    // Se edita su mensaje desde el editor
+    auto *msg = w.findChild<QLineEdit *>("mensajePausa");
+    REQUIRE(msg);
+    msg->setText("Aspirar las virutas");
+    emit msg->editingFinished();
+    CHECK(m->operation(1).spec.pauseMessage == "Aspirar las virutas");
+
+    QEventLoop gen;
+    QObject::connect(page, &OperationsPage::generationFinished, &gen, &QEventLoop::quit);
+    QTimer::singleShot(30000, &gen, &QEventLoop::quit);
+    page->generateAll();
+    gen.exec();
+    CHECK_FALSE(page->isBusy());
+    // La perforación usa dos brocas: sus subelementos muestran la pausa interna
+    const int drillIdx = 2;
+    REQUIRE(m->operation(drillIdx).spec.type == cam::OperationType::Drilling);
+    auto *drillRow = tree->topLevelItem(drillIdx);
+    REQUIRE(drillRow->childCount() == 3);
+    CHECK(drillRow->child(1)->text(1).contains(QStringLiteral("Cambio a")));
+
+    // Diálogo de exportación
+    GcodeExportDialog dlg(m, machine::genmitsu3020ProMaxV2(), &w);
+    REQUIRE(dlg.result().ok());
+    CHECK(dlg.result().files.size() == 1);
+    CHECK(dlg.result().pauses == 3);
+    auto *splitBtn = dlg.findChild<QRadioButton *>("unArchivoPorTramo");
+    splitBtn->setChecked(true);
+    CHECK(dlg.result().files.size() == 4);
+    CHECK(m->sequenceSettings().splitAtPauses);
+    QString err;
+    CHECK(dlg.saveTo(tmp.path(), &err).size() == 4);
+    CHECK(err.isEmpty());
+    splitBtn->setChecked(false);
+    dlg.findChild<QRadioButton *>()->setChecked(true);
+
+    // Simulación: se detiene en cada pausa del programa
+    page->simulate();
+    auto *sim = w.simulationPage();
+    REQUIRE(sim->program());
+    CHECK(tabs->currentIndex() == MainWindow::TabSimulation);
+    CHECK(sim->program()->ok());
+    CHECK(sim->program()->pauseCount == 3);
+    CHECK(sim->totalTime() > 0);
+    auto *speed = sim->findChild<QComboBox *>("velocidadSimulacion");
+    speed->setCurrentIndex(speed->findData(1000));
+    int stops = 0;
+    for (int k = 0; k < 6 && sim->time() < sim->totalTime(); ++k) {
+        sim->play();
+        QEventLoop run;
+        QTimer poll;
+        QObject::connect(&poll, &QTimer::timeout, &run, [&] {
+            if (!sim->isPlaying())
+                run.quit();
+        });
+        poll.start(5);
+        QTimer::singleShot(20000, &run, &QEventLoop::quit);
+        run.exec();
+        if (sim->stopMessage().contains("Pausa"))
+            ++stops;
+    }
+    CHECK(stops == 3);
+    CHECK(sim->time() == doctest::Approx(sim->totalTime()));
+    w.grab();
     m->setModified(false);
 }
 

@@ -30,6 +30,15 @@ enum class OperationType {
     Contour,       ///< Contorneado: separa la placa del material
     LaserExpose,   ///< Láser: retira la capa protectora (pintura/resina) donde
                    ///< el cobre debe corroerse después. No vaporiza el cobre.
+    Pause,         ///< Pausa del programa (M0): cambio de herramienta, volteo,
+                   ///< inspección… No produce trayectorias.
+};
+
+/// Motivo de una pausa.
+enum class PauseReason {
+    Manual,        ///< añadida por el usuario
+    ToolChange,    ///< cambio de herramienta entre operaciones
+    SideChange,    ///< cambio de cara (voltear la placa)
 };
 
 enum class ContourSide { Outside, Inside };
@@ -76,6 +85,21 @@ struct OperationSpec {
     int laserRings = 3;
     double hatchAngleDeg = 0;
     bool laserInvert = false;       ///< exponer el cobre en lugar de lo que se corroe
+
+    // Pausa
+    std::string pauseMessage;       ///< texto para el operador
+    PauseReason pauseReason = PauseReason::Manual;
+    /// Pausa insertada automáticamente en un cambio de herramienta o de cara.
+    /// Se elimina sola si deja de haber cambio; desmarcarla la convierte en manual.
+    bool automatic = false;
+    /// Tras la pausa hay que volver a fijar el cero Z (herramienta nueva). El
+    /// G-code lo marca con un comentario «ADZA:RECALIBRAR_Z»; el asistente de
+    /// Control CNC (Etapa G) lo hará con la sonda. GRBL no permite mover los
+    /// ejes durante un M0, por lo que con otros emisores conviene exportar un
+    /// archivo por tramo.
+    bool recalibrateZ = false;
+
+    bool isPause() const { return type == OperationType::Pause; }
 };
 
 struct Hole {
@@ -149,5 +173,32 @@ Diagnostics checkSequence(const std::vector<OperationSpec> &ops);
 
 const char *operationTypeName(OperationType t);
 bool isCompatible(OperationType op, tools::ToolType tool);
+const char *pauseReasonName(PauseReason r);
+
+// ---------------------------------------------------------------------------
+// Pausas automáticas
+// ---------------------------------------------------------------------------
+/// Herramientas con las que empieza y termina una operación. La clave es el
+/// identificador de la herramienta; vacía = desconocida (p. ej. una
+/// perforación sin generar: las brocas se eligen al generar), y una clave
+/// desconocida se considera siempre distinta (lado seguro: se pone la pausa).
+struct ToolUse {
+    std::string firstKey, lastKey;
+    std::string firstName, lastName;
+};
+
+/// Herramientas de una operación, a partir de su resultado si existe
+/// (perforación con varias brocas) o de la especificación.
+ToolUse toolUseOf(const OperationSpec &spec, const OperationResult *result);
+
+/// Devuelve la secuencia con las pausas automáticas al día: una antes de cada
+/// operación activa cuya herramienta (o cara) difiere de la de la operación
+/// activa anterior, salvo que ya haya una pausa manual activa entre ambas. Las
+/// pausas automáticas que dejan de ser necesarias se quitan; las que siguen
+/// siéndolo conservan su identificador, si están activadas y la opción de
+/// recalibrar Z (el texto se actualiza; editarlo la convierte en manual).
+/// `uses[i]` corresponde a `ops[i]`.
+std::vector<OperationSpec> syncAutomaticPauses(const std::vector<OperationSpec> &ops,
+                                               const std::vector<ToolUse> &uses, bool includeSideChanges = true);
 
 } // namespace adza::cam

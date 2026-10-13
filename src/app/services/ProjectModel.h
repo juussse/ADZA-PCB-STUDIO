@@ -45,6 +45,14 @@ struct OperationItem {
     quint64 revision = 0;   ///< aumenta con cada cambio de la especificación
 };
 
+/// Ajustes de la secuencia que se guardan con el proyecto.
+struct SequenceSettings {
+    /// Insertar y mantener pausas automáticas en los cambios de herramienta o de cara.
+    bool autoPauses = true;
+    /// Exportar un archivo de G-code por tramo entre pausas.
+    bool splitAtPauses = false;
+};
+
 /// Color por defecto de cada función de capa (vista sobre fondo oscuro).
 QColor defaultColor(layers::LayerFunction f);
 /// Orden de dibujo (mayor = encima).
@@ -121,6 +129,14 @@ public:
     int indexOfOperation(const std::string &id) const;
     /// Revisión de la secuencia (orden arriesgado, volteos innecesarios…).
     Diagnostics sequenceDiagnostics() const;
+    /// Herramientas con las que empieza y termina la operación i.
+    cam::ToolUse toolUse(int i) const;
+
+    const SequenceSettings &sequenceSettings() const { return seq_; }
+    /// Activa o desactiva las pausas automáticas. Al desactivarlas, las que
+    /// existen se conservan como pausas manuales.
+    void setAutoPauses(bool on);
+    void setSplitAtPauses(bool on);
 
     // --- Estado del documento ---------------------------------------------
     bool isModified() const { return modified_; }
@@ -129,7 +145,8 @@ public:
     void setFilePath(const QString &p) { filePath_ = p; }
     /// Reemplaza todo el contenido (al abrir un proyecto o crear uno nuevo).
     void reset(const QList<LayerItem> &layers, const board::BoardSetup &b,
-               const board::DesignPlacement &placement = {}, const QList<cam::OperationSpec> &ops = {});
+               const board::DesignPlacement &placement = {}, const QList<cam::OperationSpec> &ops = {},
+               const SequenceSettings &settings = {});
 
 signals:
     void layersReset();
@@ -138,11 +155,16 @@ signals:
     void placementChanged();
     void operationsChanged();          ///< estructura de la secuencia (añadir, quitar, mover)
     void operationChanged(int index);  ///< especificación, estado o resultado
+    void sequenceSettingsChanged();
     void modifiedChanged(bool modified);
 
 private:
     void recomputePlacedBounds();
     void invalidateOperations();
+    /// Pone al día las pausas automáticas (si están activadas). Devuelve true
+    /// si cambió la estructura de la secuencia (y emite operationsChanged).
+    bool syncPauses(bool emitStructure = true);
+    static OperationItem makeItem(const cam::OperationSpec &s);
 
     QList<LayerItem> layers_;
     QList<QRectF> placedBounds_;
@@ -150,6 +172,7 @@ private:
     board::BoardSetup board_;
     board::DesignPlacement placement_;
     QList<OperationItem> ops_;
+    SequenceSettings seq_;
     bool modified_ = false;
     QString filePath_;
 };

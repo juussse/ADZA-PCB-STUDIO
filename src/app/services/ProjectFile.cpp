@@ -108,6 +108,7 @@ const char *opKey(cam::OperationType t)
     case cam::OperationType::Drilling: return "drilling";
     case cam::OperationType::Contour: return "contour";
     case cam::OperationType::LaserExpose: return "laser";
+    case cam::OperationType::Pause: return "pause";
     }
     return "isolation";
 }
@@ -140,6 +141,12 @@ QJsonObject operationToJson(const cam::OperationSpec &s)
         {"laserRings", s.laserRings},
         {"hatchAngleDeg", s.hatchAngleDeg},
         {"laserInvert", s.laserInvert},
+        {"pauseMessage", QString::fromStdString(s.pauseMessage)},
+        {"pauseReason", s.pauseReason == cam::PauseReason::ToolChange   ? "toolChange"
+                        : s.pauseReason == cam::PauseReason::SideChange ? "sideChange"
+                                                                        : "manual"},
+        {"automatic", s.automatic},
+        {"recalibrateZ", s.recalibrateZ},
     };
 }
 
@@ -153,7 +160,7 @@ cam::OperationSpec operationFromJson(const QJsonObject &o, QString *error)
     const QString t = o.value("type").toString();
     bool known = false;
     for (auto ty : {cam::OperationType::Isolation, cam::OperationType::Clearing, cam::OperationType::Drilling,
-                    cam::OperationType::Contour, cam::OperationType::LaserExpose})
+                    cam::OperationType::Contour, cam::OperationType::LaserExpose, cam::OperationType::Pause})
         if (t == QLatin1String(opKey(ty))) {
             s.type = ty;
             known = true;
@@ -181,6 +188,15 @@ cam::OperationSpec operationFromJson(const QJsonObject &o, QString *error)
     s.laserRings = o.value("laserRings").toInt(s.laserRings);
     s.hatchAngleDeg = o.value("hatchAngleDeg").toDouble(0);
     s.laserInvert = o.value("laserInvert").toBool(false);
+    s.pauseMessage = o.value("pauseMessage").toString().toStdString();
+    const QString pr = o.value("pauseReason").toString();
+    s.pauseReason = pr == "toolChange" ? cam::PauseReason::ToolChange
+                    : pr == "sideChange" ? cam::PauseReason::SideChange
+                                         : cam::PauseReason::Manual;
+    s.automatic = o.value("automatic").toBool(false);
+    s.recalibrateZ = o.value("recalibrateZ").toBool(false);
+    if (s.isPause())
+        s.hasTool = false;
     return s;
 }
 
@@ -214,6 +230,8 @@ bool saveProject(const QString &path, const ProjectModel &model, const QString &
         {"board", boardToJson(model.board())},
         {"placement", placementToJson(model.placement())},
         {"operations", ops},
+        {"sequence", QJsonObject{{"autoPauses", model.sequenceSettings().autoPauses},
+                                 {"splitAtPauses", model.sequenceSettings().splitAtPauses}}},
         {"layers", layers},
     };
     const QByteArray json = QJsonDocument(root).toJson(QJsonDocument::Indented);
@@ -298,6 +316,11 @@ ProjectLoadResult loadProject(const QString &path)
             r.messages.append({Severity::Warning, QString(), 0, QStringLiteral("Operación: ") + e});
     }
     r.machineName = root.value("machine").toString();
+    {
+        const QJsonObject sq = root.value("sequence").toObject();
+        r.sequence.autoPauses = sq.value("autoPauses").toBool(true);
+        r.sequence.splitAtPauses = sq.value("splitAtPauses").toBool(false);
+    }
 
     for (const auto &v : root.value("layers").toArray()) {
         const QJsonObject o = v.toObject();

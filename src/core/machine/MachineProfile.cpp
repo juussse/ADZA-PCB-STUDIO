@@ -32,6 +32,21 @@ Diagnostics validate(const MachineProfile &p)
     else if (p.safeZ > p.travelZ)
         err("La altura segura supera el recorrido Z");
 
+    if (!positive(p.accelXY) || !positive(p.accelZ))
+        err("Las aceleraciones deben ser mayores que cero");
+    if (!positive(p.junctionDeviation) || p.junctionDeviation > 1)
+        err("Desviación de unión ($11) no válida");
+    if (!positive(p.toolChangeZ))
+        err("La altura de cambio de herramienta debe ser mayor que cero");
+    else if (p.toolChangeZ < p.safeZ)
+        err("La altura de cambio de herramienta es menor que la altura segura");
+    else if (p.toolChangeZ > p.travelZ)
+        err("La altura de cambio de herramienta supera el recorrido Z");
+    if (!std::isfinite(p.spindleSpinup) || p.spindleSpinup < 0 || p.spindleSpinup > 60)
+        err("Espera de arranque del husillo no válida (0–60 s)");
+    if (!positive(p.laserMaxS))
+        err("El valor S máximo del láser debe ser mayor que cero");
+
     if (p.activeProbe >= static_cast<int>(p.probes.size()))
         err("La sonda activa no existe");
     for (size_t i = 0; i < p.probes.size(); ++i) {

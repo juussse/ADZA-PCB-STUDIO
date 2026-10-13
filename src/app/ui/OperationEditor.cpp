@@ -85,6 +85,24 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
     widthInfo_ = new QLabel;
     widthInfo_->setWordWrap(true);
     widthInfo_->setStyleSheet(QStringLiteral("color:#555;"));
+    pauseMsg_ = new QLineEdit;
+    pauseMsg_->setObjectName(QStringLiteral("mensajePausa"));
+    pauseMsg_->setToolTip(QStringLiteral("Texto para el operador: se escribe como comentario junto al M0."));
+    pauseInfo_ = new QLabel;
+    pauseInfo_->setWordWrap(true);
+    pauseInfo_->setTextFormat(Qt::RichText);
+    automatic_ = new QCheckBox(QStringLiteral("Automática"));
+    automatic_->setObjectName(QStringLiteral("pausaAutomatica"));
+    automatic_->setToolTip(QStringLiteral(
+        "Insertada por la opción «Pausas automáticas». Se quita sola si deja de haber cambio de herramienta\n"
+        "o de cara entre las operaciones vecinas. Desmárquela para conservarla como pausa manual."));
+    recal_ = new QCheckBox(QStringLiteral("Volver a fijar el cero Z después de la pausa"));
+    recal_->setObjectName(QStringLiteral("recalibrarZ"));
+    recal_->setToolTip(QStringLiteral(
+        "Necesario tras montar una herramienta nueva (otra longitud). Se marca en el G-code con\n"
+        "«(ADZA:RECALIBRAR_Z)»: el asistente de Control CNC (Etapa G) medirá Z con la sonda en la pausa.\n"
+        "Con otros programas de envío, GRBL no permite mover los ejes durante un M0: exporte un archivo\n"
+        "por tramo o use fresas con anillo de tope."));
 
     form_->addRow(QStringLiteral("Tipo:"), type_);
     form_->addRow(QStringLiteral("Nombre:"), name_);
@@ -108,12 +126,19 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
     form_->addRow(QStringLiteral("Anillos:"), rings_);
     form_->addRow(QStringLiteral("Ángulo de relleno:"), hatch_);
     form_->addRow(QString(), invert_);
+    form_->addRow(QStringLiteral("Mensaje:"), pauseMsg_);
+    form_->addRow(QString(), automatic_);
+    form_->addRow(QString(), recal_);
+    form_->addRow(QString(), pauseInfo_);
 
     auto changed = [this] {
         if (!loading_)
             collect();
     };
     connect(name_, &QLineEdit::editingFinished, this, changed);
+    connect(pauseMsg_, &QLineEdit::editingFinished, this, changed);
+    for (auto *c : {automatic_, recal_})
+        connect(c, &QCheckBox::toggled, this, changed);
     for (auto *c : {side_, tool_, boundary_, contourSide_, laserMode_})
         connect(c, &QComboBox::activated, this, changed);
     for (auto *s : {depth_, overlap_, clearance_, drillTol_, breakthrough_, tabWidth_, tabHeight_, hatch_})
@@ -123,16 +148,25 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
     for (auto *c : {plated_, nonPlated_, invert_})
         connect(c, &QCheckBox::toggled, this, changed);
     connect(model_, &ProjectModel::operationsChanged, this, [this] {
-        if (index_ >= model_->operationCount())
+        const int i = model_->indexOfOperation(id_);
+        if (i < 0)
             setOperation(-1);
+        else
+            index_ = i;
     });
     setOperation(-1);
 }
 
 void OperationEditor::setOperation(int index)
 {
-    index_ = index;
+    id_ = index >= 0 && index < model_->operationCount() ? model_->operation(index).spec.id : std::string();
+    index_ = id_.empty() ? -1 : index;
     populate();
+}
+
+int OperationEditor::operation() const
+{
+    return id_.empty() ? -1 : model_->indexOfOperation(id_);
 }
 
 void OperationEditor::refreshTools()
@@ -142,6 +176,7 @@ void OperationEditor::refreshTools()
 
 void OperationEditor::populate()
 {
+    index_ = operation();
     const bool valid = index_ >= 0 && index_ < model_->operationCount();
     setEnabled(valid);
     if (!valid) {
@@ -194,6 +229,16 @@ void OperationEditor::populate()
     rings_->setValue(s.laserRings);
     hatch_->setValue(s.hatchAngleDeg);
     invert_->setChecked(s.laserInvert);
+    pauseMsg_->setText(QString::fromStdString(s.pauseMessage));
+    automatic_->setChecked(s.automatic);
+    automatic_->setEnabled(s.automatic);   // una pausa manual no se vuelve automática
+    recal_->setChecked(s.recalibrateZ);
+    pauseInfo_->setText(
+        s.isPause()
+            ? QStringLiteral("<span style='color:#555'>Motivo: <b>%1</b>. En el G-code: husillo parado (M5), herramienta "
+                             "subida a la altura de cambio y <b>M0</b>; el programa sigue al pulsar «Iniciar ciclo».</span>")
+                  .arg(QString::fromUtf8(cam::pauseReasonName(s.pauseReason)))
+            : QString());
     loading_ = false;
     updateRows();
     updateWidthInfo();
@@ -206,7 +251,14 @@ void OperationEditor::updateRows()
     const auto &s = model_->operation(index_).spec;
     const bool iso = s.type == OperationType::Isolation, clr = s.type == OperationType::Clearing,
                drl = s.type == OperationType::Drilling, cnt = s.type == OperationType::Contour,
-               las = s.type == OperationType::LaserExpose;
+               las = s.type == OperationType::LaserExpose, pau = s.isPause();
+    form_->setRowVisible(side_, !pau);
+    form_->setRowVisible(tool_, !pau);
+    form_->setRowVisible(widthInfo_, !pau);
+    form_->setRowVisible(pauseMsg_, pau);
+    form_->setRowVisible(automatic_, pau);
+    form_->setRowVisible(recal_, pau);
+    form_->setRowVisible(pauseInfo_, pau);
     form_->setRowVisible(depth_, iso || clr);
     form_->setRowVisible(overlap_, iso || clr || las);
     form_->setRowVisible(passes_, iso);
@@ -232,6 +284,10 @@ void OperationEditor::updateWidthInfo()
         return;
     const auto &s = model_->operation(index_).spec;
     QString txt;
+    if (s.isPause()) {
+        widthInfo_->clear();
+        return;
+    }
     if (s.hasTool) {
         const double d = s.depth > 0 ? s.depth : s.tool.cutDepth;
         switch (s.type) {
@@ -257,6 +313,8 @@ void OperationEditor::updateWidthInfo()
                       .arg(s.tool.laserPower, 0, 'f', 0)
                       .arg(s.tool.laserPasses);
             break;
+        case OperationType::Pause:
+            break;
         }
     } else {
         txt = QStringLiteral("Se usan las brocas de la biblioteca cuyo diámetro coincide con cada agujero");
@@ -266,10 +324,24 @@ void OperationEditor::updateWidthInfo()
 
 void OperationEditor::collect()
 {
+    index_ = operation();
     if (index_ < 0 || index_ >= model_->operationCount())
         return;
     auto s = model_->operation(index_).spec;
     s.name = name_->text().trimmed().toStdString();
+    if (s.isPause()) {
+        const std::string before = model_->operation(index_).spec.pauseMessage;
+        const std::string beforeName = model_->operation(index_).spec.name;
+        s.pauseMessage = pauseMsg_->text().trimmed().toStdString();
+        s.recalibrateZ = recal_->isChecked();
+        // Desmarcar «Automática» o editar su texto la convierte en manual (la
+        // sincronización automática ya no la toca ni la quita).
+        if (s.automatic && (!automatic_->isChecked() || s.pauseMessage != before || s.name != beforeName))
+            s.automatic = false;
+        model_->setOperationSpec(index_, s);
+        populate();
+        return;
+    }
     s.side = static_cast<board::MachiningSide>(side_->currentData().toInt());
     const QString id = tool_->currentData().toString();
     bool toolChanged = false;
@@ -304,6 +376,9 @@ void OperationEditor::collect()
     s.hatchAngleDeg = hatch_->value();
     s.laserInvert = invert_->isChecked();
     model_->setOperationSpec(index_, s);
+    index_ = operation();                     // las pausas automáticas pueden mover la operación
+    if (index_ < 0)
+        return;
     // Reflejar el posible cambio de solapamiento por herramienta
     loading_ = true;
     overlap_->setValue(s.overlap * 100);

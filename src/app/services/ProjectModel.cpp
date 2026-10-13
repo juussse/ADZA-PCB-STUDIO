@@ -77,6 +77,7 @@ QColor operationColor(cam::OperationType t)
     case cam::OperationType::Drilling: return QColor(255, 255, 255);
     case cam::OperationType::Contour: return QColor(255, 200, 0);
     case cam::OperationType::LaserExpose: return QColor(170, 255, 90);
+    case cam::OperationType::Pause: return QColor(255, 170, 40);
     }
     return Qt::white;
 }
@@ -338,6 +339,8 @@ void ProjectModel::invalidateOperations()
 {
     for (int i = 0; i < ops_.size(); ++i) {
         auto &op = ops_[i];
+        if (op.spec.isPause())
+            continue;
         if (op.status == OpStatus::Ready || op.status == OpStatus::Generating) {
             op.status = OpStatus::Stale;
             ++op.revision; // descarta cálculos en curso
@@ -346,30 +349,123 @@ void ProjectModel::invalidateOperations()
     }
 }
 
-int ProjectModel::addOperation(const cam::OperationSpec &spec)
+OperationItem ProjectModel::makeItem(const cam::OperationSpec &s)
 {
     OperationItem it;
-    it.spec = spec;
+    it.spec = s;
     if (it.spec.id.empty())
         it.spec.id = tools::newToolId();
+    if (it.spec.isPause())
+        it.status = OpStatus::Ready;   // no hay nada que generar
+    return it;
+}
+
+int ProjectModel::addOperation(const cam::OperationSpec &spec)
+{
+    OperationItem it = makeItem(spec);
+    const std::string id = it.spec.id;
     ops_.append(it);
     setModified(true);
+    syncPauses(false);
     emit operationsChanged();
-    return static_cast<int>(ops_.size()) - 1;
+    return indexOfOperation(id);
+}
+
+cam::ToolUse ProjectModel::toolUse(int i) const
+{
+    if (i < 0 || i >= ops_.size())
+        return {};
+    const auto &o = ops_[i];
+    return cam::toolUseOf(o.spec, o.result.get());
+}
+
+bool ProjectModel::syncPauses(bool emitStructure)
+{
+    if (!seq_.autoPauses)
+        return false;
+    std::vector<cam::OperationSpec> specs;
+    std::vector<cam::ToolUse> uses;
+    for (int i = 0; i < ops_.size(); ++i) {
+        specs.push_back(ops_[i].spec);
+        uses.push_back(toolUse(i));
+    }
+    const auto synced = cam::syncAutomaticPauses(specs, uses);
+    bool structure = synced.size() != specs.size();
+    for (size_t k = 0; !structure && k < synced.size(); ++k)
+        structure = synced[k].id != specs[k].id;
+    if (structure) {
+        QList<OperationItem> next;
+        for (const auto &s : synced) {
+            const int old = indexOfOperation(s.id);
+            if (old >= 0) {
+                OperationItem it = ops_[old];
+                it.spec = s;                      // las pausas pueden haber cambiado de texto
+                next.append(it);
+            } else {
+                next.append(makeItem(s));
+            }
+        }
+        ops_ = next;
+        setModified(true);
+        if (emitStructure)
+            emit operationsChanged();
+        return true;
+    }
+    // Misma estructura: actualizar textos de las pausas automáticas
+    for (int k = 0; k < ops_.size(); ++k) {
+        const auto &s = synced[static_cast<size_t>(k)];
+        auto &cur = ops_[k].spec;
+        if (s.isPause() && (s.pauseMessage != cur.pauseMessage || s.name != cur.name || s.pauseReason != cur.pauseReason
+                            || s.side != cur.side)) {
+            cur = s;
+            emit operationChanged(k);
+        }
+    }
+    return false;
+}
+
+void ProjectModel::setAutoPauses(bool on)
+{
+    if (seq_.autoPauses == on)
+        return;
+    seq_.autoPauses = on;
+    if (!on) {
+        // Las pausas existentes se conservan como manuales
+        for (int i = 0; i < ops_.size(); ++i)
+            if (ops_[i].spec.isPause() && ops_[i].spec.automatic) {
+                ops_[i].spec.automatic = false;
+                emit operationChanged(i);
+            }
+    } else {
+        syncPauses();
+    }
+    setModified(true);
+    emit sequenceSettingsChanged();
+}
+
+void ProjectModel::setSplitAtPauses(bool on)
+{
+    if (seq_.splitAtPauses == on)
+        return;
+    seq_.splitAtPauses = on;
+    setModified(true);
+    emit sequenceSettingsChanged();
 }
 
 int ProjectModel::duplicateOperation(int i)
 {
     if (i < 0 || i >= ops_.size())
         return -1;
-    OperationItem it;
-    it.spec = ops_[i].spec;
-    it.spec.id = tools::newToolId();
-    it.spec.name += " (copia)";
-    ops_.insert(i + 1, it);
+    cam::OperationSpec s = ops_[i].spec;
+    s.id = tools::newToolId();
+    s.name += " (copia)";
+    s.automatic = false;       // una pausa duplicada es manual
+    const std::string id = s.id;
+    ops_.insert(i + 1, makeItem(s));
     setModified(true);
+    syncPauses(false);
     emit operationsChanged();
-    return i + 1;
+    return indexOfOperation(id);
 }
 
 void ProjectModel::removeOperation(int i)
@@ -378,6 +474,7 @@ void ProjectModel::removeOperation(int i)
         return;
     ops_.removeAt(i);
     setModified(true);
+    syncPauses(false);
     emit operationsChanged();
 }
 
@@ -387,6 +484,7 @@ void ProjectModel::moveOperation(int from, int to)
         return;
     ops_.move(from, to);
     setModified(true);
+    syncPauses(false);
     emit operationsChanged();
 }
 
@@ -397,10 +495,16 @@ void ProjectModel::setOperationSpec(int i, const cam::OperationSpec &spec)
     auto &op = ops_[i];
     op.spec = spec;
     ++op.revision;
-    if (op.status != OpStatus::NotGenerated)
+    if (op.spec.isPause()) {
+        op.status = OpStatus::Ready;
+        op.result.reset();
+        op.graphics.reset();
+    } else if (op.status != OpStatus::NotGenerated) {
         op.status = OpStatus::Stale;
+    }
     setModified(true);
     emit operationChanged(i);
+    syncPauses();
 }
 
 void ProjectModel::setOperationEnabled(int i, bool enabled)
@@ -410,6 +514,7 @@ void ProjectModel::setOperationEnabled(int i, bool enabled)
     ops_[i].spec.enabled = enabled; // no invalida las trayectorias
     setModified(true);
     emit operationChanged(i);
+    syncPauses();
 }
 
 void ProjectModel::markGenerating(int i)
@@ -427,10 +532,15 @@ bool ProjectModel::setOperationResult(int i, quint64 revision, std::shared_ptr<c
         return false;
     if (!g && r)
         g = std::make_shared<ToolpathGraphics>(buildGraphics(*r));
+    const cam::ToolUse before = toolUse(i);
     ops_[i].result = std::move(r);
     ops_[i].graphics = std::move(g);
     ops_[i].status = OpStatus::Ready;
     emit operationChanged(i);
+    // La perforación solo conoce sus brocas al generarse
+    const cam::ToolUse after = toolUse(i);
+    if (before.firstKey != after.firstKey || before.lastKey != after.lastKey || before.lastName != after.lastName)
+        syncPauses();
     return true;
 }
 
@@ -460,22 +570,23 @@ void ProjectModel::setModified(bool m)
 }
 
 void ProjectModel::reset(const QList<LayerItem> &layers, const board::BoardSetup &b,
-                         const board::DesignPlacement &placement, const QList<cam::OperationSpec> &ops)
+                         const board::DesignPlacement &placement, const QList<cam::OperationSpec> &ops,
+                         const SequenceSettings &settings)
 {
     layers_ = layers;
     board_ = b;
     placement_ = placement;
+    seq_ = settings;
     ops_.clear();
-    for (const auto &s : ops) {
-        OperationItem it;
-        it.spec = s;
-        ops_.append(it);
-    }
+    for (const auto &s : ops)
+        ops_.append(makeItem(s));
+    syncPauses(false);
     recomputePlacedBounds();
     emit layersReset();
     emit boardChanged();
     emit placementChanged();
     emit operationsChanged();
+    emit sequenceSettingsChanged();
     setModified(false);
 }
 

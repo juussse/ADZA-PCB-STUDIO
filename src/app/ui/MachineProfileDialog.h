@@ -60,6 +60,7 @@ private:
     QDoubleSpinBox *travelX_, *travelY_, *travelZ_;
     QCheckBox *homing_;
     QDoubleSpinBox *feedXY_, *feedZ_, *rpmMin_, *rpmMax_, *safeZ_;
+    QDoubleSpinBox *accelXY_, *accelZ_, *junction_, *toolChangeZ_, *spinup_, *laserMaxS_;
 
     QListWidget *probes_;
     QComboBox *activeProbe_;

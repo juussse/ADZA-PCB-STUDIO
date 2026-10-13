@@ -10,6 +10,8 @@
 #include "MessagesPanel.h"
 #include "PcbViewer.h"
 #include "PcbViewer3D.h"
+#include "SimulationPage.h"
+#include "services/GcodeExport.h"
 #include "ToolLibraryDialog.h"
 #include "services/ProjectFile.h"
 #include "services/ToolLibraryStore.h"
@@ -85,13 +87,15 @@ MainWindow::MainWindow(QWidget *parent)
     tabs_->addTab(buildPreviewPage(), QStringLiteral("Previsualización"));
     tabs_->addTab(buildOperationsPage(), QStringLiteral("Operaciones"));
     tabs_->addTab(buildCalibrationPage(), QStringLiteral("Calibración"));
-    tabs_->addTab(buildPlaceholder(
-                      QStringLiteral("Simulación"), QStringLiteral("Etapa E"),
-                      QStringLiteral("Simulación previa de las trayectorias (rápidos, cortes, profundidades, "
-                                     "tiempo estimado) y seguimiento durante el mecanizado.<br><br>"
-                                     "Recuerde: una simulación geométrica no demuestra que el material se haya "
-                                     "retirado realmente.")),
-                  QStringLiteral("Simulación"));
+    simPage_ = new SimulationPage([this] { return machine_; },
+                                  [this] {
+                                      SimulationPage::Stock s;
+                                      s.width = model_->board().stockWidth;
+                                      s.height = model_->board().stockHeight;
+                                      s.thickness = model_->board().thickness;
+                                      return s;
+                                  });
+    tabs_->addTab(simPage_, QStringLiteral("Simulación"));
     tabs_->addTab(buildPlaceholder(
                       QStringLiteral("Control CNC"), QStringLiteral("Etapa G"),
                       QStringLiteral("Conexión serie con GRBL 1.1, estado, movimientos manuales, envío supervisado "
@@ -101,6 +105,7 @@ MainWindow::MainWindow(QWidget *parent)
                                      "La aplicación todavía no se comunica con la máquina.")),
                   QStringLiteral("Control CNC"));
     setCentralWidget(tabs_);
+    connect(simPage_, &SimulationPage::reloadRequested, opsPage_, &OperationsPage::simulate);
 
     // Panel de mensajes
     messages_ = new MessagesPanel;
@@ -229,7 +234,9 @@ QWidget *MainWindow::buildProjectPage()
             [this](int i) { setActiveMachine(machineCombo_->itemText(i)); });
 
     right->addWidget(boardPanel_);
-    right->addWidget(transformPanel_);
+    right->addWidget(note(QStringLiteral(
+        "<span style='color:#555'>Las transformaciones del diseño (rotar, desplazar, centrar) están en la "
+        "pestaña <i>Previsualización</i>, junto al visor.</span>")));
     right->addStretch();
     lay->addLayout(right, 2);
     return page;
@@ -238,7 +245,14 @@ QWidget *MainWindow::buildProjectPage()
 QWidget *MainWindow::buildPreviewPage()
 {
     auto *split = new QSplitter;
-    split->addWidget(layerPanel_);
+    // Columna izquierda: capas y transformaciones del diseño (se ven en el visor al momento)
+    auto *left = new QSplitter(Qt::Vertical);
+    left->addWidget(layerPanel_);
+    left->addWidget(transformPanel_);
+    left->setStretchFactor(0, 1);
+    left->setStretchFactor(1, 0);
+    left->setChildrenCollapsible(false);
+    split->addWidget(left);
 
     auto *viewBox = new QWidget;
     auto *vl = new QVBoxLayout(viewBox);
@@ -293,7 +307,7 @@ QWidget *MainWindow::buildPreviewPage()
     actions2D_ = {actPan, actMeasure, actGrid, actArea};
     split->addWidget(viewBox);
     split->setStretchFactor(1, 1);
-    split->setSizes({330, 1000});
+    split->setSizes({340, 1000});
 
     connect(actFit, &QAction::triggered, this, [this] {
         if (viewStack_->currentWidget() == viewer3d_)
@@ -383,8 +397,9 @@ void MainWindow::buildMenus()
                            "<p>Preparación, simulación y fabricación de PCB por fresado CNC.</p>"
                            "<p>Licencia MIT. Usa Qt (LGPLv3), Clipper2 (Boost 1.0) y miniz (MIT).</p>"
                            "<p><b>Estado:</b> importación y visualización 2D/3D de Gerber/Excellon, proyectos, "
-                           "placa y material, biblioteca de herramientas y perfiles de máquina. Las operaciones "
-                           "CAM, la simulación, la calibración y el control de la CNC aún no están implementados.</p>")
+                           "placa y material, herramientas, perfiles de máquina, operaciones de fabricación con "
+                           "pausas, G-code para GRBL 1.1 y simulación. La calibración y el control de la CNC aún "
+                           "no están implementados.</p>")
                 .arg(QApplication::applicationVersion()));
     });
 }
@@ -606,6 +621,10 @@ void MainWindow::dropEvent(QDropEvent *e)
 QWidget *MainWindow::buildOperationsPage()
 {
     opsPage_ = new OperationsPage(model_, toolStore_.get(), [this] { return machine_; });
+    connect(opsPage_, &OperationsPage::simulateRequested, this, [this](const std::vector<cam::GcodeFile> &files) {
+        simPage_->loadFiles(files);
+        tabs_->setCurrentIndex(TabSimulation);
+    });
     return opsPage_;
 }
 
@@ -703,7 +722,7 @@ bool MainWindow::openProject(const QString &path)
     }
     messages_->clear();
     messages_->addMessages(r.messages);
-    model_->reset(r.layers, r.board, r.placement, r.operations);
+    model_->reset(r.layers, r.board, r.placement, r.operations, r.sequence);
     model_->setFilePath(path);
     model_->setModified(false);
     if (!r.machineName.isEmpty() && r.machineName != QString::fromStdString(machine_.name))

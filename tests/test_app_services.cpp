@@ -333,6 +333,7 @@ TEST_CASE("Secuencia: añadir, mover, invalidar, bloqueo y persistencia")
     writeFile(tmp.path() + "/p-B_Cu.gbr", kPads);
     auto r = importFiles({tmp.path() + "/p-Edge_Cuts.gbr", tmp.path() + "/p-B_Cu.gbr"});
     ProjectModel m;
+    m.setAutoPauses(false);   // esta prueba trata solo del orden (las pausas tienen la suya)
     m.addLayers(r.layers);
     auto lib = tools::defaultToolLibrary();
     const int a = m.addOperation(cam::defaultSpec(cam::OperationType::Contour, lib, board::MachiningSide::Bottom));
@@ -386,4 +387,160 @@ TEST_CASE("Secuencia: añadir, mover, invalidar, bloqueo y persistencia")
     CHECK(loaded.operations[2].type == cam::OperationType::Contour);
     CHECK(loaded.operations[0].tool.name == m.operation(0).spec.tool.name);
     CHECK(loaded.placement.locked);
+}
+
+// ===========================================================================
+// Etapa E: pausas en el modelo, persistencia, perfil y exportación de G-code
+// ===========================================================================
+#include "services/GcodeExport.h"
+#include "gcode/GcodeProgram.h"
+
+namespace {
+int countPauses(const ProjectModel &m)
+{
+    int n = 0;
+    for (const auto &o : m.operations())
+        n += o.spec.isPause();
+    return n;
+}
+
+/// Genera todas las operaciones del modelo de forma síncrona.
+void generateAll(ProjectModel &m, const machine::MachineProfile &machine, const std::vector<tools::Tool> &lib)
+{
+    for (int i = 0; i < m.operationCount(); ++i) {
+        if (m.operation(i).spec.isPause())
+            continue;
+        auto in = buildCamContext(m, machine, lib);
+        auto r = std::make_shared<cam::OperationResult>(cam::generateOperation(m.operation(i).spec, in.ctx));
+        const std::string id = m.operation(i).spec.id;
+        m.setOperationResult(i, m.operation(i).revision, r);
+        i = m.indexOfOperation(id);   // las pausas automáticas pueden mover la operación
+    }
+}
+} // namespace
+
+TEST_CASE("Perfil de máquina: los campos nuevos se guardan y se validan")
+{
+    QTemporaryDir tmp;
+    MachineProfileStore store(tmp.path());
+    store.ensureDefault();
+    machine::MachineProfile p;
+    REQUIRE(store.load(store.activeName(), p));
+    CHECK(p.toolChangeZ >= p.safeZ);
+    p.toolChangeZ = 35;
+    p.accelXY = 321;
+    p.laserMaxS = 255;
+    p.spindleSpinup = 4.5;
+    REQUIRE(store.save(p));
+    machine::MachineProfile q;
+    REQUIRE(store.load(p.name.c_str(), q));
+    CHECK(q.toolChangeZ == doctest::Approx(35));
+    CHECK(q.accelXY == doctest::Approx(321));
+    CHECK(q.laserMaxS == doctest::Approx(255));
+    CHECK(q.spindleSpinup == doctest::Approx(4.5));
+    q.toolChangeZ = q.safeZ - 1;
+    CHECK(hasErrors(machine::validate(q)));
+}
+
+TEST_CASE("Pausas automáticas en el modelo, persistencia y exportación")
+{
+    QTemporaryDir tmp;
+    writeFile(tmp.path() + "/p-Edge_Cuts.gbr", kEdgeSegments);
+    writeFile(tmp.path() + "/p-B_Cu.gbr", kPads);
+    writeFile(tmp.path() + "/p.drl", kHoles);
+    auto r = importFiles({tmp.path() + "/p-Edge_Cuts.gbr", tmp.path() + "/p-B_Cu.gbr", tmp.path() + "/p.drl"});
+    ProjectModel m;
+    m.addLayers(r.layers);
+    auto b = m.board();
+    geo::BBox d;
+    d.extend(geo::Point(m.designBounds().left(), m.designBounds().top()));
+    d.extend(geo::Point(m.designBounds().right(), m.designBounds().bottom()));
+    b.fitStockTo(d);
+    m.setBoard(b);
+    auto lib = tools::defaultToolLibrary();
+    const auto machine = machine::genmitsu3020ProMaxV2();
+    CHECK(m.sequenceSettings().autoPauses);
+
+    // Aislamiento (fresa en V) y contorneado (fresa de 2 mm): una pausa entre ambos
+    m.addOperation(cam::defaultSpec(cam::OperationType::Isolation, lib, board::MachiningSide::Bottom));
+    m.addOperation(cam::defaultSpec(cam::OperationType::Contour, lib, board::MachiningSide::Bottom));
+    REQUIRE(m.operationCount() == 3);
+    REQUIRE(m.operation(1).spec.isPause());
+    CHECK(m.operation(1).spec.automatic);
+    CHECK(m.operation(1).status == OpStatus::Ready);
+    const std::string pauseId = m.operation(1).spec.id;
+
+    // La perforación al principio: sus brocas aún no se conocen, pausa antes del aislamiento
+    const int drill = m.addOperation(cam::defaultSpec(cam::OperationType::Drilling, lib, board::MachiningSide::Bottom));
+    m.moveOperation(drill, 0);
+    CHECK(m.operation(0).spec.type == cam::OperationType::Drilling);
+    CHECK(m.operation(1).spec.isPause());
+    CHECK(countPauses(m) == 2);
+    CHECK(m.indexOfOperation(pauseId) >= 0);   // la pausa existente se conserva
+
+    // Una pausa manual entre dos operaciones sustituye a la automática
+    m.setOperationSpec(1, [&] {
+        auto s = m.operation(1).spec;
+        s.automatic = false;
+        s.pauseMessage = "Revisar las virutas";
+        return s;
+    }());
+    CHECK(countPauses(m) == 2);
+    CHECK_FALSE(m.operation(1).spec.automatic);
+
+    // Generar todo y exportar
+    generateAll(m, machine, lib);
+    for (const auto &o : m.operations())
+        if (!o.spec.isPause()) {
+            INFO(o.spec.name);
+            CHECK(o.status == OpStatus::Ready);
+            CHECK(o.result->ok());
+        }
+    auto g = buildGcode(m, machine, "prueba", false);
+    INFO(g.diagnostics.size());
+    for (const auto &x : g.diagnostics)
+        INFO(x.message);
+    REQUIRE(g.ok());
+    REQUIRE(g.files.size() == 1);
+    // Perforación: 0.8 (dos agujeros) + fresado del de 3 mm con la fresa → pausa interna
+    CHECK(g.pauses >= 3);
+    auto p = gcode::parseProgram(g.files[0].text, {});
+    CHECK(p.ok());
+    CHECK(p.pauseCount == g.pauses);
+    CHECK(g.files[0].text.find("Revisar las virutas") != std::string::npos);
+
+    // Un archivo por tramo
+    auto gs = buildGcode(m, machine, "prueba", true);
+    REQUIRE(gs.ok());
+    CHECK(static_cast<int>(gs.files.size()) == g.pauses + 1);
+    const QStringList written = writeGcodeFiles(gs, tmp.path());
+    CHECK(written.size() == static_cast<int>(gs.files.size()));
+    CHECK(QFile::exists(tmp.path() + "/" + QString::fromStdString(gs.files[0].name)));
+
+    // Una operación desactualizada impide exportar
+    m.setBoard(m.board());
+    CHECK_FALSE(buildGcode(m, machine, "prueba", false).ok());
+
+    // Persistencia: pausas y ajustes de la secuencia
+    m.setSplitAtPauses(true);
+    const QString path = tmp.path() + "/pausas.adza";
+    REQUIRE(saveProject(path, m, "x"));
+    auto loaded = loadProject(path);
+    REQUIRE(loaded.ok);
+    CHECK(loaded.sequence.autoPauses);
+    CHECK(loaded.sequence.splitAtPauses);
+    REQUIRE(loaded.operations.size() == static_cast<qsizetype>(m.operationCount()));
+    CHECK(loaded.operations[1].isPause());
+    CHECK(loaded.operations[1].pauseMessage == "Revisar las virutas");
+    CHECK_FALSE(loaded.operations[1].automatic);
+    int autoCount = 0;
+    for (const auto &s : loaded.operations)
+        autoCount += s.isPause() && s.automatic && s.recalibrateZ && s.pauseReason == cam::PauseReason::ToolChange;
+    CHECK(autoCount == 1);
+
+    // Desactivar las pausas automáticas las conserva como manuales
+    m.setAutoPauses(false);
+    for (const auto &o : m.operations())
+        CHECK_FALSE(o.spec.automatic);
+    CHECK(countPauses(m) == 2);
 }

@@ -8,6 +8,7 @@ add_executable(adza_core_tests
     test_machine.cpp
     test_tools_board.cpp
     test_cam.cpp
+    test_post.cpp
 )
 target_include_directories(adza_core_tests PRIVATE ${PROJECT_SOURCE_DIR}/external/doctest)
 target_link_libraries(adza_core_tests PRIVATE adza_core)

@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: MIT
+// Pestaña Simulación: reproduce el G-code generado (o un archivo externo) con
+// los tiempos del planificador, se detiene en cada pausa como lo haría la
+// máquina y muestra la línea en ejecución.
+//
+// La simulación es geométrica: no demuestra que el material se haya retirado
+// realmente (sujeción, desgaste o altura de la placa).
+#pragma once
+
+#include "cam/GrblPost.h"
+#include "gcode/GcodeProgram.h"
+#include "machine/MachineProfile.h"
+
+#include <QElapsedTimer>
+#include <QTimer>
+#include <QWidget>
+
+#include <functional>
+#include <memory>
+
+class QComboBox;
+class QLabel;
+class QListWidget;
+class QPlainTextEdit;
+class QPushButton;
+class QSlider;
+class QDoubleSpinBox;
+
+namespace adza::app {
+
+class SimulationView;
+
+class SimulationPage : public QWidget {
+    Q_OBJECT
+public:
+    using MachineFn = std::function<machine::MachineProfile()>;
+    struct Stock {
+        double width = 100, height = 70, thickness = 1.6;
+    };
+    using StockFn = std::function<Stock()>;
+
+    SimulationPage(MachineFn machine, StockFn stock, QWidget *parent = nullptr);
+
+    /// Carga los archivos generados por el postprocesador.
+    void loadFiles(const std::vector<cam::GcodeFile> &files);
+    /// Carga un G-code cualquiera (validación + simulación).
+    void loadText(const QString &name, const std::string &text);
+
+    void play();
+    void pause();
+    void seek(double seconds);
+    bool isPlaying() const { return timer_.isActive(); }
+    double time() const { return t_; }
+    double totalTime() const;
+    const gcode::Program *program() const { return prog_.get(); }
+    int fileCount() const;
+    /// Mensaje de la última parada (pausa del programa o fin).
+    QString stopMessage() const { return stopMessage_; }
+
+signals:
+    /// Se pide volver a generar el programa desde la secuencia actual.
+    void reloadRequested();
+
+private:
+    void selectFile(int index);
+    void tick();
+    void refreshTime();
+    void openFile();
+    void highlightLine(int line);
+
+    MachineFn machine_;
+    StockFn stock_;
+    std::vector<std::pair<QString, std::string>> files_;   // nombre, texto
+    std::shared_ptr<gcode::Program> prog_;
+    double t_ = 0;
+    size_t nextEvent_ = 0;     ///< primera pausa aún no alcanzada
+    QString stopMessage_;
+    int currentLine_ = -1;
+
+    QTimer timer_;
+    QElapsedTimer clock_;
+    SimulationView *view_;
+    QComboBox *fileCombo_, *speed_;
+    QPushButton *btnPlay_, *btnRestart_, *btnNextPause_;
+    QSlider *slider_;
+    QLabel *timeLabel_, *status_, *info_, *diag_;
+    QListWidget *events_;
+    QPlainTextEdit *code_;
+    QDoubleSpinBox *zScale_;
+};
+
+} // namespace adza::app

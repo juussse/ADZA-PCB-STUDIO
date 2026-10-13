@@ -4,7 +4,7 @@ Aplicación de escritorio para preparar, simular y fabricar PCB por fresado con
 CNC cartesianas (objetivo: reunir FlatCAM + Candle con una experiencia tipo
 laminador moderno). Licencia MIT.
 
-## Estado actual (v0.4.0)
+## Estado actual (v0.5.0)
 
 | Área | Estado |
 |---|---|
@@ -18,15 +18,19 @@ laminador moderno). Licencia MIT.
 | Placa de una o doble cara, espesor, cobre, material bruto y origen de trabajo | **Funcional** |
 | Biblioteca de herramientas: fresa en V, fresa recta, broca, láser | **Funcional** |
 | Proyecto `.adza` autocontenido (guardar/abrir) | **Funcional** |
-| Transformaciones del diseño (rotar, desplazar, centrar, bloquear) | **Funcional** |
-| Operaciones: aislamiento, vaciado, perforación, contorneado con pestañas, exposición láser | **Funcional y probada** (trayectorias; sin G-code aún) |
+| Transformaciones del diseño (rotar, desplazar, centrar, bloquear), en Previsualización | **Funcional** |
+| Operaciones: aislamiento, vaciado, perforación, contorneado con pestañas, exposición láser | **Funcional y probada** |
 | Secuencia de fabricación ordenada y reordenable, con revisión del orden | **Funcional** |
-| Exportación de G-code, simulación | Pendiente (Etapa E) |
+| Pausas (M0) manuales y automáticas en los cambios de herramienta o de cara | **Funcional y probada** (ver `docs/ETAPA_E.md`) |
+| G-code para GRBL 1.1 (un archivo o uno por tramo), lector/validador | **Funcional y probado** (sin probar aún en la máquina) |
+| Simulación 2D/3D con tiempos de planificador y paradas en las pausas | **Funcional** (geométrica, sin arranque de material) |
+| Recalibración de Z en las pausas | Marcada en el G-code; la hará el emisor de la Etapa G |
 | Calibración, fiduciales, mapa de alturas | Pendiente (Etapa F) |
 | Comunicación con la CNC (GRBL 1.1), incluida la lectura y edición de `$$` | Pendiente (Etapa G) |
 | Doble cara | Pendiente (Etapa H) |
 
-La aplicación **todavía no genera G-code ni se comunica con la máquina**.
+La aplicación genera el G-code pero **todavía no se comunica con la máquina**: envíelo con su programa habitual
+(p. ej. Candle). Antes de la primera placa, ejecútelo en vacío con el cero Z por encima del material.
 
 ## Compilar (Windows, Qt Creator + MinGW)
 
@@ -50,7 +54,7 @@ Opciones de CMake: `ADZA_BUILD_APP` (ON) y `ADZA_BUILD_TESTS` (ON). Con
 
 ## Pruebas
 
-* `adza_core_tests`: geometría, Gerber, Excellon, clasificador de capas, perfil de máquina (sin Qt).
+* `adza_core_tests`: geometría, Gerber, Excellon, clasificador de capas, perfil de máquina, CAM, pausas, postprocesador y lector de G-code (sin Qt).
 * `adza_app_tests`: importación de archivos/ZIP, almacén de perfiles JSON, modelo de proyecto.
 * `adza_ui_tests`: diálogo de máquinas y ventana principal en modo sin pantalla.
 
@@ -67,10 +71,11 @@ src/core/        Núcleo C++17 sin Qt (unidades: mm, eje Y hacia arriba)
   machine/       Perfil de máquina y sondas
   tools/         Herramientas y ancho efectivo de corte
   board/         Placa, material bruto, colocación del diseño y volteo
-  cam/           Operaciones de manufactura, trayectorias y validación
+  cam/           Operaciones de manufactura, pausas, trayectorias, validación y postprocesador GRBL
+  gcode/         Lector/validador de G-code y planificador de movimientos (tiempos)
 src/app/
-  services/      Importación, ZIP, proyecto .adza, perfiles y herramientas (JSON), modelo
-  ui/            Ventana, visores 2D/3D, capas, placa, mensajes, máquinas, herramientas
+  services/      Importación, ZIP, proyecto .adza, perfiles y herramientas (JSON), modelo, exportación de G-code
+  ui/            Ventana, visores 2D/3D, capas, placa, operaciones, exportación, simulación, máquinas, herramientas
 tests/           Pruebas (doctest + CTest)
 external/        Clipper2, miniz, doctest
 docs/            Auditoría e informes de cada etapa

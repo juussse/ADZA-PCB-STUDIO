@@ -135,7 +135,27 @@ MachineProfileDialog::MachineProfileDialog(MachineProfileStore *store, QWidget *
     fm->addRow(QStringLiteral("Husillo mínimo:"), rpmMin_);
     fm->addRow(QStringLiteral("Husillo máximo:"), rpmMax_);
     fm->addRow(QStringLiteral("Altura segura:"), safeZ_);
+    toolChangeZ_ = spin(0.1, 1000, 2, QStringLiteral(" mm"),
+                        QStringLiteral("Altura sobre el cero de trabajo a la que se sube la herramienta en las pausas\n"
+                                       "(cambio de herramienta) y al terminar. Debe dejar sitio para sacar la fresa."));
+    spinup_ = spin(0, 60, 1, QStringLiteral(" s"), QStringLiteral("Espera (G4) tras encender el husillo, antes de cortar."));
+    laserMaxS_ = spin(1, 100000, 0, QString(),
+                      QStringLiteral("Valor S de la potencia máxima del láser ($30 con el módulo láser y $32=1).\n"
+                                     "La potencia de cada herramienta láser (%) se convierte a S con este valor."));
+    fm->addRow(QStringLiteral("Altura de cambio de herramienta:"), toolChangeZ_);
+    fm->addRow(QStringLiteral("Espera de arranque del husillo:"), spinup_);
+    fm->addRow(QStringLiteral("S máximo del láser:"), laserMaxS_);
     el->addWidget(gMove);
+
+    auto *gDyn = new QGroupBox(QStringLiteral("Dinámica (para estimar el tiempo de mecanizado)"));
+    auto *fd = new QFormLayout(gDyn);
+    accelXY_ = spin(1, 20000, 0, QStringLiteral(" mm/s²"), QStringLiteral("$120/$121 del controlador."));
+    accelZ_ = spin(1, 20000, 0, QStringLiteral(" mm/s²"), QStringLiteral("$122 del controlador."));
+    junction_ = spin(0.001, 1, 3, QStringLiteral(" mm"), QStringLiteral("$11 del controlador (desviación de unión)."));
+    fd->addRow(QStringLiteral("Aceleración XY:"), accelXY_);
+    fd->addRow(QStringLiteral("Aceleración Z:"), accelZ_);
+    fd->addRow(QStringLiteral("Desviación de unión:"), junction_);
+    el->addWidget(gDyn);
 
     // --- Sondas ------------------------------------------------------------
     auto *gProbe = new QGroupBox(QStringLiteral("Sondas"));
@@ -278,7 +298,8 @@ MachineProfileDialog::MachineProfileDialog(MachineProfileStore *store, QWidget *
     // Cualquier cambio en el formulario general marca el perfil como modificado
     for (auto *le : {name_, model_, firmware_})
         connect(le, &QLineEdit::textEdited, this, [this] { setDirty(); });
-    for (auto *sp : {travelX_, travelY_, travelZ_, feedXY_, feedZ_, rpmMin_, rpmMax_, safeZ_})
+    for (auto *sp : {travelX_, travelY_, travelZ_, feedXY_, feedZ_, rpmMin_, rpmMax_, safeZ_, accelXY_, accelZ_,
+                     junction_, toolChangeZ_, spinup_, laserMaxS_})
         connect(sp, &QDoubleSpinBox::valueChanged, this, [this] { setDirty(); });
     connect(homing_, &QCheckBox::toggled, this, [this] { setDirty(); });
     connect(baud_, &QComboBox::currentTextChanged, this, [this] { setDirty(); });
@@ -430,6 +451,12 @@ void MachineProfileDialog::populate()
     rpmMin_->setValue(current_.spindleMinRpm);
     rpmMax_->setValue(current_.spindleMaxRpm);
     safeZ_->setValue(current_.safeZ);
+    accelXY_->setValue(current_.accelXY);
+    accelZ_->setValue(current_.accelZ);
+    junction_->setValue(current_.junctionDeviation);
+    toolChangeZ_->setValue(current_.toolChangeZ);
+    spinup_->setValue(current_.spindleSpinup);
+    laserMaxS_->setValue(current_.laserMaxS);
     probeIndex_ = current_.probes.empty() ? -1 : std::max(0, current_.activeProbe);
     loading_ = false;
     refreshProbeList();
@@ -453,6 +480,12 @@ void MachineProfileDialog::collect()
     current_.spindleMinRpm = rpmMin_->value();
     current_.spindleMaxRpm = rpmMax_->value();
     current_.safeZ = safeZ_->value();
+    current_.accelXY = accelXY_->value();
+    current_.accelZ = accelZ_->value();
+    current_.junctionDeviation = junction_->value();
+    current_.toolChangeZ = toolChangeZ_->value();
+    current_.spindleSpinup = spinup_->value();
+    current_.laserMaxS = laserMaxS_->value();
     current_.activeProbe = activeProbe_->currentIndex();
     collectProbe();
 }

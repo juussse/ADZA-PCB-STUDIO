@@ -3,11 +3,15 @@
 
 #include "OperationEditor.h"
 #include "PcbViewer.h"
+#include "GcodeExportDialog.h"
 #include "services/CamContextBuilder.h"
+#include "services/GcodeExport.h"
 #include "services/ProjectModel.h"
 #include "services/ToolLibraryStore.h"
 
 #include <QAction>
+#include <QCheckBox>
+#include <QMessageBox>
 #include <QActionGroup>
 #include <QDropEvent>
 #include <QGroupBox>
@@ -49,12 +53,17 @@ QIcon swatch(const QColor &c)
 }
 
 const OperationType kTypes[] = {OperationType::Isolation, OperationType::Clearing, OperationType::Drilling,
-                                OperationType::Contour, OperationType::LaserExpose};
+                                OperationType::Contour, OperationType::LaserExpose};   // la pausa va aparte
 
 } // namespace
 
 void SequenceTree::dropEvent(QDropEvent *e)
 {
+    // Solo se reordenan operaciones (elementos de primer nivel), nunca dentro de otra
+    if (auto *target = itemAt(e->position().toPoint()); target && target->parent()) {
+        e->ignore();
+        return;
+    }
     QTreeWidget::dropEvent(e);
     QStringList ids;
     for (int i = 0; i < topLevelItemCount(); ++i)
@@ -75,14 +84,16 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     auto *seqBox = new QGroupBox(QStringLiteral("Secuencia de fabricación"));
     auto *sv = new QVBoxLayout(seqBox);
     auto *hint = new QLabel(QStringLiteral(
-        "<span style='color:#555'>Se ejecuta <b>de arriba abajo</b>. Reordene con ▲ ▼ o arrastrando.</span>"));
+        "<span style='color:#555'>Se ejecuta <b>de arriba abajo</b>. Reordene con ▲ ▼ o arrastrando. "
+        "Las filas <span style='color:#c27c0e'><b>⏸</b></span> son pausas (M0).</span>"));
     sv->addWidget(hint);
     tree_ = new SequenceTree;
     tree_->setObjectName(QStringLiteral("secuencia"));
     tree_->setColumnCount(6);
     tree_->setHeaderLabels({QStringLiteral("Paso"), QStringLiteral("Operación"), QStringLiteral("Herramienta"),
                             QStringLiteral("Cara"), QStringLiteral("Estado"), QStringLiteral("Tiempo")});
-    tree_->setRootIsDecorated(false);
+    tree_->setRootIsDecorated(true);
+    tree_->setIndentation(14);
     tree_->setUniformRowHeights(true);
     tree_->setDragDropMode(QAbstractItemView::InternalMove);
     tree_->setDefaultDropAction(Qt::MoveAction);
@@ -91,6 +102,7 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     tree_->header()->setSectionResizeMode(1, QHeaderView::Stretch);
     tree_->header()->setSectionResizeMode(2, QHeaderView::Interactive);
     tree_->setColumnWidth(2, 150);
+    tree_->setMinimumHeight(170);
     tree_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     sv->addWidget(tree_, 1);
 
@@ -104,6 +116,10 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
                                   [this, t] { addOperation(t); });
         a->setObjectName(QStringLiteral("anadirOp_%1").arg(static_cast<int>(t)));
     }
+    menu->addSeparator();
+    auto *aPause = menu->addAction(swatch(operationColor(OperationType::Pause)),
+                                   QStringLiteral("Pausa (M0) después de la seleccionada"), this, [this] { addPause(); });
+    aPause->setObjectName(QStringLiteral("anadirPausa"));
     btnAdd->setMenu(menu);
     btnUp_ = new QPushButton(QStringLiteral("▲ Subir"));
     btnDown_ = new QPushButton(QStringLiteral("▼ Bajar"));
@@ -119,10 +135,24 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     btnGen_ = new QPushButton(QStringLiteral("Generar trayectorias"));
     btnGenAll_ = new QPushButton(QStringLiteral("Generar todas"));
     btnGenAll_->setObjectName(QStringLiteral("generarTodas"));
+    btnExport_ = new QPushButton(QStringLiteral("Exportar G-code…"));
+    btnExport_->setObjectName(QStringLiteral("exportarGcode"));
+    btnSim_ = new QPushButton(QStringLiteral("Simular"));
+    btnSim_->setObjectName(QStringLiteral("simular"));
     bar2->addWidget(btnGen_);
     bar2->addWidget(btnGenAll_);
     bar2->addStretch();
+    bar2->addWidget(btnSim_);
+    bar2->addWidget(btnExport_);
     sv->addLayout(bar2);
+    autoPauses_ = new QCheckBox(QStringLiteral("Pausas automáticas en los cambios de herramienta y de cara"));
+    autoPauses_->setObjectName(QStringLiteral("pausasAutomaticas"));
+    autoPauses_->setToolTip(QStringLiteral(
+        "Inserta una pausa (M0) entre dos operaciones con herramientas distintas o de caras distintas, y la\n"
+        "quita si al reordenar deja de hacer falta. Las pausas que añada usted no se tocan.\n"
+        "Aunque se desactive, al exportar nunca se cambia de herramienta sin una pausa."));
+    autoPauses_->setChecked(model_->sequenceSettings().autoPauses);
+    sv->addWidget(autoPauses_);
     sequenceInfo_ = new QLabel;
     sequenceInfo_->setWordWrap(true);
     sequenceInfo_->setTextFormat(Qt::RichText);
@@ -157,8 +187,9 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     ev->addStretch();
     edScroll->setWidget(edHost);
     leftSplit->addWidget(edScroll);
-    leftSplit->setStretchFactor(0, 2);
-    leftSplit->setStretchFactor(1, 3);
+    leftSplit->setStretchFactor(0, 1);
+    leftSplit->setStretchFactor(1, 1);
+    leftSplit->setSizes({460, 360});
     split->addWidget(leftSplit);
 
     // ===== Derecha: visor con las trayectorias ================================
@@ -197,7 +228,7 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     rv->addWidget(legend);
     split->addWidget(right);
     split->setStretchFactor(1, 1);
-    split->setSizes({580, 820});
+    split->setSizes({640, 760});
 
     connect(viewer_, &PcbViewer::viewSideChanged, this, [aTop, aBot](PcbViewer::ViewSide sd) {
         (sd == PcbViewer::ViewSide::Top ? aTop : aBot)->setChecked(true);
@@ -225,14 +256,24 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     });
     connect(btnGen_, &QPushButton::clicked, this, [this] { generate(selectedOperation()); });
     connect(btnGenAll_, &QPushButton::clicked, this, &OperationsPage::generateAll);
+    connect(btnExport_, &QPushButton::clicked, this, &OperationsPage::exportGcode);
+    connect(btnSim_, &QPushButton::clicked, this, &OperationsPage::simulate);
+    connect(autoPauses_, &QCheckBox::toggled, model_, &ProjectModel::setAutoPauses);
+    connect(model_, &ProjectModel::sequenceSettingsChanged, this, [this] {
+        autoPauses_->blockSignals(true);
+        autoPauses_->setChecked(model_->sequenceSettings().autoPauses);
+        autoPauses_->blockSignals(false);
+    });
     connect(tree_, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem *it) {
         if (rebuilding_)
             return;
+        while (it && it->parent())
+            it = it->parent();
         const int i = it ? tree_->indexOfTopLevelItem(it) : -1;
         editor_->setOperation(i);
         viewer_->setSelectedOperation(i);
         showResult(i);
-        if (i >= 0) // la vista sigue a la cara de la operación
+        if (i >= 0 && !model_->operation(i).spec.isPause()) // la vista sigue a la cara de la operación
             viewer_->setViewSide(model_->operation(i).spec.side == board::MachiningSide::Top
                                      ? PcbViewer::ViewSide::Top
                                      : PcbViewer::ViewSide::Bottom);
@@ -240,10 +281,10 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
         btnDown_->setEnabled(i >= 0 && i < model_->operationCount() - 1);
         btnDup_->setEnabled(i >= 0);
         btnDel_->setEnabled(i >= 0);
-        btnGen_->setEnabled(i >= 0);
+        btnGen_->setEnabled(i >= 0 && !model_->operation(i).spec.isPause());
     });
     connect(tree_, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *it, int col) {
-        if (rebuilding_ || col != 1)
+        if (rebuilding_ || col != 1 || it->parent())
             return;
         model_->setOperationEnabled(tree_->indexOfTopLevelItem(it), it->checkState(1) == Qt::Checked);
     });
@@ -291,7 +332,46 @@ void OperationsPage::selectOperation(int index)
 int OperationsPage::selectedOperation() const
 {
     auto *it = tree_->currentItem();
+    while (it && it->parent())
+        it = it->parent();
     return it ? tree_->indexOfTopLevelItem(it) : -1;
+}
+
+int OperationsPage::addPause()
+{
+    const int sel = selectedOperation();
+    auto spec = cam::defaultSpec(OperationType::Pause, {}, board::MachiningSide::Top);
+    if (sel >= 0)
+        spec.side = model_->operation(sel).spec.side;
+    const std::string id = spec.id;
+    int i = model_->addOperation(spec);
+    if (sel >= 0 && i != sel + 1)
+        model_->moveOperation(i, std::min(sel + 1, model_->operationCount() - 1));
+    i = model_->indexOfOperation(id);
+    selectOperation(i);
+    return i;
+}
+
+void OperationsPage::exportGcode()
+{
+    GcodeExportDialog dlg(model_, machine_(), this);
+    connect(&dlg, &GcodeExportDialog::simulateRequested, this, &OperationsPage::simulateRequested);
+    dlg.exec();
+}
+
+void OperationsPage::simulate()
+{
+    const auto r = buildGcode(*model_, machine_(), defaultProgramName(*model_), model_->sequenceSettings().splitAtPauses);
+    if (!r.ok()) {
+        QStringList errs;
+        for (const auto &d : r.diagnostics)
+            if (d.severity == Severity::Error)
+                errs << QString::fromStdString(d.message);
+        QMessageBox::warning(this, QStringLiteral("Simular"),
+                             QStringLiteral("No se puede generar el G-code:\n\n• ") + errs.join(QStringLiteral("\n• ")));
+        return;
+    }
+    emit simulateRequested(r.files);
 }
 
 void OperationsPage::moveSelected(int delta)
@@ -346,6 +426,27 @@ void OperationsPage::refreshRow(int i)
     it->setText(1, QString::fromStdString(s.name));
     it->setToolTip(1, QString::fromUtf8(cam::operationTypeName(s.type)));
     it->setCheckState(1, s.enabled ? Qt::Checked : Qt::Unchecked);
+    if (s.isPause()) {
+        const QColor bg(255, 241, 214), fg(140, 85, 0);
+        it->setText(1, QStringLiteral("⏸ ") + QString::fromStdString(s.name));
+        it->setToolTip(1, QString::fromStdString(s.pauseMessage));
+        it->setText(2, s.recalibrateZ ? QStringLiteral("M0 · fijar cero Z") : QStringLiteral("M0"));
+        it->setText(3, QString());
+        it->setText(4, s.automatic ? QStringLiteral("Automática") : QStringLiteral("Manual"));
+        it->setText(5, QString());
+        QFont f = it->font(1);
+        f.setItalic(true);
+        for (int c = 0; c < tree_->columnCount(); ++c) {
+            it->setBackground(c, bg);
+            it->setForeground(c, s.enabled ? QBrush(fg) : QBrush(QColor(150, 150, 150)));
+            it->setFont(c, f);
+        }
+        if (!s.enabled)
+            it->setText(4, it->text(4) + QStringLiteral(" · desactivada"));
+        qDeleteAll(it->takeChildren());
+        rebuilding_ = false;
+        return;
+    }
     QString tool = s.hasTool ? QString::fromStdString(s.tool.name) : QStringLiteral("Brocas de la biblioteca");
     if (s.type == OperationType::Drilling && s.hasTool)
         tool = QStringLiteral("Brocas + ") + tool;
@@ -382,7 +483,41 @@ void OperationsPage::refreshRow(int i)
         it->setForeground(4, QBrush(QColor(150, 150, 150)));
         it->setText(4, it->text(4) + QStringLiteral(" · desactivada"));
     }
+    refreshChildren(it, i);
     rebuilding_ = false;
+}
+
+/// Una operación con varias herramientas (p. ej. perforación con varias
+/// brocas) muestra cada herramienta como subelemento y, entre ellas, la pausa
+/// de cambio que se añadirá al exportar.
+void OperationsPage::refreshChildren(QTreeWidgetItem *it, int i)
+{
+    qDeleteAll(it->takeChildren());
+    const auto &op = model_->operation(i);
+    if (!op.result || op.result->toolpaths.size() < 2)
+        return;
+    const QColor pauseFg(140, 85, 0), pauseBg(255, 248, 232);
+    std::string lastTool;
+    for (const auto &tp : op.result->toolpaths) {
+        if (!lastTool.empty() && tp.tool.id != lastTool) {
+            auto *p = new QTreeWidgetItem(it);
+            p->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+            p->setText(1, QStringLiteral("⏸ Cambio a «%1»").arg(QString::fromStdString(tp.tool.name)));
+            p->setText(2, QStringLiteral("M0 · fijar cero Z"));
+            p->setText(4, QStringLiteral("Al exportar"));
+            p->setToolTip(1, QStringLiteral("Pausa obligatoria dentro de la operación: se añade al exportar."));
+            for (int c = 0; c < tree_->columnCount(); ++c) {
+                p->setForeground(c, pauseFg);
+                p->setBackground(c, pauseBg);
+            }
+        }
+        auto *ch = new QTreeWidgetItem(it);
+        ch->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        ch->setText(1, QStringLiteral("↳ ") + QString::fromStdString(tp.label));
+        ch->setText(2, QString::fromStdString(tp.tool.name));
+        lastTool = tp.tool.id;
+    }
+    it->setExpanded(true);
 }
 
 void OperationsPage::refreshSequenceInfo()
@@ -398,17 +533,23 @@ void OperationsPage::refreshSequenceInfo()
                                : rows.join("<br>"));
     double total = 0;
     int pending = 0;
+    int pauses = 0;
     for (const auto &op : model_->operations()) {
         if (!op.spec.enabled)
             continue;
+        if (op.spec.isPause()) {
+            ++pauses;
+            continue;
+        }
         if (op.result && op.status == OpStatus::Ready)
             total += op.result->stats.estimatedSeconds;
         else
             ++pending;
     }
-    totals_->setText(QStringLiteral("Tiempo estimado de las operaciones generadas: <b>%1</b>%2")
-                         .arg(minutes(total), pending ? QStringLiteral(" (%1 sin generar o desactualizadas)").arg(pending)
-                                                      : QString()));
+    totals_->setText(QStringLiteral("Tiempo estimado de las operaciones generadas: <b>%1</b>%2 · %3 pausa(s)")
+                         .arg(minutes(total),
+                              pending ? QStringLiteral(" (%1 sin generar o desactualizadas)").arg(pending) : QString())
+                         .arg(pauses));
 }
 
 void OperationsPage::showResult(int i)
@@ -419,6 +560,12 @@ void OperationsPage::showResult(int i)
         return;
     }
     const auto &op = model_->operation(i);
+    if (op.spec.isPause()) {
+        resultStats_->setText(QStringLiteral("Pausa: el programa se detiene (M0) con el husillo parado y la herramienta "
+                                             "a la altura de cambio. Se reanuda con «Iniciar ciclo».<br><i>%1</i>")
+                                  .arg(QString::fromStdString(op.spec.pauseMessage).toHtmlEscaped()));
+        return;
+    }
     if (!op.result) {
         resultStats_->setText(op.status == OpStatus::Generating ? QStringLiteral("Calculando trayectorias…")
                                                                 : QStringLiteral("Sin trayectorias: pulse «Generar trayectorias»."));
@@ -453,6 +600,8 @@ void OperationsPage::generate(int index)
 {
     if (index < 0 || index >= model_->operationCount())
         return;
+    if (model_->operation(index).spec.isPause())
+        return;
     const auto id = model_->operation(index).spec.id;
     if (std::find(queue_.begin(), queue_.end(), id) == queue_.end() && id != runningId_)
         queue_.push_back(id);
@@ -463,7 +612,7 @@ void OperationsPage::generate(int index)
 void OperationsPage::generateAll()
 {
     for (int i = 0; i < model_->operationCount(); ++i)
-        if (model_->operation(i).spec.enabled)
+        if (model_->operation(i).spec.enabled && !model_->operation(i).spec.isPause())
             generate(i);
 }
 

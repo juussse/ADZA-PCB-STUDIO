@@ -7,15 +7,20 @@
 //   --pestana <n>             pestaña a mostrar en la captura (0-5; 8 = herramientas; 9 = máquinas)
 //   --vista <s>               superior | inferior | 3d (previsualización)
 //   --demo-operaciones <tipos> crea y genera una secuencia antes de la captura,
-//                             p. ej. "aislamiento,perforacion,contorno" (también vaciado, laser)
+//                             p. ej. "aislamiento,perforacion,contorno" (también vaciado, laser, pausa)
+//   --exportar <carpeta>      con --demo-operaciones: guarda el G-code generado en la carpeta
+//   --momento <0..1>          con --pestana 4: instante de la simulación para la captura
 #include "ui/MainWindow.h"
 #include "ui/PcbViewer.h"
 #include "services/ProjectModel.h"
 #include "ui/OperationsPage.h"
+#include "ui/SimulationPage.h"
+#include "services/GcodeExport.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QPalette>
+#include <QPushButton>
 #include <QStyleFactory>
 #include <QTimer>
 
@@ -76,6 +81,10 @@ int main(int argc, char *argv[])
     cli.addOption(view);
     QCommandLineOption demo(QStringLiteral("demo-operaciones"), QStringLiteral("Secuencia de demostración."), QStringLiteral("tipos"));
     cli.addOption(demo);
+    QCommandLineOption exportDir(QStringLiteral("exportar"), QStringLiteral("Carpeta para el G-code de la demostración."), QStringLiteral("carpeta"));
+    QCommandLineOption moment(QStringLiteral("momento"), QStringLiteral("Instante de la simulación (0-1)."), QStringLiteral("f"), QStringLiteral("0.5"));
+    cli.addOption(exportDir);
+    cli.addOption(moment);
     cli.addPositionalArgument(QStringLiteral("archivos"), QStringLiteral("Gerber, Excellon o ZIP a importar."));
     cli.process(app);
 
@@ -88,7 +97,8 @@ int main(int argc, char *argv[])
         const int t = cli.value(tab).toInt();
         w.resize(1400, 900);
         const QString v = cli.value(view);
-        auto grab = [&w, out, t, v] {
+        const double mom = cli.value(moment).toDouble();
+        auto grab = [&w, out, t, v, mom] {
             if (t == 8) {
                 w.grabToolDialog().save(out);
                 w.model()->setModified(false); // modo captura: salir sin preguntar
@@ -102,6 +112,15 @@ int main(int argc, char *argv[])
                 return;
             }
             w.showTab(static_cast<adza::app::MainWindow::Tab>(t));
+            if (t == adza::app::MainWindow::TabSimulation && w.simulationPage()->program()) {
+                auto *sim = w.simulationPage();
+                if (v == QLatin1String("3d")) {
+                    for (auto *b : sim->findChildren<QPushButton *>())
+                        if (b->text() == QLatin1String("3D"))
+                            b->click();
+                }
+                sim->seek(sim->totalTime() * mom);
+            }
             if (t == adza::app::MainWindow::TabPreview) {
                 using V = adza::app::MainWindow::View;
                 w.setView(v == QLatin1String("3d") ? V::ThreeD : v == QLatin1String("inferior") ? V::Bottom : V::Top);
@@ -116,7 +135,8 @@ int main(int argc, char *argv[])
         std::function<void()> afterImport = grab;
         if (cli.isSet(demo)) {
             const QStringList kinds = cli.value(demo).split(',', Qt::SkipEmptyParts);
-            afterImport = [&w, kinds, grab] {
+            const QString expDir = cli.value(exportDir);
+            afterImport = [&w, kinds, grab, expDir, t] {
                 using T = adza::cam::OperationType;
                 auto *page = w.operationsPage();
                 for (const QString &k : kinds) {
@@ -125,9 +145,27 @@ int main(int argc, char *argv[])
                     else if (k == "perforacion") page->addOperation(T::Drilling);
                     else if (k == "contorno") page->addOperation(T::Contour);
                     else if (k == "laser") page->addOperation(T::LaserExpose);
+                    else if (k == "pausa") page->addPause();
                 }
-                QObject::connect(page, &adza::app::OperationsPage::generationFinished, &w, [page, grab] {
+                QObject::connect(page, &adza::app::OperationsPage::generationFinished, &w, [&w, page, grab, expDir, t] {
                     page->selectOperation(0);
+                    if (!expDir.isEmpty()) {
+                        for (bool split : {false, true}) {
+                            const auto r = adza::app::buildGcode(*w.model(), adza::machine::genmitsu3020ProMaxV2(),
+                                                                 split ? QStringLiteral("demo_tramos") : QStringLiteral("demo"), split);
+                            for (const auto &d : r.diagnostics)
+                                qInfo("%s", d.message.c_str());
+                            adza::app::writeGcodeFiles(r, expDir);
+                        }
+                    }
+                    if (t == adza::app::MainWindow::TabSimulation) {
+                        // Sin diálogos en modo captura: los errores van a la salida estándar
+                        const auto r = adza::app::buildGcode(*w.model(), adza::machine::genmitsu3020ProMaxV2(),
+                                                             QStringLiteral("demo"), false);
+                        for (const auto &d : r.diagnostics)
+                            qInfo("G-code: %s", d.message.c_str());
+                        w.simulationPage()->loadFiles(r.files);
+                    }
                     grab();
                 }, Qt::SingleShotConnection);
                 page->generateAll();

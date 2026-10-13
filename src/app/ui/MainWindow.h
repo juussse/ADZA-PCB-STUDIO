@@ -23,6 +23,7 @@ namespace adza::app {
 class BoardSetupPanel;
 class DesignTransformPanel;
 class OperationsPage;
+class SimulationPage;
 class LayerPanel;
 class PcbViewer3D;
 class ToolLibraryStore;
@@ -55,6 +56,7 @@ public:
     bool saveProjectAs(const QString &path);
     ProjectModel *model() const { return model_; }
     OperationsPage *operationsPage() const { return opsPage_; }
+    SimulationPage *simulationPage() const { return simPage_; }
 
 signals:
     void importFinished();
@@ -99,6 +101,7 @@ private:
     std::unique_ptr<ToolLibraryStore> toolStore_;
     QTreeWidget *toolSummary_ = nullptr;
     OperationsPage *opsPage_ = nullptr;
+    SimulationPage *simPage_ = nullptr;
     DesignTransformPanel *transformPanel_ = nullptr;
     QAction *actViewTop_ = nullptr;
     QAction *actViewBottom_ = nullptr;

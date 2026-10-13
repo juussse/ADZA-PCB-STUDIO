@@ -23,6 +23,8 @@ public:
     void rotateBy(double deg);
     void centerOnStock();
     void resetPlacement();
+    /// Desplaza el diseño (dx, dy) mm.
+    void nudge(double dx, double dy);
 
 private:
     void populate();
@@ -30,8 +32,9 @@ private:
 
     ProjectModel *model_;
     bool loading_ = false;
-    QDoubleSpinBox *angle_, *dx_, *dy_;
+    QDoubleSpinBox *angle_, *dx_, *dy_, *step_;
     QPushButton *rotL_, *rotR_, *rot180_, *center_, *reset_;
+    QList<QPushButton *> nudges_;
     QCheckBox *lock_;
     QLabel *state_;
 };

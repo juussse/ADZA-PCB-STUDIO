@@ -35,6 +35,12 @@ QJsonObject toJson(const MachineProfile &p)
     o["spindleMaxRpm"] = p.spindleMaxRpm;
     o["baudRate"] = p.baudRate;
     o["safeZ"] = p.safeZ;
+    o["accelXY"] = p.accelXY;
+    o["accelZ"] = p.accelZ;
+    o["junctionDeviation"] = p.junctionDeviation;
+    o["toolChangeZ"] = p.toolChangeZ;
+    o["spindleSpinup"] = p.spindleSpinup;
+    o["laserMaxS"] = p.laserMaxS;
     QJsonArray probes;
     for (const auto &s : p.probes) {
         probes.append(QJsonObject{
@@ -87,6 +93,12 @@ MachineProfile profileFromJson(const QJsonObject &o, QString *error)
     p.spindleMaxRpm = num(o, "spindleMaxRpm", p.spindleMaxRpm);
     p.baudRate = static_cast<int>(num(o, "baudRate", p.baudRate));
     p.safeZ = num(o, "safeZ", p.safeZ);
+    p.accelXY = num(o, "accelXY", p.accelXY);
+    p.accelZ = num(o, "accelZ", p.accelZ);
+    p.junctionDeviation = num(o, "junctionDeviation", p.junctionDeviation);
+    p.toolChangeZ = num(o, "toolChangeZ", p.toolChangeZ);
+    p.spindleSpinup = num(o, "spindleSpinup", p.spindleSpinup);
+    p.laserMaxS = num(o, "laserMaxS", p.laserMaxS);
     p.probes.clear();
     for (const auto &v : o.value("probes").toArray()) {
         const QJsonObject s = v.toObject();

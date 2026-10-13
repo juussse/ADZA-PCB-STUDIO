@@ -7,6 +7,7 @@
 #include <QWidget>
 
 #include <functional>
+#include <string>
 #include <vector>
 
 class QCheckBox;
@@ -28,7 +29,7 @@ public:
     OperationEditor(ProjectModel *model, LibraryFn library, QWidget *parent = nullptr);
 
     void setOperation(int index);
-    int operation() const { return index_; }
+    int operation() const;
     /// Vuelve a cargar la lista de herramientas (tras editar la biblioteca).
     void refreshTools();
 
@@ -40,7 +41,8 @@ private:
 
     ProjectModel *model_;
     LibraryFn library_;
-    int index_ = -1;
+    std::string id_;            ///< operación editada (por identificador: los índices cambian)
+    int index_ = -1;            ///< índice actual de id_ (se recalcula)
     bool loading_ = false;
 
     QFormLayout *form_;
@@ -51,6 +53,10 @@ private:
     QSpinBox *passes_, *tabCount_, *rings_;
     QCheckBox *plated_, *nonPlated_, *invert_;
     QLabel *widthInfo_;
+    // Pausa
+    QLineEdit *pauseMsg_;
+    QLabel *pauseInfo_;
+    QCheckBox *automatic_, *recal_;
 };
 
 } // namespace adza::app

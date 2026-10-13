@@ -699,6 +699,36 @@ public:
     }
 };
 
+// ---------------------------------------------------------------------------
+// Pausa: no genera trayectorias; se registra para que tenga nombre y aparezca
+// en el menú de operaciones como las demás.
+// ---------------------------------------------------------------------------
+class PauseGenerator : public OperationGenerator {
+public:
+    OperationType type() const override { return OperationType::Pause; }
+    const char *displayName() const override { return "Pausa"; }
+    std::vector<ToolType> compatibleTools() const override { return {}; }
+    bool requiresTool() const override { return false; }
+    OperationResult generate(const OperationSpec &, const CamContext &) const override { return {}; }
+};
+
+std::string pauseText(const ToolUse &prev, const ToolUse &next, bool tool, bool side, board::MachiningSide from,
+                      board::MachiningSide to)
+{
+    auto sideName = [](board::MachiningSide s) { return s == board::MachiningSide::Top ? "superior" : "inferior"; };
+    std::string m;
+    if (side)
+        m = std::string("Voltee la placa (cara ") + sideName(from) + " -> " + sideName(to)
+            + ") y vuelva a registrarla.";
+    if (tool) {
+        if (!m.empty())
+            m += " ";
+        m += "Cambio de herramienta: retire «" + (prev.lastName.empty() ? std::string("?") : prev.lastName)
+             + "» y monte «" + (next.firstName.empty() ? std::string("?") : next.firstName) + "».";
+    }
+    return m;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -717,6 +747,7 @@ const std::map<OperationType, std::unique_ptr<OperationGenerator>> &operationReg
         add(std::make_unique<DrillingGenerator>());
         add(std::make_unique<ContourGenerator>());
         add(std::make_unique<LaserGenerator>());
+        add(std::make_unique<PauseGenerator>());
         return m;
     }();
     return reg;
@@ -752,6 +783,8 @@ OperationResult generateOperation(const OperationSpec &s, const CamContext &ctx)
         err(r, "Tipo de operación desconocido");
         return r;
     }
+    if (s.isPause())
+        return r; // sin trayectorias ni validaciones geométricas
     if (!ctx.board.stockDefined) {
         err(r, "Defina el material bruto (pestaña Proyecto) antes de generar trayectorias");
         return r;
@@ -825,7 +858,7 @@ Diagnostics checkSequence(const std::vector<OperationSpec> &ops)
     // Índices de las operaciones activas
     std::vector<size_t> act;
     for (size_t i = 0; i < ops.size(); ++i)
-        if (ops[i].enabled)
+        if (ops[i].enabled && !ops[i].isPause())
             act.push_back(i);
     // 1) Contorneado: debe ir después de todo lo que se mecaniza con la placa
     //    sujeta a la mesa (la placa se suelta o queda solo con pestañas).
@@ -881,7 +914,27 @@ Diagnostics checkSequence(const std::vector<OperationSpec> &ops)
                          std::string("La cara ") + (side == board::MachiningSide::Top ? "superior" : "inferior")
                              + " tiene exposición láser y fresado de cobre: normalmente se usa uno u otro método."});
     }
-    if (act.empty() && !ops.empty())
+    // 5) Pausas al principio o al final, o seguidas: no hacen daño, pero sobran.
+    {
+        std::vector<size_t> en;
+        for (size_t i = 0; i < ops.size(); ++i)
+            if (ops[i].enabled)
+                en.push_back(i);
+        for (size_t k = 0; k < en.size(); ++k) {
+            if (!ops[en[k]].isPause())
+                continue;
+            if (k == 0)
+                d.push_back({Severity::Info, 0, at(en[k]) + "la secuencia empieza con una pausa (el programa se detendrá nada más empezar)"});
+            else if (k + 1 == en.size())
+                d.push_back({Severity::Info, 0, at(en[k]) + "la secuencia termina con una pausa"});
+            else if (ops[en[k - 1]].isPause())
+                d.push_back({Severity::Info, 0, at(en[k]) + "dos pausas seguidas"});
+        }
+    }
+    bool anyWork = false;
+    for (const auto &o : ops)
+        anyWork |= !o.isPause();
+    if (act.empty() && anyWork)
         d.push_back({Severity::Info, 0, "Todas las operaciones están desactivadas"});
     return d;
 }
@@ -916,8 +969,118 @@ OperationSpec defaultSpec(OperationType t, const std::vector<Tool> &lib, board::
     case OperationType::Drilling: pick({ToolType::EndMill}, 0.8); break;
     case OperationType::Contour: pick({ToolType::EndMill}, 2.0); break;
     case OperationType::LaserExpose: pick({ToolType::Laser}, 0); s.overlap = 0.3; break;
+    case OperationType::Pause:
+        s.pauseMessage = "Pausa: revise la placa y pulse «Iniciar ciclo» para continuar.";
+        break;
     }
     return s;
+}
+
+const char *pauseReasonName(PauseReason r)
+{
+    switch (r) {
+    case PauseReason::Manual: return "Manual";
+    case PauseReason::ToolChange: return "Cambio de herramienta";
+    case PauseReason::SideChange: return "Cambio de cara";
+    }
+    return "?";
+}
+
+ToolUse toolUseOf(const OperationSpec &s, const OperationResult *r)
+{
+    ToolUse u;
+    if (s.isPause())
+        return u;
+    if (r && !r->toolpaths.empty()) {
+        u.firstKey = r->toolpaths.front().tool.id;
+        u.firstName = r->toolpaths.front().tool.name;
+        u.lastKey = r->toolpaths.back().tool.id;
+        u.lastName = r->toolpaths.back().tool.name;
+        return u;
+    }
+    if (s.type == OperationType::Drilling) {
+        // Las brocas se eligen al generar; si hay fresa, se usa al final.
+        u.firstName = "broca";
+        if (s.hasTool) {
+            u.lastName = s.tool.name;   // la fresa va después de las brocas, si se usa
+        } else {
+            u.lastName = "broca";
+        }
+        return u;                       // claves vacías = desconocidas
+    }
+    u.firstKey = u.lastKey = s.tool.id;
+    u.firstName = u.lastName = s.tool.name;
+    return u;
+}
+
+std::vector<OperationSpec> syncAutomaticPauses(const std::vector<OperationSpec> &ops, const std::vector<ToolUse> &uses,
+                                               bool includeSideChanges)
+{
+    std::vector<OperationSpec> out;
+    out.reserve(ops.size() + 4);
+    auto isWork = [&](size_t i) { return ops[i].enabled && !ops[i].isPause(); };
+    long prev = -1;             // índice de la última operación activa
+    std::vector<size_t> gap;    // elementos desde `prev` (sin incluirla)
+    auto flushGap = [&](bool keepAuto) {
+        for (size_t g : gap)
+            if (keepAuto || !(ops[g].isPause() && ops[g].automatic))
+                out.push_back(ops[g]);
+        gap.clear();
+    };
+    for (size_t i = 0; i < ops.size(); ++i) {
+        if (!isWork(i)) {
+            gap.push_back(i);
+            continue;
+        }
+        if (prev < 0) {
+            flushGap(false);    // nada que cambiar antes de la primera operación
+        } else {
+            const ToolUse &a = uses[static_cast<size_t>(prev)];
+            const ToolUse &b = uses[i];
+            const bool toolChange = a.lastKey.empty() || b.firstKey.empty() || a.lastKey != b.firstKey;
+            const bool sideChange = includeSideChanges && ops[static_cast<size_t>(prev)].side != ops[i].side;
+            bool manual = false;
+            long existing = -1;
+            for (size_t g : gap) {
+                if (!ops[g].isPause())
+                    continue;
+                if (ops[g].automatic) {
+                    if (existing < 0)
+                        existing = static_cast<long>(g);   // se reutiliza (aunque esté desactivada)
+                } else if (ops[g].enabled) {
+                    manual = true;
+                }
+            }
+            const bool need = (toolChange || sideChange) && !manual;
+            // Se conservan los elementos del hueco salvo las pausas automáticas;
+            // la necesaria va justo antes de la operación.
+            flushGap(false);
+            if (need) {
+                OperationSpec p;
+                if (existing >= 0) {
+                    p = ops[static_cast<size_t>(existing)];
+                    if (toolChange && p.pauseReason != PauseReason::ToolChange)
+                        p.recalibrateZ = true;      // ahora también cambia la herramienta
+                } else {
+                    p.id = tools::newToolId();
+                    p.type = OperationType::Pause;
+                    p.automatic = true;
+                    p.recalibrateZ = toolChange;
+                }
+                p.side = ops[i].side;
+                p.pauseReason = toolChange ? PauseReason::ToolChange : PauseReason::SideChange;
+                p.name = toolChange && sideChange ? "Pausa: volteo y cambio de herramienta"
+                         : toolChange             ? "Pausa: cambio de herramienta"
+                                                  : "Pausa: voltear la placa";
+                p.pauseMessage = pauseText(a, b, toolChange, sideChange, ops[static_cast<size_t>(prev)].side, ops[i].side);
+                out.push_back(std::move(p));
+            }
+        }
+        out.push_back(ops[i]);
+        prev = static_cast<long>(i);
+    }
+    flushGap(false);            // tras la última operación no hacen falta pausas automáticas
+    return out;
 }
 
 } // namespace adza::cam
