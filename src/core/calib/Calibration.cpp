@@ -403,7 +403,7 @@ std::vector<Notice> correctionNotices(const ProjectCalibration &pc, const std::v
             "El G-code se usará sin corregir la altura del cobre. Una placa casi nunca está plana del todo "
             "(lo normal es ±0,05–0,2 mm): donde está más alta, la fresa en V corta de más y adelgaza las pistas; "
             "donde está más baja, no llega a atravesar el cobre y las pistas quedan en cortocircuito. "
-            "Mídalo en Control CNC → Calibración y actívelo en Control CNC → Correcciones.");
+            "Mídalo en Dispositivo → Calibración y actívelo en Dispositivo → Correcciones.");
     }
     for (int s : sides) {
         const auto side = s == 0 ? board::MachiningSide::Top : board::MachiningSide::Bottom;
@@ -448,7 +448,7 @@ std::vector<Notice> correctionNotices(const ProjectCalibration &pc, const std::v
         case AlignMethod::Fiducials: {
             if (pc.fiducials.positions.size() < static_cast<size_t>(board::kMinFiducials)) {
                 add(NoticeLevel::Warning, "No hay fiduciales definidos",
-                    "Defina 3 o 4 agujeros fiduciales en Control CNC → Calibración y taládrelos antes de alinear.");
+                    "Defina 3 o 4 agujeros fiduciales en Dispositivo → Calibración y taládrelos antes de alinear.");
                 break;
             }
             if (!sc.fiducialFit.ok) {

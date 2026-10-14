@@ -30,6 +30,7 @@ class QCheckBox;
 
 namespace adza::app {
 
+class JobTimeline;
 class SimulationView;
 class SimulatedMachineLink;
 class ToolChangeDialog;
@@ -89,6 +90,7 @@ private:
     void onFileFinished();
     bool confirmStart(int index);
     void refreshFileList();
+    void refreshTimeline();
 
     MachineFn machine_;
     StockFn stock_;
@@ -111,6 +113,7 @@ private:
     QComboBox *fileCombo_, *speed_;
     QPushButton *btnPlay_, *btnRestart_, *btnNextPause_, *btnRehearse_;
     QSlider *slider_;
+    JobTimeline *timeline_;
     QLabel *timeLabel_, *status_, *info_, *diag_;
     QListWidget *events_;
     QPlainTextEdit *code_;

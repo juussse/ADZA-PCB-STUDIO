@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "PcbViewer3D.h"
+#include "Theme.h"
 #include "ViewCube.h"
 
 #include "services/ProjectModel.h"
@@ -29,7 +30,6 @@ Vec3 normalized(const Vec3 &a)
     return l > 0 ? Vec3{a.x / l, a.y / l, a.z / l} : a;
 }
 
-const QColor kBg(29, 32, 36);
 const QColor kSubstrate(181, 166, 107);   // fibra de vidrio (FR-4)
 const QColor kEdge(140, 128, 80);
 
@@ -151,7 +151,7 @@ void PcbViewer3D::drawFace(QPainter &p, const std::array<Vec3, 4> &quad, const Q
 void PcbViewer3D::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
-    p.fillRect(rect(), kBg);
+    p.fillRect(rect(), theme::viewportBackground());
     p.setRenderHint(QPainter::Antialiasing, drag_ == Drag::None);
 
     const QRectF r = boardRect();

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "CalibrationPage.h"
+#include "Controls.h"
 
 #include "SafetyDialogs.h"
 #include "board/Placement.h"
@@ -89,6 +90,11 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Simulat
     machine_ = machineFn_();
     auto *right = new QVBoxLayout(this);
     right->setContentsMargins(0, 0, 0, 0);
+    steps_ = new StepIndicator({QStringLiteral("Sonda"), QStringLiteral("Cero Z"), QStringLiteral("Mapa de alturas"),
+                                QStringLiteral("Alineación"), QStringLiteral("Revisar")});
+    steps_->setObjectName(QStringLiteral("pasosCalibracion"));
+    steps_->setToolTip(QStringLiteral("Pasos de la calibración. Clic en un paso para ir a él."));
+    right->addWidget(steps_);
     {
         auto *top = new QHBoxLayout;
         side_ = new QComboBox;
@@ -113,6 +119,7 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Simulat
     }
     // --- Métodos -----------------------------------------------------------
     auto *tabs = new QTabWidget;
+    methods_ = tabs;
     tabs->setObjectName(QStringLiteral("metodosCalibracion"));
     const double W = model_->board().stockWidth, H = model_->board().stockHeight;
     // Mapa de alturas
@@ -353,7 +360,23 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Simulat
         resetSimulatedBoard();
         refresh();
     });
-    connect(probe_, &QComboBox::currentIndexChanged, this, [this] { updatePlan(); });
+    connect(probe_, &QComboBox::currentIndexChanged, this, [this] {
+        updatePlan();
+        updateSteps();
+    });
+    connect(steps_, &StepIndicator::stepClicked, this, [this](int i) {
+        switch (i) {
+        case 0: probe_->setFocus(); break;
+        case 1:
+            result_->setText(QStringLiteral("Cero Z: coloque la herramienta sobre el cobre y pulse «Cero Z (continuidad)» en "
+                                            "Mover, o mida el mapa de alturas con la sonda de continuidad (fija el cero en "
+                                            "el punto de referencia)."));
+            break;
+        case 2: methods_->setCurrentIndex(0); break;
+        case 3: methods_->setCurrentIndex(cache_.edges.measured && !cache_.fiducialFit.ok ? 2 : 1); break;
+        default: emit reviewRequested(); break;
+        }
+    });
     connect(model_, &ProjectModel::layersReset, this, [this] { updatePlan(); });
     connect(model_, &ProjectModel::placementChanged, this, [this] { updatePlan(); });
     connect(model_, &ProjectModel::calibrationChanged, this, [this] {
@@ -880,6 +903,8 @@ bool CalibrationPage::zeroZWithContinuity()
     for (const auto &l : machine::grbl::probeZ(probe, std::max(2.0, machine_.safeZ)))
         if (!send(l))
             return false;
+    zZero_ = true;
+    updateSteps();
     result_->setText(QStringLiteral("Cero Z fijado en la superficie del cobre (X %1, Y %2).")
                          .arg(num(sim_->workPosition().x()), num(sim_->workPosition().y())));
     return true;
@@ -954,7 +979,7 @@ void CalibrationPage::report(const calib::RoutineResult &r, const QString &title
     emit logText(lines.join(QLatin1Char('\n')));
     QStringList rows;
     for (const auto &d : r.diagnostics) {
-        const QString c = d.severity == Severity::Error ? "#c0392b" : d.severity == Severity::Warning ? "#b9770e" : "#555";
+        const QString c = d.severity == Severity::Error ? "#c0392b" : d.severity == Severity::Warning ? "#b9770e" : "gray";
         rows << QStringLiteral("<span style='color:%1'>%2</span>").arg(c, QString::fromStdString(d.message).toHtmlEscaped());
     }
     result_->setText(QStringLiteral("<b>%1</b><br>%2").arg(title.toHtmlEscaped(), rows.join(QStringLiteral("<br>"))));
@@ -986,7 +1011,7 @@ bool CalibrationPage::measureHeightMap()
         if (!conflicts.empty()) {
             const int c = popup::choice(
                 this, QStringLiteral("Puntos sobre taladros"),
-                QStringLiteral("%1 punto(s) del mapa coinciden con un taladro o fiducial (marcados con ✕ en la vista). Si el "
+                QStringLiteral("%1 punto(s) del mapa coinciden con un taladro o fiducial (marcados con una cruz en la vista). Si el "
                                "agujero ya está hecho, la sonda no tocará el cobre o medirá mal.\n\n"
                                "• Reajustar: se busca la rejilla más parecida sin puntos sobre agujeros (un punto más en "
                                "un eje o la zona un poco más ancha o estrecha).\n"
@@ -1317,6 +1342,7 @@ void CalibrationPage::refresh()
     updating_ = true;
     machine_ = machineFn_();
     cache_ = sideData();
+    updateSteps();
     const auto &cal = model_->calibration();
     const auto &f = cal.fiducials;
     // Mapa
@@ -1418,6 +1444,35 @@ QString CalibrationPage::lastLog() const
 QString CalibrationPage::lastResult() const
 {
     return result_->text();
+}
+
+
+// ---------------------------------------------------------------------------
+// Pasos del asistente
+// ---------------------------------------------------------------------------
+void CalibrationPage::updateSteps()
+{
+    if (!steps_)
+        return;
+    const auto &cal = model_->calibration();
+    bool shared = false;
+    const bool aligned = calib::alignmentFor(cal, side(), &shared) != nullptr;
+    const bool map = cache_.heightMap.measured();
+    const bool done[] = {
+        probe() != nullptr,
+        zZero_ || (map && cache_.heightMapProbe.find("ontinuidad") != std::string::npos),
+        map,
+        aligned,
+        map && cal.settings.heightMap && (cal.settings.align == calib::AlignMethod::None ? false : aligned),
+    };
+    int current = -1;
+    for (int i = 0; i < 5; ++i) {
+        if (!done[i] && current < 0)
+            current = i;
+        steps_->setState(i, done[i] ? StepIndicator::State::Done
+                            : i == current ? StepIndicator::State::Current
+                                           : StepIndicator::State::Pending);
+    }
 }
 
 } // namespace adza::app

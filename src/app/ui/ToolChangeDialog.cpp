@@ -45,7 +45,7 @@ ToolChangeDialog::ToolChangeDialog(const cam::GcodeFile &next, const machine::Ma
     if (what.isEmpty())
         what = QStringLiteral("Pausa antes de continuar.");
     auto *head = new QLabel(
-        QStringLiteral("<h3>⏸ %1</h3><p style='font-size:11pt'>%2</p>"
+        QStringLiteral("<h3>%1</h3><p style='font-size:11pt'>%2</p>"
                        "<p>Siguiente: <b>%3</b> — %4<br>Herramienta: <b>%5</b></p>")
             .arg(next.toolChange ? QStringLiteral("Cambio de herramienta")
                  : next.sideChange ? QStringLiteral("Voltear la placa")
@@ -189,7 +189,7 @@ ToolChangeDialog::ToolChangeDialog(const cam::GcodeFile &next, const machine::Ma
 
     auto *bar = new QHBoxLayout;
     auto *stop = new QPushButton(QStringLiteral("Detener el trabajo"));
-    auto *cont = new QPushButton(QStringLiteral("Continuar con el siguiente archivo ▶"));
+    auto *cont = new QPushButton(QStringLiteral("Continuar con el siguiente archivo"));
     cont->setObjectName(QStringLiteral("continuarSiguiente"));
     cont->setDefault(true);
     bar->addWidget(stop);

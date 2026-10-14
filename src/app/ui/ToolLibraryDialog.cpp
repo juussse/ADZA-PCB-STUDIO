@@ -439,7 +439,7 @@ void ToolLibraryDialog::updateDerived()
     const auto d = validate(t, machine_);
     QStringList rows;
     for (const auto &x : d) {
-        const QString c = x.severity == Severity::Error ? "#c0392b" : x.severity == Severity::Warning ? "#b9770e" : "#666";
+        const QString c = x.severity == Severity::Error ? "#c0392b" : x.severity == Severity::Warning ? "#b9770e" : "gray";
         const QString tag = x.severity == Severity::Error ? "Error" : x.severity == Severity::Warning ? "Aviso" : "Nota";
         rows << QStringLiteral("<span style='color:%1'><b>%2:</b> %3</span>")
                     .arg(c, tag, QString::fromStdString(x.message).toHtmlEscaped());

@@ -41,7 +41,7 @@ GcodeExportDialog::GcodeExportDialog(ProjectModel *model, const machine::Machine
     name_->setObjectName(QStringLiteral("nombrePrograma"));
     f->addRow(QStringLiteral("Nombre del programa:"), name_);
     auto *how = new QLabel(QStringLiteral(
-        "<span style='color:#555'>El trabajo se divide en <b>un archivo por herramienta</b> (se separa en cada pausa y "
+        "<span style='color:gray'>El trabajo se divide en <b>un archivo por herramienta</b> (se separa en cada pausa y "
         "en cada cambio de herramienta o de cara). Los archivos no tienen pausas: entre uno y otro se cambia la "
         "herramienta y se vuelve a fijar Z.</span>"));
     how->setWordWrap(true);
@@ -55,14 +55,14 @@ GcodeExportDialog::GcodeExportDialog(ProjectModel *model, const machine::Machine
     }
     f->addRow(QStringLiteral("Guardar como:"), folder_);
     f->addRow(QString(), zip_);
-    auto *m = new QLabel(QStringLiteral("<span style='color:#555'>Máquina: <b>%1</b> · altura segura %2 mm · cambio de "
+    auto *m = new QLabel(QStringLiteral("<span style='color:gray'>Máquina: <b>%1</b> · altura segura %2 mm · cambio de "
                                         "herramienta a Z%3 · espera del husillo %4 s</span>")
                              .arg(QString::fromStdString(machine.name).toHtmlEscaped())
                              .arg(machine.safeZ)
                              .arg(machine.toolChangeZ)
                              .arg(machine.spindleSpinup));
     f->addRow(m);
-    apply_ = new QCheckBox(QStringLiteral("Aplicar las correcciones de calibración activadas en la pestaña CNC"));
+    apply_ = new QCheckBox(QStringLiteral("Aplicar las correcciones de calibración activadas en la pestaña Dispositivo"));
     apply_->setObjectName(QStringLiteral("aplicarCorrecciones"));
     apply_->setChecked(true);
     f->addRow(apply_);
@@ -135,14 +135,14 @@ void GcodeExportDialog::rebuild()
         const auto &st = model_->calibration().settings;
         const QString hm = st.heightMap ? QStringLiteral("activado") : QStringLiteral("<b style='color:#c0392b'>desactivado</b>");
         calibInfo_->setText(apply_->isChecked()
-                                ? QStringLiteral("<span style='color:#555'>Mapa de alturas: %1 · Alineación: %2 (se cambian en la "
-                                                 "pestaña CNC; solo se aplica lo que está medido)</span>")
+                                ? QStringLiteral("<span style='color:gray'>Mapa de alturas: %1 · Alineación: %2 (se cambian en la "
+                                                 "pestaña Dispositivo; solo se aplica lo que está medido)</span>")
                                       .arg(hm, QString::fromUtf8(calib::alignMethodName(st.align)))
                                 : QStringLiteral("<b style='color:#c0392b'>Sin correcciones: G-code nominal</b>"));
     }
     QStringList rows;
     for (const auto &d : result_.diagnostics) {
-        const QString c = d.severity == Severity::Error ? "#c0392b" : d.severity == Severity::Warning ? "#b9770e" : "#555";
+        const QString c = d.severity == Severity::Error ? "#c0392b" : d.severity == Severity::Warning ? "#b9770e" : "gray";
         const QString tag = d.severity == Severity::Error ? "Error" : d.severity == Severity::Warning ? "Aviso" : "Info";
         rows << QStringLiteral("<span style='color:%1'><b>%2:</b> %3</span>")
                     .arg(c, tag, QString::fromStdString(d.message).toHtmlEscaped());
@@ -158,9 +158,9 @@ void GcodeExportDialog::rebuild()
                                                  : QStringLiteral("%1–%2").arg(f.firstStep).arg(f.lastStep));
         it->setText(2, QString::fromStdString(f.firstTool));
         it->setText(3, f.beforeRunning.empty() ? QStringLiteral("—")
-                                               : (f.toolChange ? QStringLiteral("⏸ cambio de herramienta")
-                                                  : f.sideChange ? QStringLiteral("⏸ voltear la placa")
-                                                                 : QStringLiteral("⏸ pausa")));
+                                               : (f.toolChange ? QStringLiteral("cambio de herramienta")
+                                                  : f.sideChange ? QStringLiteral("voltear la placa")
+                                                                 : QStringLiteral("pausa")));
         it->setToolTip(3, QString::fromStdString(f.beforeRunning));
         it->setText(4, QString::number(f.lines));
         it->setText(5, QString::fromStdString(gcode::formatDuration(f.estimatedSeconds)));

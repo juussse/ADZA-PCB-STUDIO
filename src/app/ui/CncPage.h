@@ -28,6 +28,7 @@ class QLabel;
 class QLineEdit;
 class QListWidget;
 class QPlainTextEdit;
+class QProgressBar;
 class QPushButton;
 class QRadioButton;
 class QTabWidget;
@@ -43,6 +44,7 @@ class ProjectModel;
 class CalibrationPage;
 class JobSender;
 class SimulatedMachineLink;
+class SendJobDialog;
 class SimulationView;
 class ToolChangeDialog;
 
@@ -83,6 +85,11 @@ public:
     void loadFiles(const std::vector<cam::GcodeFile> &files, const QString &source);
     /// Empieza a enviar (avisos de calibración y lista de seguridad antes).
     bool startJob();
+    /// «Enviar a la CNC…»: carga el trabajo del proyecto (o usa el abierto) y
+    /// muestra el diálogo de envío; al aceptarlo empieza el primer archivo.
+    bool openSendDialog();
+    /// Pruebas sin operador: qué hacer en el diálogo de envío.
+    void setSendDialogHandler(std::function<bool(SendJobDialog &)> h) { sendDialogHandler_ = std::move(h); }
     void pauseOrResume();
     void stopJob();
     /// Factor de velocidad del ensayo con la máquina simulada.
@@ -107,6 +114,7 @@ private:
     void onFileFinished(int index);
     bool confirmFile(int index);
     void appendConsole(const QString &t);
+    bool beginFile(int index);
 
     ProjectModel *model_;
     MachineFn machineFn_;
@@ -116,6 +124,8 @@ private:
     CalibrationPage *calib_;
     SenderTableModel *table_;
     std::function<bool(ToolChangeDialog &)> toolChangeHandler_;
+    std::function<bool(SendJobDialog &)> sendDialogHandler_;
+    QString source_;
     bool updating_ = false;
     bool projectJob_ = false;
 
@@ -123,10 +133,13 @@ private:
     QComboBox *viewMode_, *speed_, *fileCombo_;
     QCheckBox *follow_, *zoomTool_;
     QTableView *program_;
-    QLabel *programInfo_, *progress_;
+    QLabel *programInfo_, *progress_, *remaining_;
+    QProgressBar *bar_;
     QPushButton *btnSend_, *btnPause_, *btnStop_;
     // Estado y control
     QLabel *state_, *work_, *machinePos_;
+    QLabel *tile_[3];
+    QTabWidget *panelTabs_;
     QDoubleSpinBox *step_;
     // Consola
     QPlainTextEdit *console_;

@@ -28,12 +28,14 @@ class QPainter;
 class QPushButton;
 class QSpinBox;
 class QTableWidget;
+class QTabWidget;
 
 namespace adza::app {
 
 class ProjectModel;
 class SimulatedMachineLink;
 class MachineLink;
+class StepIndicator;
 
 class CalibrationPage : public QWidget {
     Q_OBJECT
@@ -100,9 +102,12 @@ signals:
     void overlayChanged();
     /// Alineación a ojo: ampliar la vista en la herramienta.
     void zoomToToolRequested(bool on);
+    /// Último paso del asistente: revisar y activar las correcciones.
+    void reviewRequested();
 
 private:
     void refresh();
+    void updateSteps();
     void refreshFiducialTables();
     void storeFiducialDefinition();
     void updateFit(calib::SideCalibration &sc);
@@ -132,6 +137,9 @@ private:
     QStringList log_;
     calib::SideCalibration cache_;   ///< copia para la vista
 
+    StepIndicator *steps_ = nullptr;
+    QTabWidget *methods_ = nullptr;
+    bool zZero_ = false;          ///< se fijó el cero Z con la sonda en esta sesión
     QComboBox *side_, *probe_;
     QLabel *machineInfo_, *result_;
     // Mapa de alturas

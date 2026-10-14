@@ -13,6 +13,7 @@
 #include "PcbViewer.h"
 #include "PcbViewer3D.h"
 #include "SimulationPage.h"
+#include "Theme.h"
 #include "services/GcodeExport.h"
 #include "ToolLibraryDialog.h"
 #include "services/ProjectFile.h"
@@ -23,6 +24,7 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
+#include <QButtonGroup>
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QDockWidget>
@@ -37,6 +39,8 @@
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QStyle>
 #include <QSettings>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -77,17 +81,15 @@ MainWindow::MainWindow(QWidget *parent)
     setAcceptDrops(true);
     resize(1400, 880);
 
-    tabs_ = new QTabWidget;
-    tabs_->setDocumentMode(true);
     viewer_ = new PcbViewer(model_);
     viewer3d_ = new PcbViewer3D(model_);
     layerPanel_ = new LayerPanel(model_);
     boardPanel_ = new BoardSetupPanel(model_);
     transformPanel_ = new DesignTransformPanel(model_);
 
-    tabs_->addTab(buildProjectPage(), QStringLiteral("Proyecto"));
-    tabs_->addTab(buildPreviewPage(), QStringLiteral("Previsualización"));
-    tabs_->addTab(buildOperationsPage(), QStringLiteral("Operaciones"));
+    pages_ = new QStackedWidget;
+    pages_->addWidget(buildPreparePage());
+    pages_->addWidget(buildOperationsPage());
     simPage_ = new SimulationPage([this] { return machine_; },
                                   [this] {
                                       SimulationPage::Stock s;
@@ -100,10 +102,17 @@ MainWindow::MainWindow(QWidget *parent)
                                       s.flip = model_->board().flipAxis;
                                       return s;
                                   });
-    tabs_->addTab(simPage_, QStringLiteral("Simulación"));
+    pages_->addWidget(simPage_);
     cncPage_ = new CncPage(model_, [this] { return machine_; });
-    tabs_->addTab(cncPage_, QStringLiteral("Control CNC"));
-    setCentralWidget(tabs_);
+    pages_->addWidget(cncPage_);
+
+    auto *central = new QWidget;
+    auto *cl = new QVBoxLayout(central);
+    cl->setContentsMargins(0, 0, 0, 0);
+    cl->setSpacing(0);
+    cl->addWidget(buildTopBar());
+    cl->addWidget(pages_, 1);
+    setCentralWidget(central);
     connect(simPage_, &SimulationPage::reloadRequested, opsPage_, &OperationsPage::simulate);
     connect(cncPage_, &CncPage::exportRequested, opsPage_, &OperationsPage::exportGcode);
 
@@ -147,6 +156,7 @@ MainWindow::MainWindow(QWidget *parent)
     reloadMachines();
     refreshToolSummary();
     updateTitle();
+    setExpertMode(QSettings().value(QStringLiteral("interfaz/experto"), true).toBool());
 
     QSettings s;
     restoreGeometry(s.value(QStringLiteral("ventana/geometria")).toByteArray());
@@ -161,18 +171,140 @@ MainWindow::~MainWindow()
 }
 
 // ---------------------------------------------------------------------------
-QWidget *MainWindow::buildProjectPage()
+QWidget *MainWindow::buildTopBar()
 {
-    auto *page = new QWidget;
-    auto *lay = new QHBoxLayout(page);
+    auto *bar = new QWidget;
+    bar->setObjectName(QStringLiteral("barraSuperior"));
+    bar->setAttribute(Qt::WA_StyledBackground, true);
+    auto *h = new QHBoxLayout(bar);
+    h->setContentsMargins(10, 0, 12, 0);
+    h->setSpacing(4);
+    auto *name = new QLabel(QStringLiteral("Adza PCB Studio"));
+    name->setObjectName(QStringLiteral("nombreAplicacion"));
+    h->addWidget(name);
+    const QStringList titles = {QStringLiteral("Preparar"), QStringLiteral("Operaciones"), QStringLiteral("Simular"),
+                                QStringLiteral("Dispositivo")};
+    const QStringList tips = {
+        QStringLiteral("Capas del diseño, máquina, placa y material, y la colocación del diseño."),
+        QStringLiteral("Secuencia de fabricación, parámetros y trayectorias."),
+        QStringLiteral("Reproduce el G-code con los tiempos del planificador."),
+        QStringLiteral("Control de la CNC: envío, calibración, correcciones y consola.")};
+    // Grupos exclusivos separados: las pestañas y los modos están en la misma barra
+    auto *tabGroup = new QButtonGroup(bar);
+    auto *modeGroup = new QButtonGroup(bar);
+    for (int i = 0; i < titles.size(); ++i) {
+        auto *b = new QPushButton(titles[i]);
+        b->setObjectName(QStringLiteral("pestana%1").arg(i));
+        b->setProperty("pestana", true);
+        b->setCheckable(true);
+        tabGroup->addButton(b, i);
+        b->setToolTip(tips[i]);
+        b->setCursor(Qt::PointingHandCursor);
+        connect(b, &QPushButton::clicked, this, [this, i] { showTab(static_cast<Tab>(i)); });
+        tabButtons_ << b;
+        h->addWidget(b);
+    }
+    tabButtons_.first()->setChecked(true);
+    h->addStretch(1);
+    projectLabel_ = new QLabel;
+    projectLabel_->setObjectName(QStringLiteral("nombreProyecto"));
+    h->addWidget(projectLabel_);
 
-    // Archivos
-    auto *gFiles = new QGroupBox(QStringLiteral("Archivos de fabricación"));
+    btnSimple_ = new QPushButton(QStringLiteral("Simple"));
+    btnExpert_ = new QPushButton(QStringLiteral("Experto"));
+    btnSimple_->setObjectName(QStringLiteral("modoSimple"));
+    btnExpert_->setObjectName(QStringLiteral("modoExperto"));
+    btnSimple_->setToolTip(QStringLiteral("Solo lo esencial: asistente de secuencia y ajustes básicos."));
+    btnExpert_->setToolTip(QStringLiteral("Todos los ajustes."));
+    for (auto *b : {btnSimple_, btnExpert_}) {
+        b->setCheckable(true);
+        modeGroup->addButton(b);
+        theme::setRole(b, theme::Role::TopBar);
+        h->addWidget(b);
+    }
+    h->addSpacing(10);
+    connect(btnSimple_, &QPushButton::clicked, this, [this] { setExpertMode(false); });
+    connect(btnExpert_, &QPushButton::clicked, this, [this] { setExpertMode(true); });
+
+    auto *gen = new QPushButton(QStringLiteral("Generar trayectorias"));
+    gen->setObjectName(QStringLiteral("generarBarra"));
+    gen->setToolTip(QStringLiteral("Genera todas las operaciones activas de la secuencia."));
+    theme::setRole(gen, theme::Role::Primary);
+    auto *send = new QPushButton(QStringLiteral("Enviar a la CNC…"));
+    send->setObjectName(QStringLiteral("enviarBarra"));
+    send->setToolTip(QStringLiteral("Prepara el trabajo con las correcciones y abre el diálogo de envío."));
+    theme::setRole(send, theme::Role::TopBar);
+    h->addWidget(gen);
+    h->addWidget(send);
+    connect(gen, &QPushButton::clicked, this, [this] {
+        showTab(TabOperations);
+        if (model_->operationCount() == 0) {
+            statusBar()->showMessage(QStringLiteral("La secuencia está vacía: añada operaciones o use el asistente rápido."), 8000);
+            return;
+        }
+        opsPage_->generateAll();
+    });
+    connect(send, &QPushButton::clicked, this, &MainWindow::openSendDialog);
+    return bar;
+}
+
+QWidget *MainWindow::buildPreparePage()
+{
+    auto *split = new QSplitter;
+
+    // --- Barra lateral: tarjetas de ajustes ------------------------------------
+    auto *scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    auto *side = new QWidget;
+    side->setObjectName(QStringLiteral("barraLateral"));
+    auto *sv = new QVBoxLayout(side);
+    sv->setContentsMargins(10, 0, 10, 10);
+    sv->setSpacing(2);
+
+    auto *gMachine = new QGroupBox(QStringLiteral("Máquina"));
+    auto *ml = new QVBoxLayout(gMachine);
+    machineCombo_ = new QComboBox;
+    machineCombo_->setObjectName(QStringLiteral("maquinaActiva"));
+    machineSummary_ = new QLabel;
+    machineSummary_->setWordWrap(true);
+    machineSummary_->setTextFormat(Qt::RichText);
+    auto *bMachines = new QPushButton(QStringLiteral("Gestionar máquinas…"));
+    ml->addWidget(machineCombo_);
+    ml->addWidget(machineSummary_);
+    ml->addWidget(bMachines);
+    sv->addWidget(gMachine);
+    connect(bMachines, &QPushButton::clicked, this, &MainWindow::openMachineDialog);
+    connect(machineCombo_, &QComboBox::activated, this,
+            [this](int i) { setActiveMachine(machineCombo_->itemText(i)); });
+
+    sv->addWidget(boardPanel_);
+
+    auto *gLayers = new QGroupBox(QStringLiteral("Capas del proyecto"));
+    auto *ll = new QVBoxLayout(gLayers);
+    ll->addWidget(layerPanel_);
+    auto *ib = new QHBoxLayout;
+    auto *bImport = new QPushButton(QStringLiteral("Importar archivos…"));
+    bImport->setObjectName(QStringLiteral("importarArchivos"));
+    theme::setRole(bImport, theme::Role::Primary);
+    auto *bZip = new QPushButton(QStringLiteral("Importar ZIP…"));
+    ib->addWidget(bImport, 1);
+    ib->addWidget(bZip, 1);
+    ll->addLayout(ib);
+    ll->addWidget(note(QStringLiteral(
+        "Gerber y Excellon de KiCad, Eagle/Fusion, Proteus, EasyEDA u otros (sueltos o en un ZIP). También puede "
+        "arrastrarlos a la ventana.")));
+    sv->addWidget(gLayers);
+    connect(bImport, &QPushButton::clicked, this, &MainWindow::chooseFiles);
+    connect(bZip, &QPushButton::clicked, this, &MainWindow::chooseZip);
+
+    theme::markExpert(transformPanel_);
+    sv->addWidget(transformPanel_);
+
+    auto *gFiles = new QGroupBox(QStringLiteral("Archivos importados"));
+    theme::markExpert(gFiles);
     auto *fl = new QVBoxLayout(gFiles);
-    fl->addWidget(note(QStringLiteral(
-        "Importe los Gerber y Excellon generados por KiCad, Eagle/Fusion, Proteus, EasyEDA u otros (sueltos o en "
-        "un ZIP). También puede arrastrarlos a la ventana. Revise la función detectada de cada capa: las marcadas "
-        "con ⚠ deben asignarse manualmente en <i>Previsualización</i>.")));
     fileTable_ = new QTableWidget(0, 6);
     fileTable_->setObjectName(QStringLiteral("tablaArchivos"));
     fileTable_->setHorizontalHeaderLabels({QStringLiteral("Archivo"), QStringLiteral("Formato"),
@@ -181,28 +313,22 @@ QWidget *MainWindow::buildProjectPage()
     auto *hh = fileTable_->horizontalHeader();
     hh->setSectionResizeMode(QHeaderView::ResizeToContents);
     hh->setSectionResizeMode(0, QHeaderView::Interactive);
-    hh->setSectionResizeMode(3, QHeaderView::Stretch);
-    fileTable_->setColumnWidth(0, 260);
+    fileTable_->setColumnWidth(0, 170);
     fileTable_->setWordWrap(false);
+    fileTable_->setMinimumHeight(150);
     fileTable_->verticalHeader()->setVisible(false);
     fileTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
     fileTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     fl->addWidget(fileTable_, 1);
     auto *fb = new QHBoxLayout;
-    auto *bImport = new QPushButton(QStringLiteral("Importar archivos…"));
-    auto *bZip = new QPushButton(QStringLiteral("Importar ZIP…"));
     auto *bRemove = new QPushButton(QStringLiteral("Quitar seleccionado"));
     auto *bClear = new QPushButton(QStringLiteral("Quitar todo"));
-    fb->addWidget(bImport);
-    fb->addWidget(bZip);
-    fb->addStretch();
+    theme::setRole(bClear, theme::Role::Danger);
     fb->addWidget(bRemove);
     fb->addWidget(bClear);
     fl->addLayout(fb);
-    lay->addWidget(gFiles, 3);
-
-    connect(bImport, &QPushButton::clicked, this, &MainWindow::chooseFiles);
-    connect(bZip, &QPushButton::clicked, this, &MainWindow::chooseZip);
+    sv->addWidget(gFiles);
+    sv->addStretch(1);
     connect(bRemove, &QPushButton::clicked, this, [this] {
         const int r = fileTable_->currentRow();
         if (r >= 0)
@@ -215,45 +341,18 @@ QWidget *MainWindow::buildProjectPage()
             model_->clear();
     });
 
-    // Columna derecha: máquina y material
-    auto *right = new QVBoxLayout;
-    auto *gMachine = new QGroupBox(QStringLiteral("Máquina"));
-    auto *ml = new QVBoxLayout(gMachine);
-    machineCombo_ = new QComboBox;
-    machineSummary_ = new QLabel;
-    machineSummary_->setWordWrap(true);
-    machineSummary_->setTextFormat(Qt::RichText);
-    auto *bMachines = new QPushButton(QStringLiteral("Gestionar máquinas…"));
-    ml->addWidget(new QLabel(QStringLiteral("Máquina activa:")));
-    ml->addWidget(machineCombo_);
-    ml->addWidget(machineSummary_);
-    ml->addWidget(bMachines);
-    right->addWidget(gMachine);
-    connect(bMachines, &QPushButton::clicked, this, &MainWindow::openMachineDialog);
-    connect(machineCombo_, &QComboBox::activated, this,
-            [this](int i) { setActiveMachine(machineCombo_->itemText(i)); });
-
-    right->addWidget(boardPanel_);
-    right->addWidget(note(QStringLiteral(
-        "<span style='color:#555'>Las transformaciones del diseño (rotar, desplazar, centrar) están en la "
-        "pestaña <i>Previsualización</i>, junto al visor.</span>")));
-    right->addStretch();
-    lay->addLayout(right, 2);
-    return page;
+    scroll->setWidget(side);
+    scroll->setMinimumWidth(420);
+    split->addWidget(scroll);
+    split->addWidget(buildViewerPane());
+    split->setStretchFactor(1, 1);
+    split->setCollapsible(0, false);
+    split->setSizes({430, 1000});
+    return split;
 }
 
-QWidget *MainWindow::buildPreviewPage()
+QWidget *MainWindow::buildViewerPane()
 {
-    auto *split = new QSplitter;
-    // Columna izquierda: capas y transformaciones del diseño (se ven en el visor al momento)
-    auto *left = new QSplitter(Qt::Vertical);
-    left->addWidget(layerPanel_);
-    left->addWidget(transformPanel_);
-    left->setStretchFactor(0, 1);
-    left->setStretchFactor(1, 0);
-    left->setChildrenCollapsible(false);
-    split->addWidget(left);
-
     auto *viewBox = new QWidget;
     auto *vl = new QVBoxLayout(viewBox);
     vl->setContentsMargins(0, 0, 0, 0);
@@ -305,9 +404,6 @@ QWidget *MainWindow::buildPreviewPage()
     viewStack_->addWidget(viewer3d_);
     vl->addWidget(viewStack_, 1);
     actions2D_ = {actPan, actMeasure, actGrid, actArea};
-    split->addWidget(viewBox);
-    split->setStretchFactor(1, 1);
-    split->setSizes({340, 1000});
 
     connect(actFit, &QAction::triggered, this, [this] {
         if (viewStack_->currentWidget() == viewer3d_)
@@ -319,7 +415,7 @@ QWidget *MainWindow::buildPreviewPage()
     connect(actMeasure, &QAction::triggered, this, [this] { viewer_->setTool(PcbViewer::Tool::Measure); });
     connect(actGrid, &QAction::toggled, viewer_, &PcbViewer::setShowGrid);
     connect(actArea, &QAction::toggled, viewer_, &PcbViewer::setShowMachineArea);
-    return split;
+    return viewBox;
 }
 
 QWidget *MainWindow::buildPlaceholder(const QString &title, const QString &stage, const QString &body)
@@ -327,7 +423,7 @@ QWidget *MainWindow::buildPlaceholder(const QString &title, const QString &stage
     auto *w = new QWidget;
     auto *l = new QVBoxLayout(w);
     l->setContentsMargins(40, 40, 40, 40);
-    auto *t = new QLabel(QStringLiteral("<h2>%1</h2><p style='color:#888'>Pendiente — %2</p>").arg(title, stage));
+    auto *t = new QLabel(QStringLiteral("<h2>%1</h2><p style='color:gray'>Pendiente — %2</p>").arg(title, stage));
     l->addWidget(t);
     auto *b = note(body);
     b->setMaximumWidth(760);
@@ -360,6 +456,23 @@ void MainWindow::buildMenus()
     mView->addAction(QStringLiteral("Ajustar a la vista"), viewer_, &PcbViewer::fitToContent);
     mView->addAction(QStringLiteral("Acercar"), QKeySequence::ZoomIn, this, [this] { viewer_->zoomBy(1.25); });
     mView->addAction(QStringLiteral("Alejar"), QKeySequence::ZoomOut, this, [this] { viewer_->zoomBy(1 / 1.25); });
+    mView->addSeparator();
+    actDark_ = mView->addAction(QStringLiteral("Tema oscuro"));
+    actDark_->setObjectName(QStringLiteral("temaOscuro"));
+    actDark_->setCheckable(true);
+    actDark_->setChecked(theme::current() == theme::Mode::Dark);
+    connect(actDark_, &QAction::toggled, this, &MainWindow::setThemeMode);
+    auto *actExpert = mView->addAction(QStringLiteral("Modo experto"));
+    actExpert->setCheckable(true);
+    connect(actExpert, &QAction::toggled, this, &MainWindow::setExpertMode);
+    connect(btnExpert_, &QPushButton::toggled, actExpert, [actExpert](bool on) {
+        if (actExpert->isChecked() != on)
+            actExpert->setChecked(on);
+    });
+    mView->addSeparator();
+    for (int i = 0; i < tabButtons_.size(); ++i)
+        mView->addAction(tabButtons_[i]->text(), QKeySequence(Qt::CTRL | static_cast<Qt::Key>(Qt::Key_1 + i)), this,
+                         [this, i] { showTab(static_cast<Tab>(i)); });
 
     auto *mTools = menuBar()->addMenu(QStringLiteral("&Herramientas"));
     mTools->addAction(QStringLiteral("Biblioteca de herramientas…"), this, &MainWindow::openToolLibrary);
@@ -380,8 +493,8 @@ void MainWindow::buildMenus()
                            "<p>Licencia MIT. Usa Qt (LGPLv3), Clipper2 (Boost 1.0) y miniz (MIT).</p>"
                            "<p><b>Estado:</b> importación y visualización 2D/3D de Gerber/Excellon, proyectos, "
                            "placa y material, herramientas, perfiles de máquina, operaciones de fabricación con "
-                           "pausas, G-code para GRBL 1.1 y simulación. La calibración y el control de la CNC aún "
-                           "no están implementados.</p>")
+                           "pausas, G-code para GRBL 1.1, simulación, y calibración y envío con una máquina "
+                           "simulada. La conexión con la CNC real llega en la Etapa G.</p>")
                 .arg(QApplication::applicationVersion()));
     });
 }
@@ -450,7 +563,7 @@ void MainWindow::onImportDone()
     if (!r.layers.isEmpty()) {
         model_->addLayers(r.layers);
         viewer_->fitToContent();
-        tabs_->setCurrentIndex(TabPreview);
+        showTab(TabPrepare);
     }
     int unknown = 0;
     for (const auto &l : r.layers)
@@ -550,7 +663,51 @@ void MainWindow::openMachineDialog()
 
 void MainWindow::showTab(Tab t)
 {
-    tabs_->setCurrentIndex(t);
+    const int i = std::clamp(static_cast<int>(t), 0, pages_->count() - 1);
+    pages_->setCurrentIndex(i);
+    tabButtons_[i]->setChecked(true);
+}
+
+MainWindow::Tab MainWindow::currentTab() const
+{
+    return static_cast<Tab>(pages_->currentIndex());
+}
+
+QWidget *MainWindow::page(Tab t) const
+{
+    return pages_->widget(static_cast<int>(t));
+}
+
+void MainWindow::setExpertMode(bool expert)
+{
+    expert_ = expert;
+    (expert ? btnExpert_ : btnSimple_)->setChecked(true);
+    for (auto *b : {btnSimple_, btnExpert_}) {   // el estado marcado cambia el estilo
+        b->style()->unpolish(b);
+        b->style()->polish(b);
+        b->update();
+    }
+    theme::applyExpertMode(this, expert);
+    if (opsPage_)
+        opsPage_->setSimpleMode(!expert);
+    QSettings().setValue(QStringLiteral("interfaz/experto"), expert);
+}
+
+void MainWindow::setThemeMode(bool dark)
+{
+    const auto m = dark ? theme::Mode::Dark : theme::Mode::Light;
+    theme::apply(*qApp, m);
+    theme::save(m);
+    if (actDark_)
+        actDark_->setChecked(dark);
+    for (QWidget *w : findChildren<QWidget *>())
+        w->update();
+}
+
+void MainWindow::openSendDialog()
+{
+    showTab(TabCnc);
+    cncPage_->openSendDialog();
 }
 
 QPixmap MainWindow::grabToolDialog()
@@ -605,7 +762,7 @@ QWidget *MainWindow::buildOperationsPage()
     opsPage_ = new OperationsPage(model_, toolStore_.get(), [this] { return machine_; });
     connect(opsPage_, &OperationsPage::simulateRequested, this, [this](const std::vector<cam::GcodeFile> &files) {
         simPage_->loadFiles(files);
-        tabs_->setCurrentIndex(TabSimulation);
+        showTab(TabSimulation);
     });
     return opsPage_;
 }
@@ -652,6 +809,8 @@ void MainWindow::updateTitle()
     const QString name = model_->filePath().isEmpty() ? QStringLiteral("Sin título")
                                                        : QFileInfo(model_->filePath()).fileName();
     setWindowTitle(QStringLiteral("%1%2 — Adza PCB Studio").arg(name, model_->isModified() ? "*" : ""));
+    if (projectLabel_)
+        projectLabel_->setText(name + (model_->isModified() ? QStringLiteral(" (sin guardar)") : QString()));
 }
 
 bool MainWindow::maybeSave()
@@ -676,7 +835,7 @@ void MainWindow::newProject()
     model_->setFilePath({});
     messages_->clear();
     updateTitle();
-    tabs_->setCurrentIndex(TabProject);
+    showTab(TabPrepare);
 }
 
 void MainWindow::chooseOpenProject()
@@ -714,7 +873,7 @@ bool MainWindow::openProject(const QString &path)
     viewer_->fitToContent();
     viewer3d_->fitToBoard();
     updateTitle();
-    tabs_->setCurrentIndex(TabPreview);
+    showTab(TabPrepare);
     return true;
 }
 

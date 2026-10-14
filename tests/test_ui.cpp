@@ -17,6 +17,10 @@
 #include "ui/ViewCube.h"
 #include "ui/CalibrationPage.h"
 #include "ui/CncPage.h"
+#include "ui/Controls.h"
+#include "ui/SendJobDialog.h"
+#include "ui/Theme.h"
+#include "ui/PcbViewer.h"
 #include "services/JobSender.h"
 #include "ui/Render3D.h"
 #include "services/MachineLink.h"
@@ -345,13 +349,12 @@ TEST_CASE("Etapa E: transformaciones en Previsualización, pausas, exportación 
     auto *m = w.model();
     REQUIRE(m->count() == 3);
 
-    // Las transformaciones del diseño están en la pestaña Previsualización
-    auto *tabs = w.findChild<QTabWidget *>();
+    // Las transformaciones del diseño están en la pestaña Preparar, junto al visor
     auto *panel = w.findChild<DesignTransformPanel *>();
-    REQUIRE(tabs);
     REQUIRE(panel);
-    CHECK(tabs->widget(MainWindow::TabPreview)->isAncestorOf(panel));
-    CHECK_FALSE(tabs->widget(MainWindow::TabProject)->isAncestorOf(panel));
+    CHECK(w.page(MainWindow::TabPrepare)->isAncestorOf(panel));
+    CHECK(w.page(MainWindow::TabPrepare)->isAncestorOf(w.viewer()));
+    CHECK_FALSE(w.page(MainWindow::TabOperations)->isAncestorOf(panel));
     const double x0 = m->designBounds().left();
     panel->nudge(2.0, 0);
     CHECK(m->designBounds().left() == doctest::Approx(x0 + 2.0));
@@ -374,7 +377,7 @@ TEST_CASE("Etapa E: transformaciones en Previsualización, pausas, exportación 
     CHECK(m->operation(1).spec.isPause());
     CHECK(m->operation(3).spec.isPause());
     auto *tree = w.findChild<QTreeWidget *>("secuencia");
-    CHECK(tree->topLevelItem(1)->text(1).startsWith(QStringLiteral("⏸")));
+    CHECK(tree->topLevelItem(1)->text(1) == QString::fromStdString(m->operation(1).spec.name));
     CHECK(tree->topLevelItem(1)->text(4) == "Automática");
     // Regresión (cierre inesperado): desmarcar la casilla de una operación con
     // el ratón reconstruye la secuencia (la pausa automática deja de hacer falta)
@@ -455,7 +458,7 @@ TEST_CASE("Etapa E: transformaciones en Previsualización, pausas, exportación 
     page->simulate();
     auto *sim = w.simulationPage();
     REQUIRE(sim->program());
-    CHECK(tabs->currentIndex() == MainWindow::TabSimulation);
+    CHECK(w.currentTab() == MainWindow::TabSimulation);
     CHECK(sim->fileCount() == 4);
     CHECK(sim->program()->ok());
     CHECK(sim->program()->pauseCount == 0);
@@ -645,11 +648,9 @@ TEST_CASE("Etapa F: calibración en la máquina simulada y correcciones del G-co
     auto *cnc = w.cncPage();
     REQUIRE(cal);
     REQUIRE(cnc);
-    auto *tabs = w.findChild<QTabWidget *>();
-    // La calibración está dentro de la pestaña Control CNC (como Candle: una sola vista de la máquina)
-    CHECK(tabs->widget(MainWindow::TabCnc) == cnc);
+    // La calibración está dentro de la pestaña Dispositivo (como Candle: una sola vista de la máquina)
+    CHECK(w.page(MainWindow::TabCnc) == cnc);
     CHECK(cnc->isAncestorOf(cal));
-    CHECK(tabs->count() == 5);
     cal->setSide(board::MachiningSide::Bottom);
 
     // Fiduciales anchos sugeridos y su operación, al principio de la secuencia
@@ -846,6 +847,54 @@ TEST_CASE("Etapa F: calibración en la máquina simulada y correcciones del G-co
     cnc->stopJob();
     CHECK(sender->state() == JobSender::State::Stopped);
 
+    // Diálogo «Enviar a la CNC»: comprobaciones obligatorias y avisos críticos aceptados expresamente
+    {
+        int calls = 0;
+        bool critical = true;
+        cnc->setSimulationSpeed(1);
+        cnc->setSendDialogHandler([&](SendJobDialog &d) {
+            ++calls;
+            critical = d.hasCritical();
+            CHECK_FALSE(d.canSend());          // nada marcado todavía
+            d.checkAll();
+            return d.canSend();
+        });
+        REQUIRE(cnc->openSendDialog());
+        CHECK(calls == 1);
+        CHECK_FALSE(critical);
+        CHECK(sender->busy());
+        CHECK(sender->currentFile() == 0);
+        cnc->stopJob();
+        // Sin mapa de alturas: aviso crítico; con las casillas marcadas aún no se puede enviar
+        popup::setCriticalAutoAnswer(true);
+        cnc->setHeightMapEnabled(false);
+        popup::setCriticalAutoAnswer(false);
+        cnc->setSendDialogHandler([&](SendJobDialog &d) {
+            critical = d.hasCritical();
+            d.checkAll();
+            CHECK_FALSE(d.canSend());
+            d.acceptRisk(true);
+            return d.canSend();
+        });
+        REQUIRE(cnc->openSendDialog());
+        CHECK(critical);
+        cnc->stopJob();
+        // Volver a activarlo desde el propio diálogo regenera el trabajo sin el aviso
+        cnc->setSendDialogHandler([&](SendJobDialog &d) {
+            CHECK(d.hasCritical());
+            auto *hmBox = d.findChild<QCheckBox *>("envioMapa");
+            REQUIRE(hmBox);
+            hmBox->setChecked(true);
+            CHECK_FALSE(d.hasCritical());
+            CHECK(d.job().files.front().text.find("ADZA CORRECCIONES APLICADAS") != std::string::npos);
+            return false;                       // cancelar
+        });
+        CHECK_FALSE(cnc->openSendDialog());
+        CHECK(m->calibration().settings.heightMap);
+        CHECK_FALSE(sender->busy());
+        cnc->setSendDialogHandler({});
+    }
+
     // El proyecto guarda la calibración
     const QString path = tmp.path() + "/calib.adza";
     REQUIRE(w.saveProjectAs(path));
@@ -861,6 +910,145 @@ TEST_CASE("Etapa F: calibración en la máquina simulada y correcciones del G-co
     CHECK(c2.side(board::MachiningSide::Bottom).edges.angleDeg == doctest::Approx(ed.angleDeg));
     m->setModified(false);
     w2.model()->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+
+TEST_CASE("Interfaz 0.7: barra superior, tema azul marino, modo simple, asistente, resumen y línea de tiempo")
+{
+    QTemporaryDir tmp;
+    auto write = [](const QString &f, const char *c) {
+        QFile o(f);
+        REQUIRE(o.open(QIODevice::WriteOnly));
+        o.write(c);
+    };
+    const QString bot = tmp.path() + "/g-B_Cu.gbr", edge = tmp.path() + "/g-Edge_Cuts.gbr", drl = tmp.path() + "/g.drl";
+    write(bot, "%TF.FileFunction,Copper,L2,Bot*%\n%FSLAX26Y26*%\n%MOMM*%\n%ADD10C,2*%\n%ADD11C,0.4*%\nD10*\n"
+               "X8000000Y10000000D03*\nX22000000Y10000000D03*\nD11*\nX8000000Y10000000D02*\nX22000000Y10000000D01*\nM02*\n");
+    write(edge, "%TF.FileFunction,Profile,NP*%\n%FSLAX26Y26*%\n%MOMM*%\n%ADD10C,0.1*%\nD10*\nG01*\nX0Y0D02*\n"
+                "X30000000Y0D01*\nX30000000Y20000000D01*\nX0Y20000000D01*\nX0Y0D01*\nM02*\n");
+    write(drl, "M48\nMETRIC\nT1C0.8\n%\nT1\nX8.0Y10.0\nX22.0Y10.0\nM30\n");
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.show();
+    {
+        QEventLoop loop;
+        QObject::connect(&w, &MainWindow::importFinished, &loop, &QEventLoop::quit);
+        QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+        w.importPaths({bot, edge, drl});
+        loop.exec();
+    }
+    auto *m = w.model();
+    REQUIRE(m->count() == 3);
+    auto b = m->board();
+    geo::BBox d;
+    d.extend(geo::Point(m->designBounds().left(), m->designBounds().top()));
+    d.extend(geo::Point(m->designBounds().right(), m->designBounds().bottom()));
+    b.margin = 6;
+    b.fitStockTo(d);
+    m->setBoard(b);
+
+    // Barra superior: cuatro pestañas de flujo, solo texto
+    QStringList titles;
+    for (int i = 0; i < 4; ++i) {
+        auto *tb = w.findChild<QPushButton *>(QStringLiteral("pestana%1").arg(i));
+        REQUIRE(tb);
+        titles << tb->text();
+    }
+    CHECK(titles == QStringList({"Preparar", "Operaciones", "Simular", "Dispositivo"}));
+    w.findChild<QPushButton *>("pestana2")->click();
+    CHECK(w.currentTab() == MainWindow::TabSimulation);
+    w.showTab(MainWindow::TabCnc);
+    CHECK(w.findChild<QPushButton *>("pestana3")->isChecked());
+    w.showTab(MainWindow::TabPrepare);
+
+    // Tema: azul marino claro u oscuro (también el fondo de los visores)
+    const QColor lightBg = theme::viewportBackground();
+    w.setThemeMode(true);
+    CHECK(theme::current() == theme::Mode::Dark);
+    CHECK(theme::viewportBackground() != lightBg);
+    CHECK(qApp->styleSheet().contains("#0B1424"));
+    w.setThemeMode(false);
+    CHECK(theme::current() == theme::Mode::Light);
+    CHECK(qApp->styleSheet().contains("#1F3864"));     // azul marino de los botones principales
+
+    // Modo simple: sin los ajustes avanzados y con el asistente rápido
+    auto *panel = w.findChild<DesignTransformPanel *>();
+    auto *quick = w.findChild<QWidget *>("asistenteRapido");
+    REQUIRE(quick);
+    w.setExpertMode(false);
+    CHECK(panel->isHidden());
+    CHECK_FALSE(quick->isHidden());
+    CHECK(w.findChild<QPushButton *>("modoSimple")->isChecked());
+    w.setExpertMode(true);
+    CHECK_FALSE(panel->isHidden());
+    CHECK(quick->isHidden());
+    w.setExpertMode(false);
+
+    // Asistente rápido: placa de una cara, calidad fina (3 pasadas), generada al momento
+    auto *page = w.operationsPage();
+    {
+        QEventLoop loop;
+        QObject::connect(page, &OperationsPage::generationFinished, &loop, &QEventLoop::quit);
+        QTimer::singleShot(20000, &loop, &QEventLoop::quit);
+        CHECK(page->createQuickSequence(OperationsPage::QuickPlan::SingleSide, 2) == 3);
+        loop.exec();
+    }
+    int iso = -1;
+    for (int i = 0; i < m->operationCount(); ++i)
+        if (m->operation(i).spec.type == cam::OperationType::Isolation)
+            iso = i;
+    REQUIRE(iso >= 0);
+    CHECK(m->operation(iso).spec.passes == 3);
+    CHECK(m->operation(iso).spec.side == board::MachiningSide::Bottom);   // el cobre está abajo
+    // Resumen del trabajo: una fila por operación, cambios de herramienta y aviso del mapa
+    auto *table = w.findChild<QTableWidget *>("tablaResumen");
+    REQUIRE(table);
+    CHECK(table->rowCount() == 3);
+    CHECK_FALSE(table->item(0, 2)->text().contains("sin generar"));
+    const QString changes = w.findChild<QLabel *>("cambiosHerramienta")->text();
+    CHECK(changes.contains("al inicio"));
+    CHECK(changes.contains("antes de"));
+    CHECK(w.findChild<QLabel *>("avisoResumen")->text().contains("Mapa de alturas desactivado"));
+    // Sustituir la secuencia pide confirmación (aquí: no)
+    CHECK(page->createQuickSequence(OperationsPage::QuickPlan::DrillOnly, 1) == 0);
+    CHECK(m->operation(iso).spec.type == cam::OperationType::Isolation);
+
+    // Simulación: línea de tiempo con un tramo por archivo y cambios marcados
+    page->simulate();
+    auto *sim = w.simulationPage();
+    REQUIRE(sim->fileCount() >= 2);
+    auto *tl = sim->findChild<JobTimeline *>("lineaTiempo");
+    REQUIRE(tl);
+    CHECK(tl->totalSeconds() > 0);
+    emit tl->seekRequested(1, 0.0);
+    CHECK(sim->currentFile() == 1);
+    CHECK(tl->fraction() > 0.0);
+    sim->grab();
+
+    // Dispositivo: control circular y pasos de la calibración
+    auto *cnc = w.cncPage();
+    auto *link = cnc->machineLink();
+    const double x0 = link->workPosition().x();
+    cnc->findChild<QPushButton *>("moverXmas")->click();
+    CHECK(link->workPosition().x() == doctest::Approx(x0 + 1.0));
+    auto *steps = cnc->findChild<StepIndicator *>("pasosCalibracion");
+    REQUIRE(steps);
+    auto *cal = w.calibrationPage();
+    cal->selectProbe(0);
+    CHECK(steps->state(0) == StepIndicator::State::Done);       // hay sonda
+    CHECK(steps->state(1) == StepIndicator::State::Current);
+    CHECK(steps->state(2) == StepIndicator::State::Pending);
+    cal->goTo(15, 10);
+    for (int k = 0; k < 200 && link->tipGap() > 1.0; ++k)
+        cal->jog(0, 0, -0.5);
+    REQUIRE(cal->zeroZWithContinuity());
+    CHECK(steps->state(1) == StepIndicator::State::Done);
+    CHECK(steps->state(2) == StepIndicator::State::Current);
+    w.showTab(MainWindow::TabCnc);
+    w.grab();
+    w.setExpertMode(true);
+    m->setModified(false);
     popup::setAutomaticAnswers(false);
 }
 

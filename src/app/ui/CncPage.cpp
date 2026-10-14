@@ -2,6 +2,9 @@
 #include "CncPage.h"
 
 #include "CalibrationPage.h"
+#include "Controls.h"
+#include "SendJobDialog.h"
+#include "Theme.h"
 #include "SafetyDialogs.h"
 #include "SimulationView.h"
 #include "ToolChangeDialog.h"
@@ -13,6 +16,8 @@
 
 #include <QButtonGroup>
 #include <QCheckBox>
+#include <QFrame>
+#include <QProgressBar>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFile>
@@ -95,16 +100,17 @@ QVariant SenderTableModel::data(const QModelIndex &i, int role) const
         case 3: return r.reply;
         }
     }
+    const bool dark = theme::current() == theme::Mode::Dark;
     if (role == Qt::BackgroundRole) {
         switch (r.state) {
         case SenderRow::Pending: return {};
-        case SenderRow::Sent: return QColor(255, 244, 200);
-        case SenderRow::Done: return QColor(222, 242, 226);
-        case SenderRow::Error: return QColor(250, 210, 205);
+        case SenderRow::Sent: return dark ? QColor(74, 62, 24) : QColor(255, 244, 200);
+        case SenderRow::Done: return dark ? QColor(24, 58, 42) : QColor(222, 242, 226);
+        case SenderRow::Error: return dark ? QColor(86, 30, 30) : QColor(250, 210, 205);
         }
     }
     if (role == Qt::ForegroundRole && r.state != SenderRow::Pending)
-        return QColor(30, 30, 30);
+        return dark ? QColor(235, 238, 244) : QColor(30, 30, 30);
     return {};
 }
 
@@ -206,16 +212,20 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         auto *bLoad = new QPushButton(QStringLiteral("Cargar el trabajo del proyecto"));
         bLoad->setObjectName(QStringLiteral("cargarTrabajo"));
         auto *bOpen = new QPushButton(QStringLiteral("Abrir G-code…"));
-        btnSend_ = new QPushButton(QStringLiteral("▶ Enviar"));
+        btnSend_ = new QPushButton(QStringLiteral("Enviar…"));
         btnSend_->setObjectName(QStringLiteral("enviarPrograma"));
-        btnPause_ = new QPushButton(QStringLiteral("⏸ Pausa"));
-        btnStop_ = new QPushButton(QStringLiteral("■ Detener"));
+        btnSend_->setToolTip(QStringLiteral("Abre el diálogo «Enviar a la CNC»: correcciones, avisos y comprobaciones."));
+        theme::setRole(btnSend_, theme::Role::Primary);
+        btnPause_ = new QPushButton(QStringLiteral("Pausa"));
+        btnStop_ = new QPushButton(QStringLiteral("Detener"));
+        theme::setRole(btnStop_, theme::Role::Danger);
         speed_ = new QComboBox;
         speed_->setObjectName(QStringLiteral("velocidadEnvio"));
         for (int f : {1, 5, 20, 100, 1000})
             speed_->addItem(QStringLiteral("×%1").arg(f), f);
         speed_->setCurrentIndex(1);
         speed_->setToolTip(QStringLiteral("Velocidad del ensayo con la máquina simulada"));
+        theme::markExpert(bOpen);
         row->addWidget(bLoad);
         row->addWidget(bOpen);
         row->addSpacing(16);
@@ -226,9 +236,21 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         row->addWidget(new QLabel(QStringLiteral("Simulación:")));
         row->addWidget(speed_);
         v->addLayout(row);
+        bar_ = new QProgressBar;
+        bar_->setObjectName(QStringLiteral("barraProgreso"));
+        bar_->setRange(0, 1000);
+        bar_->setValue(0);
+        bar_->setTextVisible(false);
+        auto *prow = new QHBoxLayout;
         progress_ = new QLabel;
         progress_->setObjectName(QStringLiteral("progresoEnvio"));
-        v->addWidget(progress_);
+        remaining_ = new QLabel;
+        remaining_->setObjectName(QStringLiteral("tiempoRestante"));
+        remaining_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        prow->addWidget(progress_, 1);
+        prow->addWidget(remaining_);
+        v->addWidget(bar_);
+        v->addLayout(prow);
         leftSplit->addWidget(g);
         connect(bLoad, &QPushButton::clicked, this, &CncPage::loadProjectJob);
         connect(bOpen, &QPushButton::clicked, this, [this] {
@@ -251,7 +273,7 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
             projectJob_ = false;
             loadFiles({gf}, QFileInfo(f).fileName());
         });
-        connect(btnSend_, &QPushButton::clicked, this, &CncPage::startJob);
+        connect(btnSend_, &QPushButton::clicked, this, &CncPage::openSendDialog);
         connect(btnPause_, &QPushButton::clicked, this, &CncPage::pauseOrResume);
         connect(btnStop_, &QPushButton::clicked, this, &CncPage::stopJob);
         connect(speed_, &QComboBox::currentIndexChanged, this, [this] { sender_->setSpeed(speed_->currentData().toDouble()); });
@@ -275,61 +297,110 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         auto *v = new QVBoxLayout(g);
         state_ = new QLabel;
         state_->setObjectName(QStringLiteral("estadoCnc"));
-        work_ = new QLabel;
+        state_->setTextFormat(Qt::RichText);
+        v->addWidget(state_);
+        auto *tiles = new QHBoxLayout;
+        tiles->setSpacing(6);
         QFont big(QStringLiteral("monospace"));
         big.setStyleHint(QFont::Monospace);
-        big.setPointSizeF(13);
+        big.setPointSizeF(12.5);
         big.setBold(true);
-        work_->setFont(big);
-        machinePos_ = new QLabel;
-        machinePos_->setStyleSheet(QStringLiteral("color:#666"));
-        v->addWidget(state_);
+        const char *axes[] = {"X trabajo", "Y trabajo", "Z trabajo"};
+        for (int i = 0; i < 3; ++i) {
+            auto *f = new QFrame;
+            f->setObjectName(QStringLiteral("tarjetaEje"));
+            auto *fv = new QVBoxLayout(f);
+            fv->setContentsMargins(10, 6, 10, 6);
+            fv->setSpacing(0);
+            auto *cap = new QLabel(QString::fromUtf8(axes[i]));
+            cap->setObjectName(QStringLiteral("tituloTarjeta"));
+            tile_[i] = new QLabel(QStringLiteral("0,000"));
+            tile_[i]->setFont(big);
+            fv->addWidget(cap);
+            fv->addWidget(tile_[i]);
+            tiles->addWidget(f, 1);
+        }
+        v->addLayout(tiles);
+        work_ = new QLabel;
+        work_->setVisible(false);   // texto completo (pruebas y lectores de pantalla)
         v->addWidget(work_);
+        machinePos_ = new QLabel;
+        machinePos_->setWordWrap(true);
+        machinePos_->setObjectName(QStringLiteral("textoSecundario"));
+        theme::markExpert(machinePos_);
         v->addWidget(machinePos_);
         right->addWidget(g);
     }
     {
-        auto *g = new QGroupBox(QStringLiteral("Control"));
-        auto *h = new QHBoxLayout(g);
-        auto *grid = new QGridLayout;
-        auto btn = [&](const QString &t, double dx, double dy, double dz, int r, int c) {
+        auto *g = new QGroupBox(QStringLiteral("Mover"));
+        auto *v = new QVBoxLayout(g);
+        auto *h = new QHBoxLayout;
+        auto *pad = new JogPad;
+        connect(pad, &JogPad::jog, this, [this](int dx, int dy) {
+            const double st = step_->value();
+            calib_->jog(dx * st, dy * st, 0);
+        });
+        connect(pad, &JogPad::home, this, [this] { calib_->goTo(0, 0); });
+        h->addWidget(pad);
+        auto *zc = new QVBoxLayout;
+        zc->addStretch();
+        for (int dz : {1, -1}) {
+            auto *b = new QPushButton(dz > 0 ? QStringLiteral("Z+") : QStringLiteral("Z−"));
+            b->setObjectName(dz > 0 ? QStringLiteral("moverZmas") : QStringLiteral("moverZmenos"));
+            b->setFixedSize(64, 44);
+            connect(b, &QPushButton::clicked, this, [this, dz] { calib_->jog(0, 0, dz * step_->value()); });
+            zc->addWidget(b);
+        }
+        zc->addStretch();
+        h->addLayout(zc);
+        auto *col = new QVBoxLayout;
+        col->setSpacing(4);
+        auto add = [&](const QString &t, auto fn, bool expert = false) {
             auto *b = new QPushButton(t);
-            b->setFixedWidth(46);
-            connect(b, &QPushButton::clicked, this, [=] {
-                const double st = step_->value();
-                calib_->jog(dx * st, dy * st, dz * st);
-            });
-            grid->addWidget(b, r, c);
+            connect(b, &QPushButton::clicked, this, fn);
+            if (expert)
+                theme::markExpert(b);
+            col->addWidget(b);
         };
-        btn(QStringLiteral("Y+"), 0, 1, 0, 0, 1);
-        btn(QStringLiteral("X−"), -1, 0, 0, 1, 0);
-        btn(QStringLiteral("X+"), 1, 0, 0, 1, 2);
-        btn(QStringLiteral("Y−"), 0, -1, 0, 2, 1);
-        btn(QStringLiteral("Z+"), 0, 0, 1, 0, 3);
-        btn(QStringLiteral("Z−"), 0, 0, -1, 2, 3);
+        add(QStringLiteral("Fijar X0 Y0 aquí"), [this] { calib_->setXYZeroHere(); });
+        add(QStringLiteral("Cero Z (continuidad)"), [this] { calib_->zeroZWithContinuity(); });
+        add(QStringLiteral("Desbloquear ($X)"), [this] { sendConsole(QStringLiteral("$X")); });
+        add(QStringLiteral("Montar la sonda"), [this] { calib_->mountSelectedProbe(); }, true);
+        add(QStringLiteral("Montar la herramienta"), [this] { calib_->mountTool(); }, true);
+        col->addStretch();
+        h->addLayout(col, 1);
+        v->addLayout(h);
+        auto *steps = new QHBoxLayout;
+        steps->setSpacing(4);
+        steps->addWidget(new QLabel(QStringLiteral("Paso:")));
         step_ = new QDoubleSpinBox;
         step_->setRange(0.01, 50);
         step_->setValue(1.0);
         step_->setSuffix(QStringLiteral(" mm"));
         step_->setObjectName(QStringLiteral("pasoMover"));
-        grid->addWidget(step_, 1, 3);
-        h->addLayout(grid);
-        auto *col = new QGridLayout;
-        auto add = [&](const QString &t, int r, int c, auto fn) {
-            auto *b = new QPushButton(t);
-            connect(b, &QPushButton::clicked, this, fn);
-            col->addWidget(b, r, c);
-        };
-        add(QStringLiteral("Fijar X0 Y0"), 0, 0, [this] { calib_->setXYZeroHere(); });
-        add(QStringLiteral("Cero Z (continuidad)"), 0, 1, [this] { calib_->zeroZWithContinuity(); });
-        add(QStringLiteral("Ir a X0 Y0"), 1, 0, [this] { calib_->goTo(0, 0); });
-        add(QStringLiteral("Desbloquear ($X)"), 1, 1, [this] { sendConsole(QStringLiteral("$X")); });
-        add(QStringLiteral("Montar la sonda"), 2, 0, [this] { calib_->mountSelectedProbe(); });
-        add(QStringLiteral("Montar la herramienta"), 2, 1, [this] { calib_->mountTool(); });
-        h->addLayout(col, 1);
+        auto *grp = new QButtonGroup(g);
+        for (double st : {0.01, 0.1, 1.0, 10.0}) {
+            auto *b = new QPushButton(QString::number(st).replace(QLatin1Char('.'), QLatin1Char(',')));
+            b->setCheckable(true);
+            b->setChecked(st == 1.0);
+            b->setFixedWidth(52);
+            grp->addButton(b);
+            steps->addWidget(b);
+            connect(b, &QPushButton::clicked, this, [this, st] { step_->setValue(st); });
+        }
+        connect(step_, &QDoubleSpinBox::valueChanged, this, [grp](double val) {
+            for (auto *b : grp->buttons())
+                if (std::abs(b->text().replace(QLatin1Char(','), QLatin1Char('.')).toDouble() - val) < 1e-9)
+                    b->setChecked(true);
+        });
+        steps->addWidget(step_);
+        theme::markExpert(step_);
+        steps->addStretch();
+        v->addLayout(steps);
         right->addWidget(g);
     }
     auto *tabs = new QTabWidget;
+    panelTabs_ = tabs;
     tabs->setObjectName(QStringLiteral("panelCnc"));
     {
         auto *w = new QWidget;
@@ -376,12 +447,18 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         tabs->addTab(scroll, QStringLiteral("Calibración"));
     }
     tabs->addTab(buildCorrections(), QStringLiteral("Correcciones"));
-    right->addWidget(tabs, 1);
-    rightW->setMinimumWidth(400);
-    rightW->setMaximumWidth(560);
-    split->addWidget(rightW);
+    // Estado y Mover arriba, pestañas abajo: el divisor deja más sitio a la calibración
+    auto *rightSplit = new QSplitter(Qt::Vertical);
+    rightSplit->addWidget(rightW);
+    rightSplit->addWidget(tabs);
+    rightSplit->setStretchFactor(0, 0);
+    rightSplit->setStretchFactor(1, 1);
+    rightSplit->setMinimumWidth(440);
+    rightSplit->setMaximumWidth(660);
+    split->addWidget(rightSplit);
     split->setStretchFactor(0, 3);
     split->setStretchFactor(1, 2);
+    split->setSizes({1000, 600});
 
     // --- Conexiones ------------------------------------------------------------
     connect(link_, &MachineLink::positionChanged, this, &CncPage::updateLive);
@@ -405,6 +482,7 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         view_->update();
     });
     connect(calib_, &CalibrationPage::zoomToToolRequested, zoomTool_, &QCheckBox::setChecked);
+    connect(calib_, &CalibrationPage::reviewRequested, this, [this] { panelTabs_->setCurrentIndex(2); });
     connect(model_, &ProjectModel::boardChanged, this, &CncPage::pushJobToView);
     sender_->setSpeed(speed_->currentData().toDouble());
     pushJobToView();
@@ -480,6 +558,7 @@ void CncPage::loadFiles(const std::vector<cam::GcodeFile> &files, const QString 
     lim.junctionDeviation = m.junctionDeviation;
     sender_->setLimits(lim);
     sender_->load(files, source);
+    source_ = source;
     updating_ = true;
     fileCombo_->clear();
     for (const auto &f : files)
@@ -555,9 +634,62 @@ bool CncPage::startJob()
         index = std::max(0, index);
     if (!confirmFile(index))
         return false;
+    return beginFile(index);
+}
+
+bool CncPage::beginFile(int index)
+{
     link_->mountTool();   // máquina simulada: la sonda 3D no corta
     appendConsole(QStringLiteral("** Enviando %1").arg(QString::fromStdString(sender_->file(index).name)));
     return sender_->startFile(index);
+}
+
+bool CncPage::openSendDialog()
+{
+    if (sender_->busy()) {
+        popup::info(this, QStringLiteral("Enviar a la CNC"), QStringLiteral("Ya se está enviando un trabajo: páuselo o deténgalo antes."));
+        return false;
+    }
+    if (link_->inAlarm()) {
+        popup::warning(this, QStringLiteral("Enviar a la CNC"), QStringLiteral("La máquina está en alarma: desbloquéela ($X) y revise la posición."));
+        return false;
+    }
+    // El trabajo del proyecto se vuelve a generar (correcciones y secuencia al día)
+    if (model_->operationCount() > 0 && (projectJob_ || sender_->fileCount() == 0) && !loadProjectJob())
+        return false;
+    if (sender_->fileCount() == 0) {
+        popup::info(this, QStringLiteral("Enviar a la CNC"),
+                    QStringLiteral("No hay trabajo: cree operaciones en la pestaña Operaciones o abra un archivo de G-code."));
+        return false;
+    }
+    SendJobDialog::Job job;
+    job.source = source_;
+    job.files = sender_->files();
+    job.project = projectJob_;
+    job.machine = QString::fromStdString(machineFn_().name);
+    job.simulated = link_->isSimulated();
+    SendJobDialog dlg(model_, job, [this](SendJobDialog::Job &j) {
+        if (!loadProjectJob())
+            return false;
+        j.files = sender_->files();
+        j.source = source_;
+        return true;
+    }, this);
+    bool go;
+    if (popup::automaticAnswers()) {
+        popup::lastMessages() << QStringLiteral("Enviar a la CNC: ") + dlg.noticeTexts().join(QStringLiteral(" | "));
+        if (sendDialogHandler_) {
+            go = sendDialogHandler_(dlg);
+        } else {
+            dlg.checkAll();
+            go = dlg.canSend();
+        }
+    } else {
+        go = dlg.exec() == QDialog::Accepted;
+    }
+    if (!go)
+        return false;
+    return beginFile(0);
 }
 
 void CncPage::pauseOrResume()
@@ -625,6 +757,9 @@ void CncPage::updateLive()
     view_->setLivePosition(pos, done, on);
     const QVector3D w = link_->workPosition(), o = link_->workOffset();
     work_->setText(QStringLiteral("X %1   Y %2   Z %3").arg(num(pos.x), num(pos.y), num(pos.z)));
+    tile_[0]->setText(num(pos.x));
+    tile_[1]->setText(num(pos.y));
+    tile_[2]->setText(num(pos.z));
     machinePos_->setText(QStringLiteral("Máquina: X %1  Y %2  Z %3 · origen G54: X %4 Y %5 Z %6")
                              .arg(num(w.x() + o.x()), num(w.y() + o.y()), num(w.z() + o.z()))
                              .arg(num(o.x()), num(o.y()), num(o.z())));
@@ -639,6 +774,15 @@ void CncPage::updateLive()
                                     QString::fromStdString(gcode::formatDuration(sender_->total()))));
         if (sender_->busy() && sent > 0)
             program_->scrollTo(table_->index(sent - 1, 0), QAbstractItemView::PositionAtCenter);
+        const double tot = sender_->total();
+        bar_->setValue(tot > 0 ? static_cast<int>(1000.0 * std::clamp(sender_->elapsed() / tot, 0.0, 1.0)) : 0);
+        remaining_->setText(tot > 0 ? QStringLiteral("%1 %  ·  restan %2")
+                                          .arg(static_cast<int>(100.0 * std::clamp(sender_->elapsed() / tot, 0.0, 1.0)))
+                                          .arg(QString::fromStdString(gcode::formatDuration(std::max(0.0, tot - sender_->elapsed()))))
+                                    : QString());
+    } else {
+        bar_->setValue(0);
+        remaining_->clear();
     }
     updateState();
 }
@@ -655,13 +799,25 @@ void CncPage::updateState()
     case JobSender::State::Stopped: st = QStringLiteral("Detenido"); break;
     case JobSender::State::Error: st = QStringLiteral("Error"); break;
     }
-    if (link_->inAlarm())
-        st = QStringLiteral("<b style='color:#c0392b'>ALARMA</b> (desbloquee con $X)");
-    state_->setText(QStringLiteral("<b>%1</b> · %2").arg(link_->isSimulated() ? QStringLiteral("Máquina simulada") : link_->name(), st));
+    QString bg = QStringLiteral("#E1E9F6"), fg = QStringLiteral("#1F3864");
+    switch (sender_->state()) {
+    case JobSender::State::Running: bg = QStringLiteral("#DDF3E8"); fg = QStringLiteral("#1D6B45"); break;
+    case JobSender::State::Paused:
+    case JobSender::State::FileDone: bg = QStringLiteral("#FFF1D6"); fg = QStringLiteral("#8A5A00"); break;
+    case JobSender::State::Error: bg = QStringLiteral("#FBE0DD"); fg = QStringLiteral("#B3261E"); break;
+    default: break;
+    }
+    if (link_->inAlarm()) {
+        st = QStringLiteral("ALARMA: desbloquee con $X");
+        bg = QStringLiteral("#FBE0DD");
+        fg = QStringLiteral("#B3261E");
+    }
+    state_->setText(QStringLiteral("<b>%1</b> &nbsp; <span style='background:%2; color:%3; font-weight:700'>&nbsp;%4&nbsp;</span>")
+                        .arg(link_->isSimulated() ? QStringLiteral("Máquina simulada") : link_->name(), bg, fg, st));
     const bool busy = sender_->busy();
     btnSend_->setEnabled(!busy && sender_->fileCount() > 0);
     btnPause_->setEnabled(busy);
-    btnPause_->setText(sender_->state() == JobSender::State::Paused ? QStringLiteral("▶ Reanudar") : QStringLiteral("⏸ Pausa"));
+    btnPause_->setText(sender_->state() == JobSender::State::Paused ? QStringLiteral("Reanudar") : QStringLiteral("Pausa"));
     btnStop_->setEnabled(busy);
     fileCombo_->setEnabled(!busy);
 }
@@ -735,7 +891,7 @@ QWidget *CncPage::buildCorrections()
             // Advertencia crítica: «Cancelar» lo deja activado
             for (const auto &n : currentNotices())
                 if (n.level == calib::NoticeLevel::Critical
-                    && !popup::critical(this, QStringLiteral("⚠ ") + QString::fromStdString(n.title),
+                    && !popup::critical(this, QString::fromStdString(n.title),
                                         QString::fromStdString(n.text) + QStringLiteral("\n\n¿Desactivarlo de todos modos?"))) {
                     heightMap_->setChecked(true);
                     break;
@@ -829,17 +985,19 @@ void CncPage::refreshCorrections()
                   .arg(QString::fromUtf8(sideName(s)), fs, es,
                        shared ? QStringLiteral(" → <b>usa la alineación de la otra cara</b>") : QString());
     }
-    hmState_->setText(QStringLiteral("<span style='color:#555'>%1</span>").arg(hm.join(QStringLiteral("<br>"))));
-    alignState_->setText(QStringLiteral("<span style='color:#555'>%1</span>").arg(al.join(QStringLiteral("<br>"))));
+    hmState_->setText(QStringLiteral("<span style='color:gray'>%1</span>").arg(hm.join(QStringLiteral("<br>"))));
+    alignState_->setText(QStringLiteral("<span style='color:gray'>%1</span>").arg(al.join(QStringLiteral("<br>"))));
     notices_->clear();
     for (const auto &n : currentNotices()) {
-        auto *it = new QListWidgetItem(QStringLiteral("%1\n%2").arg(QString::fromStdString(n.title), QString::fromStdString(n.text)));
-        const auto icon = n.level == calib::NoticeLevel::Critical ? QStyle::SP_MessageBoxCritical
-                          : n.level == calib::NoticeLevel::Warning ? QStyle::SP_MessageBoxWarning
-                                                                   : QStyle::SP_MessageBoxInformation;
-        it->setIcon(style()->standardIcon(icon));
+        const QString level = n.level == calib::NoticeLevel::Critical ? QStringLiteral("CRÍTICO")
+                              : n.level == calib::NoticeLevel::Warning ? QStringLiteral("Aviso")
+                                                                       : QStringLiteral("Información");
+        auto *it = new QListWidgetItem(
+            QStringLiteral("%1: %2\n%3").arg(level, QString::fromStdString(n.title), QString::fromStdString(n.text)));
         if (n.level == calib::NoticeLevel::Critical)
             it->setForeground(QColor(192, 57, 43));
+        else if (n.level == calib::NoticeLevel::Warning)
+            it->setForeground(QColor(166, 106, 0));
         notices_->addItem(it);
     }
     updating_ = false;

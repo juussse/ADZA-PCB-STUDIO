@@ -714,7 +714,7 @@ public:
         const auto &f = ctx.fiducials;
         const int n = static_cast<int>(f.positions.size());
         if (n < board::kMinFiducials || n > board::kMaxFiducials) {
-            err(r, "Defina 3 o 4 agujeros fiduciales en Control CNC → Calibración (ahora hay " + std::to_string(n) + ")");
+            err(r, "Defina 3 o 4 agujeros fiduciales en Dispositivo → Calibración (ahora hay " + std::to_string(n) + ")");
             return r;
         }
         const double D = f.diameter;
@@ -764,8 +764,8 @@ public:
         tp.label = t.name + " (" + std::to_string(n) + " fiduciales Ø " + fmt(D, 2) + ")";
         r.toolpaths.push_back(std::move(tp));
         info(r, f.kind == board::FiducialKind::Fine
-                    ? "Fiduciales finos: se alinean a ojo (Control CNC → Calibración → asignar coordenada)."
-                    : "Fiduciales anchos: la sonda 3D mide su centro con 3 contactos (Control CNC → Calibración).");
+                    ? "Fiduciales finos: se alinean a ojo (Dispositivo → Calibración → asignar coordenada)."
+                    : "Fiduciales anchos: la sonda 3D mide su centro con 3 contactos (Dispositivo → Calibración).");
         info(r, "Taládrelos en la primera cara, antes de mover la placa: sirven de referencia para todo lo demás.");
         return r;
     }

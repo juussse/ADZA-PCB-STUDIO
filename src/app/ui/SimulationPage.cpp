@@ -2,6 +2,8 @@
 #include "SimulationPage.h"
 
 #include "SimulationView.h"
+#include "Controls.h"
+#include "Theme.h"
 #include "SafetyDialogs.h"
 #include "ToolChangeDialog.h"
 #include "services/MachineLink.h"
@@ -80,7 +82,9 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
     btn3D->setAutoExclusive(true);
     top->addWidget(btnPlan);
     top->addWidget(btn3D);
-    top->addWidget(new QLabel(QStringLiteral("Exagerar profundidad:")));
+    auto *zLabel = new QLabel(QStringLiteral("Exagerar profundidad:"));
+    theme::markExpert(zLabel);
+    top->addWidget(zLabel);
     zScale_ = new QDoubleSpinBox;
     zScale_->setRange(1, 100);
     zScale_->setDecimals(0);
@@ -89,7 +93,10 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
     zScale_->setToolTip(QStringLiteral("En 3D, multiplica las profundidades bajo la superficie para que se aprecien\n"
                                        "(0,1 mm es muy poco). La altura sobre la placa se dibuja a escala real."));
     top->addWidget(zScale_);
-    top->addWidget(new QLabel(QStringLiteral("Cámara:")));
+    theme::markExpert(zScale_);
+    auto *camLabel = new QLabel(QStringLiteral("Cámara:"));
+    theme::markExpert(camLabel);
+    top->addWidget(camLabel);
     camera_ = new QComboBox;
     camera_->addItem(QStringLiteral("Estándar"));
     camera_->addItem(QStringLiteral("Seguir la herramienta"));
@@ -97,6 +104,7 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
     camera_->setToolTip(QStringLiteral("«Seguir la herramienta»: la cámara acompaña a la herramienta; los giros y\n"
                                        "desplazamientos con el ratón son relativos a ella."));
     top->addWidget(camera_);
+    theme::markExpert(camera_);
     removal_ = new QCheckBox(QStringLiteral("Arranque de material"));
     removal_->setChecked(true);
     removal_->setObjectName(QStringLiteral("arranqueMaterial"));
@@ -106,9 +114,11 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
     paths_ = new QCheckBox(QStringLiteral("Trayectorias"));
     paths_->setChecked(false);   // con el arranque de material, la placa ya muestra el avance
     top->addWidget(paths_);
+    theme::markExpert(paths_);
     auto *rapids = new QCheckBox(QStringLiteral("Rápidos"));
     rapids->setChecked(true);
     top->addWidget(rapids);
+    theme::markExpert(rapids);
     auto *btnFit = new QPushButton(QStringLiteral("Ajustar"));
     top->addWidget(btnFit);
     top->addStretch();
@@ -154,12 +164,12 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
 
     // --- Reproducción -----------------------------------------------------------
     auto *bar = new QHBoxLayout;
-    btnRestart_ = new QPushButton(QStringLiteral("⏮"));
+    btnRestart_ = new QPushButton(QStringLiteral("Al inicio"));
     btnRestart_->setToolTip(QStringLiteral("Volver al principio"));
-    btnPlay_ = new QPushButton(QStringLiteral("▶ Reproducir"));
+    btnPlay_ = new QPushButton(QStringLiteral("Reproducir"));
     btnPlay_->setObjectName(QStringLiteral("reproducir"));
-    btnNextPause_ = new QPushButton(QStringLiteral("⏭ Siguiente archivo"));
-    btnRehearse_ = new QPushButton(QStringLiteral("▶▶ Ensayar el trabajo completo"));
+    btnNextPause_ = new QPushButton(QStringLiteral("Siguiente archivo"));
+    btnRehearse_ = new QPushButton(QStringLiteral("Ensayar el trabajo completo"));
     btnRehearse_->setObjectName(QStringLiteral("ensayarTrabajo"));
     btnRehearse_->setToolTip(QStringLiteral(
         "Reproduce todos los archivos en orden. Antes de empezar se muestra la lista de seguridad y, entre\n"
@@ -172,14 +182,19 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
     speed_->setObjectName(QStringLiteral("velocidadSimulacion"));
     slider_ = new QSlider(Qt::Horizontal);
     slider_->setRange(0, kSliderSteps);
+    slider_->setVisible(false);   // la línea de tiempo del trabajo hace de barra de posición
+    timeline_ = new JobTimeline;
+    timeline_->setObjectName(QStringLiteral("lineaTiempo"));
     timeLabel_ = new QLabel(QStringLiteral("0:00:00 / 0:00:00"));
     bar->addWidget(btnRestart_);
     bar->addWidget(btnPlay_);
     bar->addWidget(btnNextPause_);
     bar->addWidget(btnRehearse_);
     bar->addWidget(speed_);
-    bar->addWidget(slider_, 1);
+    bar->addWidget(slider_);
+    bar->addStretch(1);
     bar->addWidget(timeLabel_);
+    root->addWidget(timeline_);
     root->addLayout(bar);
     status_ = new QLabel;
     status_->setTextFormat(Qt::RichText);
@@ -199,6 +214,14 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
     });
     connect(btnRehearse_, &QPushButton::clicked, this, &SimulationPage::startRehearsal);
     connect(slider_, &QSlider::sliderMoved, this, [this](int v) { seek(totalTime() * v / kSliderSteps); });
+    connect(timeline_, &JobTimeline::seekRequested, this, [this](int file, double secs) {
+        if (file != current_) {
+            rehearsal_ = false;
+            pause();
+            selectFile(file);
+        }
+        seek(secs);
+    });
     connect(fileCombo_, &QComboBox::activated, this, [this](int i) {
         rehearsal_ = false;
         selectFile(i);
@@ -302,7 +325,7 @@ void SimulationPage::refreshFileList()
     for (size_t i = 0; i < files_.size(); ++i) {
         const auto &f = files_[i];
         if (!f.beforeRunning.empty()) {
-            auto *p = new QListWidgetItem(QStringLiteral("   ⏸ %1").arg(QString::fromStdString(f.beforeRunning)));
+            auto *p = new QListWidgetItem(QStringLiteral("      Pausa: %1").arg(QString::fromStdString(f.beforeRunning)));
             p->setForeground(QColor(140, 85, 0));
             p->setData(Qt::UserRole, static_cast<int>(i));
             p->setToolTip(QString::fromStdString(f.beforeRunning));
@@ -320,10 +343,26 @@ void SimulationPage::refreshFileList()
             QFont fb = it->font();
             fb.setBold(true);
             it->setFont(fb);
-            it->setBackground(QColor(220, 240, 225));
+            it->setBackground(theme::track());
         }
         events_->addItem(it);
     }
+    refreshTimeline();
+}
+
+void SimulationPage::refreshTimeline()
+{
+    std::vector<JobTimeline::Segment> segs;
+    for (size_t i = 0; i < files_.size(); ++i) {
+        JobTimeline::Segment sg;
+        sg.seconds = i < progs_.size() && progs_[i] ? progs_[i]->totalSeconds : files_[i].estimatedSeconds;
+        sg.label = QString::fromStdString(files_[i].firstTool.empty() ? files_[i].title : files_[i].firstTool);
+        sg.toolChange = files_[i].toolChange;
+        sg.sideChange = files_[i].sideChange;
+        segs.push_back(sg);
+    }
+    timeline_->setSegments(segs);
+    timeline_->setPosition(current_, t_);
 }
 
 bool SimulationPage::confirmStart(int index)
@@ -429,7 +468,7 @@ void SimulationPage::selectFile(int index)
         prog_.reset();
         pushJobToView();
         code_->clear();
-        info_->setText(QStringLiteral("<span style='color:#555'>Genere las trayectorias en <b>Operaciones</b> y pulse "
+        info_->setText(QStringLiteral("<span style='color:gray'>Genere las trayectorias en <b>Operaciones</b> y pulse "
                                       "<b>Simular</b>, o abra un archivo de G-code.<br>La simulación es geométrica: "
                                       "no demuestra que el material se haya retirado realmente.</span>"));
         diag_->clear();
@@ -484,7 +523,7 @@ void SimulationPage::play()
     clock_.restart();
     timer_.start();
     view_->setInteractive(true);
-    btnPlay_->setText(QStringLiteral("⏸ Pausa"));
+    btnPlay_->setText(QStringLiteral("Pausa"));
     refreshTime();
 }
 
@@ -492,7 +531,7 @@ void SimulationPage::pause()
 {
     timer_.stop();
     view_->setInteractive(false);
-    btnPlay_->setText(QStringLiteral("▶ Reproducir"));
+    btnPlay_->setText(QStringLiteral("Reproducir"));
 }
 
 void SimulationPage::seek(double s)
@@ -526,10 +565,10 @@ void SimulationPage::tick()
             t_ = e.time;
             ++nextEvent_;
             pause();
-            stopMessage_ = QStringLiteral("⏸ <b>Pausa del programa</b> (línea %1) — pulse ▶ para continuar.").arg(e.line);
+            stopMessage_ = QStringLiteral("<b>Pausa del programa</b> (línea %1): pulse Reproducir para continuar.").arg(e.line);
             refreshTime();
             popup::info(this, QStringLiteral("Pausa del programa (M0)"),
-                        QStringLiteral("Línea %1: %2\n\nPulse ▶ para continuar, como «Iniciar ciclo» en la máquina.")
+                        QStringLiteral("Línea %1: %2\n\nPulse Reproducir para continuar, como «Iniciar ciclo» en la máquina.")
                             .arg(e.line)
                             .arg(QString::fromStdString(e.text)));
             return;
@@ -560,7 +599,9 @@ void SimulationPage::highlightLine(int line)
     QTextEdit::ExtraSelection sel;
     sel.cursor = c;
     sel.cursor.clearSelection();
-    sel.format.setBackground(QColor(255, 235, 150));
+    const bool dark = theme::current() == theme::Mode::Dark;
+    sel.format.setBackground(dark ? QColor(92, 76, 22) : QColor(255, 235, 150));
+    sel.format.setForeground(dark ? QColor(255, 255, 255) : QColor(20, 24, 32));
     sel.format.setProperty(QTextFormat::FullWidthSelection, true);
     code_->setExtraSelections({sel});
     code_->setTextCursor(c);
@@ -575,6 +616,7 @@ void SimulationPage::refreshTime()
     slider_->setValue(total > 0 ? static_cast<int>(std::lround(t_ / total * kSliderSteps)) : 0);
     slider_->blockSignals(false);
     timeLabel_->setText(QStringLiteral("%1 / %2").arg(hms(t_), hms(total)));
+    timeline_->setPosition(current_, t_);
     if (!prog_ || prog_->moves.empty()) {
         status_->setText(stopMessage_);
         return;

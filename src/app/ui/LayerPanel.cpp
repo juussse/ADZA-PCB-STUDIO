@@ -33,10 +33,7 @@ LayerPanel::LayerPanel(ProjectModel *model, QWidget *parent)
     : QWidget(parent), model_(model)
 {
     auto *lay = new QVBoxLayout(this);
-    lay->setContentsMargins(6, 6, 6, 6);
-
-    auto *title = new QLabel(QStringLiteral("<b>Capas</b>"));
-    lay->addWidget(title);
+    lay->setContentsMargins(0, 0, 0, 0);
 
     tree_ = new QTreeWidget;
     tree_->setColumnCount(2);
@@ -45,6 +42,7 @@ LayerPanel::LayerPanel(ProjectModel *model, QWidget *parent)
     tree_->setUniformRowHeights(true);
     tree_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     tree_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    tree_->setMinimumHeight(170);
     lay->addWidget(tree_, 1);
 
     props_ = new QGroupBox(QStringLiteral("Propiedades de la capa"));
@@ -53,7 +51,7 @@ LayerPanel::LayerPanel(ProjectModel *model, QWidget *parent)
     for (auto f : layers::allFunctions())
         function_->addItem(QString::fromUtf8(layers::displayName(f)), static_cast<int>(f));
     function_->setToolTip(QStringLiteral(
-        "Función de la capa. Si la detección automática no es fiable (⚠), asígnela manualmente."));
+        "Función de la capa. Si la detección automática no es fiable, asígnela manualmente."));
     color_ = new QPushButton;
     opacity_ = new QSlider(Qt::Horizontal);
     opacity_->setRange(5, 100);
@@ -143,7 +141,7 @@ void LayerPanel::refreshRow(int index)
         fn += QStringLiteral(" ✎");
     else if (l.source.detected.confidence == layers::Confidence::Low
              || l.function == LayerFunction::Unknown)
-        fn += QStringLiteral(" ⚠");
+        fn += QStringLiteral(" (revisar)");
     it->setText(1, fn);
     it->setForeground(1, l.function == LayerFunction::Unknown ? QBrush(QColor(200, 120, 0)) : QBrush());
     // Capas que no se fabrican con la configuración de placa actual

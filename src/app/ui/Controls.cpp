@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: MIT
+#include "Controls.h"
+
+#include "Theme.h"
+
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPushButton>
+
+#include <algorithm>
+#include <cmath>
+
+namespace adza::app {
+
+// ===========================================================================
+// JogPad
+// ===========================================================================
+JogPad::JogPad(QWidget *parent) : QWidget(parent)
+{
+    auto make = [this](const QString &t, const QString &name, const QString &tip) {
+        auto *b = new QPushButton(t, this);
+        b->setObjectName(name);
+        b->setToolTip(tip);
+        b->setFixedSize(46, 46);
+        b->setCursor(Qt::PointingHandCursor);
+        b->setStyleSheet(QStringLiteral("QPushButton { border-radius: 23px; font-weight: 700; padding: 0; }"));
+        return b;
+    };
+    yp_ = make(QStringLiteral("Y+"), QStringLiteral("moverYmas"), QStringLiteral("Mover Y hacia atrás un paso"));
+    ym_ = make(QStringLiteral("Y−"), QStringLiteral("moverYmenos"), QStringLiteral("Mover Y hacia delante un paso"));
+    xp_ = make(QStringLiteral("X+"), QStringLiteral("moverXmas"), QStringLiteral("Mover X a la derecha un paso"));
+    xm_ = make(QStringLiteral("X−"), QStringLiteral("moverXmenos"), QStringLiteral("Mover X a la izquierda un paso"));
+    center_ = make(QStringLiteral("X0Y0"), QStringLiteral("irOrigen"), QStringLiteral("Ir al origen de trabajo X0 Y0"));
+    center_->setProperty("rol", QStringLiteral("primario"));
+    center_->setStyleSheet(center_->styleSheet() + QStringLiteral("QPushButton { font-size: 8pt; }"));
+    connect(yp_, &QPushButton::clicked, this, [this] { emit jog(0, 1); });
+    connect(ym_, &QPushButton::clicked, this, [this] { emit jog(0, -1); });
+    connect(xp_, &QPushButton::clicked, this, [this] { emit jog(1, 0); });
+    connect(xm_, &QPushButton::clicked, this, [this] { emit jog(-1, 0); });
+    connect(center_, &QPushButton::clicked, this, &JogPad::home);
+    setMinimumSize(176, 176);
+}
+
+void JogPad::resizeEvent(QResizeEvent *)
+{
+    const int s = std::min(width(), height());
+    const int cx = width() / 2, cy = height() / 2, r = s / 2 - 30;
+    auto place = [](QPushButton *b, int x, int y) { b->move(x - b->width() / 2, y - b->height() / 2); };
+    place(yp_, cx, cy - r);
+    place(ym_, cx, cy + r);
+    place(xm_, cx - r, cy);
+    place(xp_, cx + r, cy);
+    place(center_, cx, cy);
+}
+
+void JogPad::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    const double s = std::min(width(), height()) - 2;
+    const QRectF r((width() - s) / 2, (height() - s) / 2, s, s);
+    p.setPen(QPen(theme::border(), 1));
+    p.setBrush(theme::track());
+    p.drawEllipse(r);
+}
+
+// ===========================================================================
+// StepIndicator
+// ===========================================================================
+StepIndicator::StepIndicator(const QStringList &steps, QWidget *parent)
+    : QWidget(parent), steps_(steps), states_(steps.size(), State::Pending)
+{
+    setCursor(Qt::PointingHandCursor);
+    setMouseTracking(false);
+}
+
+void StepIndicator::setState(int step, State s)
+{
+    if (step < 0 || step >= count() || states_[step] == s)
+        return;
+    states_[step] = s;
+    update();
+}
+
+QSize StepIndicator::sizeHint() const
+{
+    return {120 * count(), 58};
+}
+
+QSize StepIndicator::minimumSizeHint() const
+{
+    return {70 * count(), 58};
+}
+
+QRectF StepIndicator::stepRect(int i) const
+{
+    const double w = static_cast<double>(width()) / std::max(1, count());
+    return QRectF(i * w, 0, w, height());
+}
+
+void StepIndicator::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    const QColor prim = theme::primary(), txt = theme::text(), mut = theme::muted(), bor = theme::border();
+    const double rad = 12;
+    const double cy = 16;
+    // Líneas entre pasos
+    for (int i = 0; i + 1 < count(); ++i) {
+        const QRectF a = stepRect(i), b = stepRect(i + 1);
+        p.setPen(QPen(states_[i] == State::Done ? prim : bor, 2));
+        p.drawLine(QPointF(a.center().x() + rad + 4, cy), QPointF(b.center().x() - rad - 4, cy));
+    }
+    QFont f = font();
+    for (int i = 0; i < count(); ++i) {
+        const QRectF r = stepRect(i);
+        const QPointF c(r.center().x(), cy);
+        const State s = states_[i];
+        if (s == State::Done) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(prim);
+        } else if (s == State::Current) {
+            p.setPen(QPen(prim, 2));
+            p.setBrush(theme::panel());
+        } else {
+            p.setPen(QPen(bor, 2));
+            p.setBrush(theme::panel());
+        }
+        p.drawEllipse(c, rad, rad);
+        f.setBold(true);
+        f.setPointSizeF(8.5);
+        p.setFont(f);
+        p.setPen(s == State::Done ? QColor(Qt::white) : s == State::Current ? prim : mut);
+        p.drawText(QRectF(c.x() - rad, c.y() - rad, 2 * rad, 2 * rad), Qt::AlignCenter, QString::number(i + 1));
+        f.setBold(s == State::Current);
+        f.setPointSizeF(8.5);
+        p.setFont(f);
+        p.setPen(s == State::Pending ? mut : txt);
+        p.drawText(QRectF(r.left() + 2, cy + rad + 4, r.width() - 4, height() - cy - rad - 4), Qt::AlignHCenter | Qt::AlignTop,
+                   steps_[i]);
+    }
+}
+
+void StepIndicator::mousePressEvent(QMouseEvent *e)
+{
+    for (int i = 0; i < count(); ++i)
+        if (stepRect(i).contains(e->position())) {
+            emit stepClicked(i);
+            return;
+        }
+}
+
+// ===========================================================================
+// JobTimeline
+// ===========================================================================
+JobTimeline::JobTimeline(QWidget *parent) : QWidget(parent)
+{
+    setCursor(Qt::PointingHandCursor);
+    setToolTip(QStringLiteral("Trabajo completo: un tramo por archivo. Clic para ir a ese punto."));
+}
+
+void JobTimeline::setSegments(const std::vector<Segment> &s)
+{
+    segs_ = s;
+    update();
+}
+
+void JobTimeline::setPosition(int file, double seconds)
+{
+    file_ = file;
+    t_ = seconds;
+    update();
+}
+
+double JobTimeline::totalSeconds() const
+{
+    double t = 0;
+    for (const auto &s : segs_)
+        t += std::max(0.0, s.seconds);
+    return t;
+}
+
+double JobTimeline::fraction() const
+{
+    const double total = totalSeconds();
+    if (total <= 0 || file_ < 0)
+        return 0;
+    double before = 0;
+    for (int i = 0; i < file_ && i < static_cast<int>(segs_.size()); ++i)
+        before += std::max(0.0, segs_[i].seconds);
+    return std::clamp((before + t_) / total, 0.0, 1.0);
+}
+
+QRectF JobTimeline::bar() const
+{
+    return QRectF(1, 16, width() - 2, 22);
+}
+
+void JobTimeline::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+    const QRectF b = bar();
+    const double total = totalSeconds();
+    QPainterPath clip;
+    clip.addRoundedRect(b, 5, 5);
+    p.fillPath(clip, theme::track());
+    if (total <= 0 || segs_.empty()) {
+        p.setPen(theme::muted());
+        p.drawText(b, Qt::AlignCenter, QStringLiteral("Sin programa cargado"));
+        return;
+    }
+    const QColor prim = theme::primary();
+    const QColor shades[] = {prim, prim.lighter(135), prim.darker(125), prim.lighter(165)};
+    double x = b.left();
+    p.save();
+    p.setClipPath(clip);
+    QFont f = font();
+    f.setPointSizeF(8);
+    p.setFont(f);
+    for (size_t i = 0; i < segs_.size(); ++i) {
+        const double w = b.width() * std::max(0.0, segs_[i].seconds) / total;
+        const QRectF r(x, b.top(), w, b.height());
+        QColor c = shades[i % 4];
+        const bool done = static_cast<int>(i) < file_;
+        const bool cur = static_cast<int>(i) == file_;
+        if (!done && !cur)
+            c.setAlphaF(0.55);
+        p.fillRect(r, c);
+        if (w > 60) {
+            p.setPen(Qt::white);
+            p.drawText(r.adjusted(6, 0, -4, 0), Qt::AlignVCenter | Qt::AlignLeft,
+                       p.fontMetrics().elidedText(QStringLiteral("%1. %2").arg(i + 1).arg(segs_[i].label), Qt::ElideRight,
+                                                  static_cast<int>(w - 10)));
+        }
+        x += w;
+    }
+    p.restore();
+    // Marcas de cambio de herramienta / volteo, encima de la barra
+    x = b.left();
+    f.setPointSizeF(7.5);
+    p.setFont(f);
+    for (size_t i = 0; i < segs_.size(); ++i) {
+        if (i > 0 && (segs_[i].toolChange || segs_[i].sideChange)) {
+            p.setPen(QPen(theme::text(), 1.5));
+            p.drawLine(QPointF(x, b.top() - 3), QPointF(x, b.bottom()));
+            const QString t = segs_[i].sideChange ? QStringLiteral("Volteo") : QStringLiteral("Cambio");
+            p.setPen(theme::muted());
+            p.drawText(QRectF(x - 40, 0, 80, b.top() - 3), Qt::AlignHCenter | Qt::AlignBottom, t);
+        }
+        x += b.width() * std::max(0.0, segs_[i].seconds) / total;
+    }
+    // Cabezal
+    const double hx = b.left() + b.width() * fraction();
+    p.setPen(QPen(theme::panel(), 4));
+    p.drawLine(QPointF(hx, b.top() - 2), QPointF(hx, b.bottom() + 2));
+    p.setPen(QPen(theme::text(), 2));
+    p.drawLine(QPointF(hx, b.top() - 2), QPointF(hx, b.bottom() + 2));
+}
+
+void JobTimeline::seekTo(double px)
+{
+    const QRectF b = bar();
+    const double total = totalSeconds();
+    if (total <= 0 || segs_.empty())
+        return;
+    double t = std::clamp((px - b.left()) / b.width(), 0.0, 1.0) * total;
+    for (size_t i = 0; i < segs_.size(); ++i) {
+        const double s = std::max(0.0, segs_[i].seconds);
+        if (t <= s || i + 1 == segs_.size()) {
+            emit seekRequested(static_cast<int>(i), std::min(t, s));
+            return;
+        }
+        t -= s;
+    }
+}
+
+void JobTimeline::mousePressEvent(QMouseEvent *e)
+{
+    if (e->button() == Qt::LeftButton)
+        seekTo(e->position().x());
+}
+
+void JobTimeline::mouseMoveEvent(QMouseEvent *e)
+{
+    if (e->buttons() & Qt::LeftButton)
+        seekTo(e->position().x());
+}
+
+} // namespace adza::app

@@ -32,7 +32,7 @@ DesignTransformPanel::DesignTransformPanel(ProjectModel *model, QWidget *parent)
 {
     auto *v = new QVBoxLayout(this);
     auto *intro = new QLabel(QStringLiteral(
-        "<span style='color:#555'>Rotan o desplazan el diseño completo (todas las capas) sobre el material; el "
+        "<span style='color:gray'>Rotan o desplazan el diseño completo (todas las capas) sobre el material; el "
         "resultado se ve al momento en el visor. <b>No son operaciones de fabricación.</b></span>"));
     intro->setWordWrap(true);
     v->addWidget(intro);
@@ -108,7 +108,7 @@ DesignTransformPanel::DesignTransformPanel(ProjectModel *model, QWidget *parent)
     lock_->setObjectName(QStringLiteral("bloquearColocacion"));
     lock_->setToolTip(QStringLiteral(
         "Una vez mecanizada la primera operación, el diseño no debe moverse: cualquier corrección\n"
-        "posterior se hace en Control CNC → Calibración, midiendo la placa real con la sonda (registro)."));
+        "posterior se hace en Dispositivo → Calibración, midiendo la placa real con la sonda (registro)."));
     v->addWidget(lock_);
     state_ = new QLabel;
     state_->setWordWrap(true);
@@ -156,7 +156,7 @@ void DesignTransformPanel::populate()
     if (p.locked)
         txt += QStringLiteral("<br><b>Colocación bloqueada.</b> La alineación con la placa real se hará en "
                               "Calibración (registro con la sonda).");
-    state_->setText(QStringLiteral("<span style='color:#555'>%1</span>").arg(txt));
+    state_->setText(QStringLiteral("<span style='color:gray'>%1</span>").arg(txt));
 }
 
 void DesignTransformPanel::applyFields()

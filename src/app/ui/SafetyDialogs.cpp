@@ -77,7 +77,7 @@ bool confirmCalibrationNotices(QWidget *parent, const std::vector<calib::Notice>
 {
     for (const auto &n : notices)
         if (n.level == calib::NoticeLevel::Critical
-            && !popup::critical(parent, QStringLiteral("⚠ ") + QString::fromStdString(n.title),
+            && !popup::critical(parent, QString::fromStdString(n.title),
                                 QString::fromStdString(n.text) + QStringLiteral("\n\n¿%1 de todos modos?").arg(action)))
             return false;
     QStringList w;
@@ -95,21 +95,8 @@ bool fileUsesLaser(const cam::GcodeFile &f)
     return f.text.find("\nM4 ") != std::string::npos;
 }
 
-SafetyChecklistDialog::SafetyChecklistDialog(const cam::GcodeFile &file, bool laser, bool rehearsal, QWidget *parent)
-    : QDialog(parent)
+QStringList safetyChecklistItems(const cam::GcodeFile &file, bool laser)
 {
-    setWindowTitle(rehearsal ? QStringLiteral("Antes de empezar (ensayo)") : QStringLiteral("Antes de enviar el G-code a la CNC"));
-    setModal(true);
-    auto *v = new QVBoxLayout(this);
-    auto *head = new QLabel(QStringLiteral("<h3>⚠ Verifique la zona de trabajo</h3>"
-                                           "<p><b>%1</b> — %2</p>%3")
-                                .arg(QString::fromStdString(file.name).toHtmlEscaped(),
-                                     QString::fromStdString(file.title).toHtmlEscaped(),
-                                     rehearsal ? QStringLiteral("<p style='color:#555'>Es un ensayo en la simulación: no se "
-                                                                "mueve la máquina, pero se repasan los mismos pasos.</p>")
-                                               : QString()));
-    head->setWordWrap(true);
-    v->addWidget(head);
     QStringList items = {
         QStringLiteral("La zona de trabajo está despejada (sin herramientas, cables ni objetos sueltos)."),
         QStringLiteral("La placa está bien sujeta y plana sobre la base de sacrificio."),
@@ -125,6 +112,25 @@ SafetyChecklistDialog::SafetyChecklistDialog(const cam::GcodeFile &file, bool la
     }
     if (!file.beforeRunning.empty())
         items.prepend(QStringLiteral("Hecho: %1").arg(QString::fromStdString(file.beforeRunning)));
+    return items;
+}
+
+SafetyChecklistDialog::SafetyChecklistDialog(const cam::GcodeFile &file, bool laser, bool rehearsal, QWidget *parent)
+    : QDialog(parent)
+{
+    setWindowTitle(rehearsal ? QStringLiteral("Antes de empezar (ensayo)") : QStringLiteral("Antes de enviar el G-code a la CNC"));
+    setModal(true);
+    auto *v = new QVBoxLayout(this);
+    auto *head = new QLabel(QStringLiteral("<h3>Verifique la zona de trabajo</h3>"
+                                           "<p><b>%1</b> — %2</p>%3")
+                                .arg(QString::fromStdString(file.name).toHtmlEscaped(),
+                                     QString::fromStdString(file.title).toHtmlEscaped(),
+                                     rehearsal ? QStringLiteral("<p style='color:gray'>Es un ensayo en la simulación: no se "
+                                                                "mueve la máquina, pero se repasan los mismos pasos.</p>")
+                                               : QString()));
+    head->setWordWrap(true);
+    v->addWidget(head);
+    const QStringList items = safetyChecklistItems(file, laser);
     for (const QString &t : items) {
         auto *c = new QCheckBox(t);
         c->setStyleSheet(QStringLiteral("QCheckBox { padding: 2px; }"));

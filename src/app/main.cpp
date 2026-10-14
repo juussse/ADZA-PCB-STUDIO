@@ -4,16 +4,20 @@
 // Uso:  Adza_pcb_studio [archivos o ZIP a importar...]
 // Opciones de prueba (sin interfaz interactiva, para verificación automática):
 //   --captura <archivo.png>   guarda una captura de la ventana tras importar y sale
-//   --pestana <n>             pestaña a mostrar en la captura (0-4; 8 = herramientas; 9 = máquinas;
-//                             10 = ventana de cambio de herramienta; 11 = lista de seguridad)
+//   --pestana <n>             pestaña a mostrar en la captura (0 Preparar, 1 Operaciones, 2 Simular,
+//                             3 Dispositivo; 8 = herramientas; 9 = máquinas; 10 = ventana de cambio
+//                             de herramienta; 11 = lista de seguridad; 12 = diálogo «Enviar a la CNC»)
+//   --tema <claro|oscuro>     tema de la captura
+//   --modo <simple|experto>   nivel de detalle de la interfaz
 //   --vista <s>               superior | inferior | 3d (previsualización)
 //   --demo-operaciones <tipos> crea y genera una secuencia antes de la captura,
 //                             p. ej. "aislamiento,perforacion,contorno" (también vaciado, laser, pausa)
 //   --exportar <carpeta>      con --demo-operaciones: guarda el G-code generado en la carpeta
-//   --momento <0..1>          con --pestana 3: instante de la simulación para la captura
-//   --archivo <n>             con --pestana 3: archivo del trabajo (0 = primero)
-//   --seguir                  con --pestana 3: cámara siguiendo la herramienta
+//   --momento <0..1>          con --pestana 2: instante de la simulación para la captura
+//   --archivo <n>             con --pestana 2: archivo del trabajo (0 = primero)
+//   --seguir                  con --pestana 2: cámara siguiendo la herramienta
 #include "ui/MainWindow.h"
+#include "ui/Theme.h"
 #include "ui/PcbViewer.h"
 #include "services/ProjectModel.h"
 #include "ui/OperationsPage.h"
@@ -33,40 +37,6 @@
 
 #include <functional>
 
-namespace {
-
-void applyTheme(QApplication &app)
-{
-    app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
-    QPalette p;
-    const QColor window(244, 245, 247), base(255, 255, 255), text(33, 37, 41);
-    const QColor accent(0, 166, 81); // verde de acento
-    p.setColor(QPalette::Window, window);
-    p.setColor(QPalette::WindowText, text);
-    p.setColor(QPalette::Base, base);
-    p.setColor(QPalette::AlternateBase, QColor(248, 249, 250));
-    p.setColor(QPalette::Text, text);
-    p.setColor(QPalette::Button, QColor(250, 250, 251));
-    p.setColor(QPalette::ButtonText, text);
-    p.setColor(QPalette::Highlight, accent);
-    p.setColor(QPalette::HighlightedText, Qt::white);
-    p.setColor(QPalette::ToolTipBase, QColor(255, 255, 240));
-    p.setColor(QPalette::ToolTipText, text);
-    p.setColor(QPalette::Link, accent.darker(110));
-    p.setColor(QPalette::Disabled, QPalette::Text, QColor(150, 150, 150));
-    p.setColor(QPalette::Disabled, QPalette::WindowText, QColor(150, 150, 150));
-    p.setColor(QPalette::Disabled, QPalette::ButtonText, QColor(150, 150, 150));
-    app.setPalette(p);
-    app.setStyleSheet(QStringLiteral(
-        "QTabBar::tab { padding: 7px 18px; font-weight: 600; }"
-        "QTabBar::tab:selected { color: #00a651; border-bottom: 2px solid #00a651; }"
-        "QGroupBox { font-weight: 600; border: 1px solid #dde1e6; border-radius: 6px; margin-top: 12px; padding-top: 6px; }"
-        "QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }"
-        "QPushButton { padding: 5px 12px; }"
-        "QToolBar { spacing: 4px; padding: 2px; }"));
-}
-
-} // namespace
 
 int main(int argc, char *argv[])
 {
@@ -74,7 +44,7 @@ int main(int argc, char *argv[])
     QApplication::setOrganizationName(QStringLiteral("Adza"));
     QApplication::setApplicationName(QStringLiteral("Adza PCB Studio"));
     QApplication::setApplicationVersion(QStringLiteral(ADZA_VERSION));
-    applyTheme(app);
+    adza::app::theme::apply(app, adza::app::theme::saved());
 
     QCommandLineParser cli;
     cli.setApplicationDescription(QStringLiteral("Preparación y fabricación de PCB por fresado CNC"));
@@ -96,10 +66,19 @@ int main(int argc, char *argv[])
     cli.addOption(fileOpt);
     cli.addOption(followOpt);
     cli.addOption(moment);
+    QCommandLineOption themeOpt(QStringLiteral("tema"), QStringLiteral("Tema: claro u oscuro."), QStringLiteral("tema"));
+    QCommandLineOption modeOpt(QStringLiteral("modo"), QStringLiteral("Interfaz: simple o experto."), QStringLiteral("modo"));
+    cli.addOption(themeOpt);
+    cli.addOption(modeOpt);
     cli.addPositionalArgument(QStringLiteral("archivos"), QStringLiteral("Gerber, Excellon o ZIP a importar."));
     cli.process(app);
 
+    if (cli.isSet(themeOpt))
+        adza::app::theme::apply(app, cli.value(themeOpt) == QLatin1String("oscuro") ? adza::app::theme::Mode::Dark
+                                                                                    : adza::app::theme::Mode::Light);
     adza::app::MainWindow w;
+    if (cli.isSet(modeOpt))
+        w.setExpertMode(cli.value(modeOpt) != QLatin1String("simple"));
     w.show();
     const QStringList files = cli.positionalArguments();
 

@@ -4,7 +4,7 @@ Aplicación de escritorio para preparar, simular y fabricar PCB por fresado con
 CNC cartesianas (objetivo: reunir FlatCAM + Candle con una experiencia tipo
 laminador moderno). Licencia MIT.
 
-## Estado actual (v0.6.3)
+## Estado actual (v0.7.0)
 
 | Área | Estado |
 |---|---|
@@ -18,7 +18,9 @@ laminador moderno). Licencia MIT.
 | Placa de una o doble cara, espesor, cobre, material bruto y origen de trabajo | **Funcional** |
 | Biblioteca de herramientas: fresa en V, fresa recta, broca, láser | **Funcional** |
 | Proyecto `.adza` autocontenido (guardar/abrir) | **Funcional** |
-| Transformaciones del diseño (rotar, desplazar, centrar, bloquear), en Previsualización | **Funcional** |
+| Interfaz al estilo de Bambu Studio: pestañas de flujo (Preparar, Operaciones, Simular, Dispositivo), tema azul marino claro u oscuro, modo simple o experto, sin logos ni símbolos (ver `docs/INTERFAZ.md`) | **Funcional** (primera versión, para ir ajustando) |
+| Asistente rápido (una cara, doble cara, solo taladrar; calidad rápida/normal/fina), resumen del trabajo, línea de tiempo de la simulación, diálogo «Enviar a la CNC» | **Funcional** |
+| Transformaciones del diseño (rotar, desplazar, centrar, bloquear), en Preparar | **Funcional** |
 | Operaciones: aislamiento, vaciado, perforación, contorneado con pestañas, exposición láser | **Funcional y probada** |
 | Secuencia de fabricación ordenada y reordenable, con revisión del orden | **Funcional** |
 | Pausas manuales y automáticas en los cambios de herramienta o de cara | **Funcional y probada** (ver `docs/ETAPA_E.md`) |
@@ -26,7 +28,7 @@ laminador moderno). Licencia MIT.
 | Ventana de cambio de herramienta (mover, cero Z con sonda o papel) y listas de seguridad emergentes | **Funcional** con máquina simulada; con la CNC real, en la Etapa G |
 | Simulación 2D/3D: placa realista con arranque de material (más resolución al acercarse), herramienta 3D translúcida minimalista tapada por la placa, cámara que sigue a la herramienta, cubo de orientación | **Funcional** (mapa de alturas ≈ 0,05 mm; de cerca, hasta 0,005 mm en la zona a la vista) |
 | Calibración: mapa de alturas (continuidad o 3D), fiduciales finos (a ojo) y anchos (sonda 3D, 3 puntos), bordes de la placa | **Funcional y probada** con la máquina simulada (ver `docs/ETAPA_F.md`), dentro de Control CNC; con la CNC real, en la Etapa G |
-| Pestaña Control CNC al estilo de Candle: visualizador en vivo (herramienta en la posición enviada), programa línea a línea, consola, calibración y correcciones | **Funcional** con la máquina simulada; con la CNC real, en la Etapa G |
+| Pestaña Dispositivo (antes Control CNC) al estilo de Candle: visualizador en vivo (herramienta en la posición enviada), programa línea a línea, consola, calibración y correcciones | **Funcional** con la máquina simulada; con la CNC real, en la Etapa G |
 | Activar las correcciones del G-code (mapa de alturas, alineación) con avisos críticos | **Funcional** |
 | Comunicación con la CNC (GRBL 1.1), incluida la lectura y edición de `$$` | Pendiente (Etapa G) |
 | Doble cara | Pendiente (Etapa H) |

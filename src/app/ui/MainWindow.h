@@ -13,6 +13,7 @@
 class QAction;
 class QComboBox;
 class QLabel;
+class QPushButton;
 class QTabWidget;
 class QTableWidget;
 class QStackedWidget;
@@ -37,7 +38,9 @@ class ProjectModel;
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
-    enum Tab { TabProject = 0, TabPreview, TabOperations, TabSimulation, TabCnc };
+    /// Pestañas de flujo (barra superior). «Preparar» reúne el proyecto y la
+    /// previsualización; los nombres antiguos se conservan como alias.
+    enum Tab { TabPrepare = 0, TabOperations, TabSimulation, TabCnc, TabProject = TabPrepare, TabPreview = TabPrepare };
 
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
@@ -45,6 +48,14 @@ public:
     /// Importa en segundo plano (archivos sueltos o ZIP).
     void importPaths(const QStringList &paths);
     void showTab(Tab t);
+    Tab currentTab() const;
+    QWidget *page(Tab t) const;
+    /// Modo simple (solo lo esencial) o experto (todos los ajustes).
+    void setExpertMode(bool expert);
+    bool isExpertMode() const { return expert_; }
+    void setThemeMode(bool dark);
+    /// «Enviar a la CNC…»: prepara el trabajo y abre el diálogo de envío.
+    void openSendDialog();
     bool isImporting() const;
     PcbViewer *viewer() const { return viewer_; }
     /// Captura del diálogo de perfiles de máquina (verificación automática).
@@ -71,8 +82,9 @@ protected:
     void dropEvent(QDropEvent *) override;
 
 private:
-    QWidget *buildProjectPage();
-    QWidget *buildPreviewPage();
+    QWidget *buildTopBar();
+    QWidget *buildPreparePage();
+    QWidget *buildViewerPane();
     QWidget *buildPlaceholder(const QString &title, const QString &stage, const QString &body);
     QWidget *buildOperationsPage();
     void refreshToolSummary();
@@ -96,7 +108,12 @@ private:
     std::unique_ptr<MachineProfileStore> store_;
     machine::MachineProfile machine_;
 
-    QTabWidget *tabs_;
+    QStackedWidget *pages_;
+    QList<QPushButton *> tabButtons_;
+    QLabel *projectLabel_ = nullptr;
+    QPushButton *btnSimple_ = nullptr, *btnExpert_ = nullptr;
+    QAction *actDark_ = nullptr;
+    bool expert_ = true;
     PcbViewer *viewer_;
     PcbViewer3D *viewer3d_;
     QStackedWidget *viewStack_;

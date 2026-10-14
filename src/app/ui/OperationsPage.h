@@ -16,7 +16,9 @@
 #include <functional>
 #include <memory>
 
+class QButtonGroup;
 class QCheckBox;
+class QTableWidget;
 class QLabel;
 class QPushButton;
 
@@ -67,6 +69,15 @@ public:
     /// Genera el G-code en memoria y lo envía a la simulación (avisa si hay errores).
     void simulate();
 
+    /// Modo simple: asistente rápido en lugar del editor de parámetros.
+    void setSimpleMode(bool simple);
+    /// Asistente rápido: qué se quiere fabricar.
+    enum class QuickPlan { SingleSide, DoubleSide, DrillOnly };
+    /// Calidad del aislamiento: 0 rápida (1 pasada), 1 normal (2), 2 fina (3).
+    /// Sustituye la secuencia (pregunta si ya hay operaciones) y la genera.
+    /// Devuelve el número de operaciones creadas (0 si se cancela).
+    int createQuickSequence(QuickPlan plan, int quality);
+
 signals:
     void generationFinished();
     void simulateRequested(const std::vector<cam::GcodeFile> &files);
@@ -80,6 +91,9 @@ private:
     void showResult(int index);
     void processQueue();
     void onGenerated();
+    void refreshSummary();
+    QWidget *buildQuickAssistant();
+    QWidget *buildSummary();
 
     ProjectModel *model_;
     ToolLibraryStore *tools_;
@@ -94,6 +108,11 @@ private:
     QLabel *resultStats_;
     QLabel *resultDiag_;
     PcbViewer *viewer_;
+    QWidget *quick_ = nullptr, *editorArea_ = nullptr;
+    QButtonGroup *quickPlan_ = nullptr, *quickQuality_ = nullptr;
+    QLabel *quickInfo_ = nullptr;
+    QTableWidget *summary_ = nullptr;
+    QLabel *summaryTotal_ = nullptr, *toolChanges_ = nullptr, *summaryNote_ = nullptr;
     bool rebuilding_ = false;
 
     std::deque<std::string> queue_;

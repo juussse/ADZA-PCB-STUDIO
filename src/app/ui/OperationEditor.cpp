@@ -85,7 +85,7 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
     invert_ = new QCheckBox(QStringLiteral("Exponer el cobre (resina de polaridad inversa)"));
     widthInfo_ = new QLabel;
     widthInfo_->setWordWrap(true);
-    widthInfo_->setStyleSheet(QStringLiteral("color:#555;"));
+    widthInfo_->setStyleSheet(QStringLiteral("color:gray;"));
     pauseMsg_ = new QLineEdit;
     pauseMsg_->setObjectName(QStringLiteral("mensajePausa"));
     pauseMsg_->setToolTip(QStringLiteral("Texto para el operador: se escribe como comentario junto al M0."));
@@ -101,7 +101,7 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
     recal_->setObjectName(QStringLiteral("recalibrarZ"));
     recal_->setToolTip(QStringLiteral(
         "Necesario tras montar una herramienta nueva (otra longitud). Se marca en el G-code con\n"
-        "«(ADZA:RECALIBRAR_Z)»: el asistente de Control CNC (Etapa G) medirá Z con la sonda en la pausa.\n"
+        "«(ADZA:RECALIBRAR_Z)»: el asistente de Dispositivo (Etapa G) medirá Z con la sonda en la pausa.\n"
         "Con otros programas de envío, GRBL no permite mover los ejes durante un M0: exporte un archivo\n"
         "por tramo o use fresas con anillo de tope."));
 
@@ -236,7 +236,7 @@ void OperationEditor::populate()
     recal_->setChecked(s.recalibrateZ);
     pauseInfo_->setText(
         s.isPause()
-            ? QStringLiteral("<span style='color:#555'>Motivo: <b>%1</b>. En el G-code: husillo parado (M5), herramienta "
+            ? QStringLiteral("<span style='color:gray'>Motivo: <b>%1</b>. En el G-code: husillo parado (M5), herramienta "
                              "subida a la altura de cambio y <b>M0</b>; el programa sigue al pulsar «Iniciar ciclo».</span>")
                   .arg(QString::fromUtf8(cam::pauseReasonName(s.pauseReason)))
             : QString());
@@ -316,7 +316,7 @@ void OperationEditor::updateWidthInfo()
             break;
         case OperationType::Fiducials: {
             const auto &f = model_->calibration().fiducials;
-            txt = QStringLiteral("%1 fiducial(es) %2 de Ø %3 mm (se definen en Control CNC → Calibración)")
+            txt = QStringLiteral("%1 fiducial(es) %2 de Ø %3 mm (se definen en Dispositivo → Calibración)")
                       .arg(f.positions.size())
                       .arg(f.kind == board::FiducialKind::Fine ? QStringLiteral("finos") : QStringLiteral("anchos"))
                       .arg(f.diameter, 0, 'f', 2);

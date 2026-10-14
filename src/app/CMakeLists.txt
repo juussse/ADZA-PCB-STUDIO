@@ -39,6 +39,9 @@ add_library(adza_app_ui STATIC
     ui/CncPage.h               ui/CncPage.cpp
     ui/SafetyDialogs.h         ui/SafetyDialogs.cpp
     ui/ToolChangeDialog.h      ui/ToolChangeDialog.cpp
+    ui/Theme.h                 ui/Theme.cpp
+    ui/Controls.h              ui/Controls.cpp
+    ui/SendJobDialog.h         ui/SendJobDialog.cpp
 )
 target_link_libraries(adza_app_ui PUBLIC adza_app_services Qt6::Widgets Qt6::Concurrent)
 target_compile_definitions(adza_app_ui PRIVATE ADZA_VERSION="${PROJECT_VERSION}")

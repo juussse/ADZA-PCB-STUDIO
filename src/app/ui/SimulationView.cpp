@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "SimulationView.h"
+#include "Theme.h"
 
 #include "Render3D.h"
 #include "ViewCube.h"
@@ -22,7 +23,6 @@ namespace {
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kDeg = kPi / 180.0;
 
-const QColor kBg(28, 32, 38);
 const QColor kFr4(222, 210, 156);       // núcleo de fibra de vidrio (más claro)
 const QColor kFr4Deep(176, 164, 112);
 const QColor kCopper(204, 125, 52);
@@ -1007,7 +1007,7 @@ void SimulationView::updateFollow(const cam::Point3 &pos)
 void SimulationView::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
-    p.fillRect(rect(), kBg);
+    p.fillRect(rect(), theme::viewportBackground());
     const auto *pr = prog();
     size_t cur = 0;
     cam::Point3 pos{0, 0, 0};

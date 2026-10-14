@@ -198,7 +198,7 @@ MachineProfileDialog::MachineProfileDialog(MachineProfileStore *store, QWidget *
     repeat_ = spin(0, 1, 4, QStringLiteral(" mm"), QStringLiteral("Repetibilidad medida (desviación típica). 0 = no medida."));
     probeCaps_ = new QLabel;
     probeCaps_->setWordWrap(true);
-    probeCaps_->setStyleSheet(QStringLiteral("color:#555;"));
+    probeCaps_->setStyleSheet(QStringLiteral("color:gray;"));
     pf->addRow(QStringLiteral("Nombre:"), probeName_);
     pf->addRow(QStringLiteral("Tipo:"), probeType_);
     pf->addRow(QString(), probeEnabled_);
@@ -564,7 +564,7 @@ void MachineProfileDialog::validateNow()
     const auto d = validate(tmp);
     QStringList rows;
     for (const auto &x : d) {
-        const QString color = x.severity == Severity::Error ? "#c0392b" : x.severity == Severity::Warning ? "#b9770e" : "#666";
+        const QString color = x.severity == Severity::Error ? "#c0392b" : x.severity == Severity::Warning ? "#b9770e" : "gray";
         const QString tag = x.severity == Severity::Error ? "Error" : x.severity == Severity::Warning ? "Aviso" : "Nota";
         rows << QStringLiteral("<span style='color:%1'><b>%2:</b> %3</span>")
                     .arg(color, tag, QString::fromStdString(x.message).toHtmlEscaped());

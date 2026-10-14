@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "PcbViewer.h"
+#include "Theme.h"
 
 #include "services/ProjectModel.h"
 
@@ -15,7 +16,6 @@
 namespace adza::app {
 
 namespace {
-const QColor kBackground(29, 32, 36);
 const QColor kGridMinor(255, 255, 255, 14);
 const QColor kGridMajor(255, 255, 255, 34);
 const QColor kAxisX(220, 80, 80, 170);
@@ -168,7 +168,7 @@ void PcbViewer::zoomAt(const QPointF &screen, double factor)
 void PcbViewer::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
-    p.fillRect(rect(), kBackground);
+    p.fillRect(rect(), theme::viewportBackground());
     p.setRenderHint(QPainter::Antialiasing, true);
     if (showGrid_)
         drawGrid(p);
@@ -272,7 +272,7 @@ void PcbViewer::drawStock(QPainter &p)
     const QRectF stock(b.stockOrigin.x, b.stockOrigin.y, b.stockWidth, b.stockHeight);
     const QRectF s = worldToScreen().mapRect(stock);
     p.setPen(QPen(QColor(196, 160, 90), 1.2));
-    p.setBrush(QColor(150, 120, 60, 55));
+    p.setBrush(QColor(150, 120, 60, 30));
     p.drawRect(s);
     // Origen de trabajo: esquina inferior izquierda del material, Z=0 en el cobre
     const QPointF o = worldToScreen().map(QPointF(b.stockOrigin.x, b.stockOrigin.y));

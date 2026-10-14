@@ -99,7 +99,7 @@ BoardSetupPanel::BoardSetupPanel(ProjectModel *model, QWidget *parent)
     f->addRow(QStringLiteral("Margen:"), mrow);
 
     auto *zinfo = new QLabel(QStringLiteral(
-        "<span style='color:#666'>Origen de trabajo: esquina inferior izquierda del material; "
+        "<span style='color:gray'>Origen de trabajo: esquina inferior izquierda del material; "
         "Z = 0 en la superficie del cobre.</span>"));
     zinfo->setWordWrap(true);
     v->addWidget(zinfo);
@@ -191,7 +191,7 @@ void BoardSetupPanel::validateNow()
     const auto d = validate(model_->board(), toBBox(model_->designBounds()), hasMachine_ ? &machine_ : nullptr);
     QStringList rows;
     for (const auto &x : d) {
-        const QString c = x.severity == Severity::Error ? "#c0392b" : x.severity == Severity::Warning ? "#b9770e" : "#666";
+        const QString c = x.severity == Severity::Error ? "#c0392b" : x.severity == Severity::Warning ? "#b9770e" : "gray";
         rows << QStringLiteral("<span style='color:%1'>%2</span>")
                     .arg(c, QString::fromStdString(x.message).toHtmlEscaped());
     }

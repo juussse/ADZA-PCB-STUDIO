@@ -61,6 +61,10 @@ void setCriticalAutoAnswer(bool proceed);
 /// Devuelve true si el usuario decide continuar.
 bool confirmCalibrationNotices(QWidget *parent, const std::vector<calib::Notice> &notices, const QString &action);
 
+/// Comprobaciones de seguridad antes de ejecutar `file` (las usan la lista de
+/// seguridad y el diálogo «Enviar a la CNC»).
+QStringList safetyChecklistItems(const cam::GcodeFile &file, bool laser);
+
 /// ¿El archivo usa el láser? (para los avisos de $32 y protección ocular)
 bool fileUsesLaser(const cam::GcodeFile &f);
 
