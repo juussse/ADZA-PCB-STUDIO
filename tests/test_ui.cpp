@@ -43,6 +43,7 @@
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QWheelEvent>
 
 using namespace adza;
 using namespace adza::app;
@@ -516,10 +517,30 @@ TEST_CASE("Etapa E: transformaciones en Previsualización, pausas, exportación 
             for (int i = 0; i < hm.nx(); ++i)
                 through0 += view->heightMap(side).through(i, j);
         CHECK(through0 < through);
+        // De cerca, la zona a la vista se simula con celdas más finas; de lejos, no
+        sim->seek(sim->totalTime());
+        view->resize(800, 600);
+        view->setCameraMode(SimulationView::CameraMode::FollowTool);    // acerca la planta
+        auto zoomIn = [&] {
+            QWheelEvent wheel(QPointF(400, 300), view->mapToGlobal(QPointF(400, 300)), QPoint(), QPoint(0, 720), Qt::NoButton,
+                              Qt::NoModifier, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(view, &wheel);
+            view->grab();
+            view->refreshDetail();
+            return view->detailFactor();
+        };
+        const int k1 = zoomIn();
+        CHECK(k1 >= 2);
+        CHECK(zoomIn() > k1);
+        view->setCameraMode(SimulationView::CameraMode::Standard);
+        view->refreshDetail();
+        CHECK(view->detailFactor() == 1);
         // Vistas 3D, cámara que sigue a la herramienta y cubo de orientación
         view->setMode(SimulationView::Mode::ThreeD);
         view->setCameraMode(SimulationView::CameraMode::FollowTool);
         sim->seek(sim->totalTime() / 2);
+        view->grab();
+        view->refreshDetail();
         view->grab();
         double yaw = 0, pitch = 0;
         CHECK_FALSE(viewcube::pick(view->camera(), viewcube::area(), QPointF(500, 500), yaw, pitch));
@@ -540,48 +561,46 @@ TEST_CASE("Etapa E: transformaciones en Previsualización, pausas, exportación 
 TEST_CASE("Render3D: la placa tapa la herramienta píxel a píxel")
 {
     using namespace adza::app;
-    std::array<adza::sim::HeightMap, 2> maps;
-    std::array<QImage, 2> tex;
-    std::array<std::vector<std::vector<float>>, 2> mips;
-    for (int s = 0; s < 2; ++s) {
-        maps[s].reset(40, 30, 1.6, 0.5);
-        tex[s] = QImage(maps[s].nx(), maps[s].ny(), QImage::Format_ARGB32);
-        tex[s].fill(qRgb(180, 110, 50));
-        buildMinMips(maps[s], mips[s]);
-    }
-    BoardShade b;
-    b.width = 40;
-    b.height = 30;
-    for (int s = 0; s < 2; ++s) {
-        b.map[s] = &maps[s];
-        b.tex[s] = &tex[s];
-    }
-    auto render = [&](double pitch, bool withTool, QPointF &toolPx) {
+    auto render = [&](double pitch, QPointF &toolPx) {
         OrbitCamera cam;
         cam.target = {20, 15, 0};
         cam.distance = 120;
         cam.yawDeg = -30;
         cam.pitchDeg = pitch;
         Render3D r;
-        r.begin(400, 300, cam, qRgb(0, 0, 0));
-        r.addBoard(b, mips);
-        if (withTool)
-            r.addFrustum({20, 15, 2}, 0, 15, 1.5, 1.5, qRgb(255, 0, 0), 0.6f);
+        r.begin(400, 300, cam, QRect(0, 0, 400, 300));
+        r.addOccluderBox(0, 0, 40, 30, -16, 0);     // placa de 1,6 mm con profundidad ×10
+        r.addFrustum({20, 15, 2}, 0, 15, 1.5, 1.5, qRgb(255, 0, 0), 0.6f);
         Render3D::RV v;
         REQUIRE(r.project({20, 15, 6}, v));
         toolPx = {v.sx, v.sy};
-        return r.finish(b).copy();
+        return r.finish().copy();
     };
     QPointF px;
-    // Desde abajo: la herramienta queda detrás de la placa → no cambia nada.
-    const QImage belowNo = render(-40, false, px);
-    const QImage belowYes = render(-40, true, px);
-    CHECK(belowNo.pixel(px.toPoint()) == belowYes.pixel(px.toPoint()));
-    CHECK(belowNo.pixel(px.toPoint()) != qRgb(0, 0, 0));   // ahí se ve la placa
-    // Desde arriba: la herramienta se ve (translúcida) delante de la placa.
-    const QImage aboveNo = render(40, false, px);
-    const QImage aboveYes = render(40, true, px);
-    CHECK(aboveNo.pixel(px.toPoint()) != aboveYes.pixel(px.toPoint()));
+    // Desde abajo: la herramienta queda detrás de la placa → no se dibuja nada
+    const QImage below = render(-40, px);
+    CHECK(qAlpha(below.pixel(px.toPoint())) == 0);
+    // Desde arriba: la herramienta se ve, translúcida
+    const QImage above = render(40, px);
+    const QRgb c = above.pixel(px.toPoint());
+    CHECK(qAlpha(c) > 0);
+    CHECK(qAlpha(c) < 255);
+    // Cámara muy cerca, con la placa detrás de ella: la caja se recorta en el
+    // plano cercano y sigue tapando lo que hay debajo de la superficie
+    {
+        OrbitCamera cam;
+        cam.target = {20, 15, 0};
+        cam.distance = 8;
+        cam.yawDeg = 0;
+        cam.pitchDeg = 20;
+        Render3D r;
+        r.begin(400, 300, cam, QRect(0, 0, 400, 300));
+        r.addOccluderBox(-500, -500, 500, 500, -16, 0);
+        r.addFrustum({20, 15, 0}, -10, -1, 1.0, 1.0, qRgb(255, 0, 0), 0.6f);   // enterrada
+        Render3D::RV v;
+        REQUIRE(r.project({20, 15, -5}, v));
+        CHECK(qAlpha(r.finish().pixel(QPointF(v.sx, v.sy).toPoint())) == 0);
+    }
 }
 
 int main(int argc, char **argv)

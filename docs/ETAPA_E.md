@@ -317,70 +317,62 @@ En la placa Ruthie salen 7 archivos (aislamiento, 5 de perforación y contorno) 
 * Sin costuras entre los mosaicos de la textura con la cámara cercana.
 * **Limitación:** QPainter no tiene búfer de profundidad. La ocultación es por piezas (correcta en los casos normales), no por píxel; la solución completa es el dibujo por GPU (ver la propuesta en la conversación).
 
-## 12. Actualización E.3 (v0.5.3): simulación 3D de verdad
+## 12. Actualización E.3 (v0.5.4): placa en 2D con detalle al acercarse y herramienta 3D translúcida
 
-La ocultación por piezas de E.2.1 fallaba en los casos intermedios: la
-herramienta seguía viéndose a través de la placa hasta que buena parte de un
-tramo quedaba tapado. En lugar de seguir parcheando el dibujo con QPainter, la
-vista 3D de la simulación usa ahora un **rasterizador propio con búfer de
-profundidad** (`src/app/ui/Render3D.*`), que decide píxel a píxel qué está
-delante.
+En la v0.5.3 se probó una placa 3D completa (malla del mapa de alturas con
+rasterizador por software). Se veía bien pero costaba 100–300 ms por imagen,
+así que se volvió a la versión optimizada: **la placa es una imagen 2D sobre
+sus caras**, como en la E.2.1. Se conserva todo lo demás (cubo de orientación,
+cámara que sigue a la herramienta, placa realista, arranque de material).
 
-### Placa
+### Detalle fino al acercarse
 
-* Es una **malla 3D** generada del mapa de alturas de cada cara: las ranuras de
-  aislamiento, los taladros, el vaciado y el contorno tienen profundidad real
-  (con la exageración de Z elegida) y paredes.
-* El detalle fino se conserva por píxel: el color sale de la textura del
-  material (cobre, FR-4, cobre expuesto por el láser) y la luz, de las normales
-  del mapa de alturas a resolución completa.
-* Nivel de detalle por mosaicos de 32 celdas según la distancia a la cámara,
-  con una pirámide de mínimos (una ranura fina no desaparece al alejarse) y
-  «faldones» que tapan las grietas entre mosaicos de distinto detalle.
-* Se descartan los mosaicos fuera de la vista; los cantos exteriores y las
-  paredes de los cortes son geometría real, también vistos desde abajo.
+* Antes, de cerca, los cortes se veían pixelados (una celda ≈ 0,05 mm se
+  estiraba sobre varios píxeles).
+* Ahora, cuando una celda normal ocupa 1,2 píxeles o más, **la zona a la vista
+  se vuelve a simular con celdas 2, 4 u 8 veces más finas** (hasta 0,005 mm),
+  según lo cerca que se mire (al menos el doble de resolución). Esa imagen se
+  pone encima de la normal.
+* De lejos se usa la imagen normal, reducida en 3D a 2048 píxeles como máximo.
+* La zona se elige así:
+  * en planta, lo que está a la vista;
+  * en 3D, la parte de la cara visible que queda cerca de la cámara (se lanzan
+    rayos por una rejilla de la pantalla).
+  * Lleva un margen alrededor para que no haya que rehacerla a cada paso de la
+    herramienta, y un tope de celdas proporcional al tamaño de la vista.
+* Se rehace unos 140 ms después de que la vista deje de cambiar (al soltar el
+  ratón, tras la rueda, al saltar en el tiempo) o cuando la herramienta sale de
+  la zona con la cámara que la sigue.
+* Mientras avanza la simulación, cada corte se aplica también a la zona fina.
+  Los taladros y el contorno hechos desde la otra cara la atraviesan igual que
+  en el mapa normal.
 
-### Herramienta
+### Herramienta 3D minimalista y translúcida
 
-* Diseño **minimalista y translúcido**: solo la forma geométrica.
-  * Fresa en V: cono de corte y vástago.
-  * Fresa recta: zona de corte, transición y vástago.
-  * Broca: punta, cuerpo, transición y vástago.
-  * Láser: el módulo y el haz (cuando está encendido).
-* Se dibuja después de lo opaco, ordenada por profundidad, con prueba de
-  profundidad: la placa la tapa exactamente donde corresponde (la parte de la
-  broca dentro del material no se ve; desde abajo, la placa la oculta).
-* El rótulo de la herramienta solo aparece si su punta está a la vista.
-
-### Trayectorias y ejes
-
-Las trayectorias (opcionales) y los ejes del origen son líneas 3D con prueba
-de profundidad.
+* Solo la forma geométrica: cono y vástago (fresa en V); zona de corte y vástago
+  (fresa recta); punta, cuerpo y vástago (broca); módulo y haz (láser).
+* Se dibuja con un rasterizador pequeño con búfer de profundidad
+  (`Render3D`), **solo en el rectángulo que ocupa la herramienta**.
+* La placa entra como una caja que solo escribe profundidad: la tapa píxel a
+  píxel (la parte dentro del material no se ve; desde abajo, la placa la
+  oculta).
+* Los triángulos se recortan en el plano cercano, así que la ocultación
+  funciona también con la cámara muy cerca.
+* El rótulo solo aparece si la herramienta se ve sobre la superficie.
 
 ### Rendimiento
 
-* Dibujo en varios hilos (franjas de la imagen).
-* Durante la reproducción o al girar la cámara se dibuja al 60 % de la
-  resolución, y a resolución completa al soltar o pausar.
-* Medido en el contenedor de pruebas (2 núcleos, vista de 1000 × 700, placa de
-  110 × 90 mm con unos 4 millones de celdas en las dos caras):
+Contenedor de pruebas, 2 núcleos, vista de 1000 × 700 px:
 
-  | Vista | Completa | Interactiva |
-  |---|---|---|
-  | Placa entera | ≈ 90–120 ms | ≈ 60 ms |
-  | Cámara cercana, desde arriba | ≈ 250 ms | ≈ 120–145 ms |
-  | Cámara cercana, desde abajo | ≈ 300 ms | ≈ 120 ms |
+| Vista | Imagen | Rehacer el detalle |
+|---|---|---|
+| Placa entera (3D) | ≈ 15 ms | — (de lejos no hace falta) |
+| De canto | ≈ 6–15 ms | — |
+| Cámara cercana, desde arriba (×2) | ≈ 40–55 ms | ≈ 55 ms |
+| Cámara cercana, desde abajo (×2) | ≈ 11–17 ms | ≈ 70 ms |
+| Planta muy de cerca (×4) | ≈ 13 ms | ≈ 75 ms |
 
-  En un procesador de escritorio con 8 hilos o más debería ir unas 3–4 veces
-  más rápido.
-* No hace falta OpenGL ni tarjeta gráfica. Si más adelante se quiere más
-  fluidez, la misma malla puede pasarse a la GPU (QOpenGLWidget o Qt RHI) sin
-  cambiar el resto de la simulación.
-
-### Limpieza
-
-Se retiró el dibujo 3D antiguo con QPainter (caras con textura en mosaico y
-herramienta por tramos). La vista en planta no cambia.
+Para comparar, la placa 3D completa de la v0.5.3 tardaba 90–300 ms por imagen.
 
 ### Pruebas
 
@@ -388,4 +380,4 @@ herramienta por tramos). La vista en planta no cambia.
 |---|---|---|
 | `adza_core_tests` | 80 | ✅ |
 | `adza_app_tests` | 12 | ✅ |
-| `adza_ui_tests` | 7 | ✅ (nuevo: desde abajo, la placa tapa por completo una herramienta situada encima; desde arriba, la herramienta translúcida sí se ve) |
+| `adza_ui_tests` | 7 | ✅ (nuevo: la caja de la placa tapa la herramienta desde abajo y con la cámara pegada; desde arriba se ve translúcida; al acercar la planta el detalle pasa a ×2 y luego a más; de lejos vuelve a ×1) |
