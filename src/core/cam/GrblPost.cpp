@@ -395,12 +395,15 @@ PostResult postProcessGrbl(const std::vector<PostStep> &steps, const board::Boar
         bool anyLaser = false, anyTop = false, anyBottom = false;
         std::vector<std::string> toolOrder;
         int first = 0, last = 0;
+        const Item *firstItem = nullptr;
 
         for (const Item *it : seg.items) {
             const Toolpath &tp = *it->tp;
             const OperationSpec &s = *it->spec;
             if (!first)
                 first = it->step;
+            if (!firstItem)
+                firstItem = it;
             last = it->step;
             const auto T = board::machiningTransform(board, s.side);
             (s.side == board::MachiningSide::Top ? anyTop : anyBottom) = true;
@@ -542,6 +545,11 @@ PostResult postProcessGrbl(const std::vector<PostStep> &steps, const board::Boar
         f.index = static_cast<int>(si);
         f.count = static_cast<int>(segs.size());
         f.firstTool = toolOrder.empty() ? std::string() : toolOrder.front();
+        if (firstItem) {
+            f.tool = firstItem->tp->tool;
+            f.hasTool = true;
+            f.side = firstItem->spec->side;
+        }
         if (!opt.generatedAt.empty())
             h.comment("Generado: " + opt.generatedAt);
         h.comment("Maquina: " + machine.name + (machine.model.empty() ? std::string() : " - " + machine.model));

@@ -11,6 +11,8 @@
 //                             p. ej. "aislamiento,perforacion,contorno" (también vaciado, laser, pausa)
 //   --exportar <carpeta>      con --demo-operaciones: guarda el G-code generado en la carpeta
 //   --momento <0..1>          con --pestana 4: instante de la simulación para la captura
+//   --archivo <n>             con --pestana 4: archivo del trabajo (0 = primero)
+//   --seguir                  con --pestana 4: cámara siguiendo la herramienta
 #include "ui/MainWindow.h"
 #include "ui/PcbViewer.h"
 #include "services/ProjectModel.h"
@@ -23,6 +25,7 @@
 
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QComboBox>
 #include <QPalette>
 #include <QPushButton>
 #include <QStyleFactory>
@@ -88,6 +91,10 @@ int main(int argc, char *argv[])
     QCommandLineOption exportDir(QStringLiteral("exportar"), QStringLiteral("Carpeta para el G-code de la demostración."), QStringLiteral("carpeta"));
     QCommandLineOption moment(QStringLiteral("momento"), QStringLiteral("Instante de la simulación (0-1)."), QStringLiteral("f"), QStringLiteral("0.5"));
     cli.addOption(exportDir);
+    QCommandLineOption fileOpt(QStringLiteral("archivo"), QStringLiteral("Archivo del trabajo en la simulación (0 = primero)."), QStringLiteral("n"), QStringLiteral("0"));
+    QCommandLineOption followOpt(QStringLiteral("seguir"), QStringLiteral("Cámara siguiendo la herramienta."));
+    cli.addOption(fileOpt);
+    cli.addOption(followOpt);
     cli.addOption(moment);
     cli.addPositionalArgument(QStringLiteral("archivos"), QStringLiteral("Gerber, Excellon o ZIP a importar."));
     cli.process(app);
@@ -102,7 +109,9 @@ int main(int argc, char *argv[])
         w.resize(1400, 900);
         const QString v = cli.value(view);
         const double mom = cli.value(moment).toDouble();
-        auto grab = [&w, out, t, v, mom] {
+        const int fileIdx = cli.value(fileOpt).toInt();
+        const bool follow = cli.isSet(followOpt);
+        auto grab = [&w, out, t, v, mom, fileIdx, follow] {
             if (t == 8) {
                 w.grabToolDialog().save(out);
                 w.model()->setModified(false); // modo captura: salir sin preguntar
@@ -142,6 +151,11 @@ int main(int argc, char *argv[])
                         if (b->text() == QLatin1String("3D"))
                             b->click();
                 }
+                if (fileIdx > 0)
+                    sim->showFile(fileIdx);
+                if (follow)
+                    if (auto *cb = sim->findChild<QComboBox *>(QStringLiteral("camaraSimulacion")))
+                        cb->setCurrentIndex(1);
                 sim->seek(sim->totalTime() * mom);
             }
             if (t == adza::app::MainWindow::TabPreview) {

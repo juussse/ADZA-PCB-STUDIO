@@ -4,7 +4,7 @@ Aplicación de escritorio para preparar, simular y fabricar PCB por fresado con
 CNC cartesianas (objetivo: reunir FlatCAM + Candle con una experiencia tipo
 laminador moderno). Licencia MIT.
 
-## Estado actual (v0.5.1)
+## Estado actual (v0.5.2)
 
 | Área | Estado |
 |---|---|
@@ -24,7 +24,7 @@ laminador moderno). Licencia MIT.
 | Pausas manuales y automáticas en los cambios de herramienta o de cara | **Funcional y probada** (ver `docs/ETAPA_E.md`) |
 | G-code para GRBL 1.1: un archivo por tramo (sin M0), en carpeta o ZIP, con LEEME; lector/validador | **Funcional y probado** (sin probar aún en la máquina) |
 | Ventana de cambio de herramienta (mover, cero Z con sonda o papel) y listas de seguridad emergentes | **Funcional** con máquina simulada; con la CNC real, en la Etapa G |
-| Simulación 2D/3D con tiempos de planificador y paradas en las pausas | **Funcional** (geométrica, sin arranque de material) |
+| Simulación 2D/3D: herramienta con su forma, cámara que sigue a la herramienta, cubo de orientación, placa realista y arranque de material | **Funcional** (aproximación visual por mapa de alturas) |
 | Calibración, fiduciales, mapa de alturas | Pendiente (Etapa F) |
 | Comunicación con la CNC (GRBL 1.1), incluida la lectura y edición de `$$` | Pendiente (Etapa G) |
 | Doble cara | Pendiente (Etapa H) |

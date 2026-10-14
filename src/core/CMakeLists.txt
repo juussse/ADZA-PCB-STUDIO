@@ -15,6 +15,7 @@ add_library(adza_core STATIC
     cam/Operation.h                cam/Operations.cpp
     cam/GrblPost.h                 cam/GrblPost.cpp
     gcode/GcodeProgram.h           gcode/GcodeProgram.cpp
+    sim/MaterialSim.h              sim/MaterialSim.cpp
 )
 target_include_directories(adza_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(adza_core PUBLIC clipper2)

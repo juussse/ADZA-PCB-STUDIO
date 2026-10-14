@@ -258,3 +258,51 @@ Destacan:
 * aviso al continuar sin fijar Z.
 
 En la placa Ruthie salen 7 archivos (aislamiento, 5 de perforación y contorno) y el LEEME, sin `M0`.
+
+## 11. Actualización E.2 (v0.5.2): simulación realista y corrección de un cierre inesperado
+
+### Cierre inesperado (corregido)
+
+* **Causa:** al marcar o desmarcar la casilla de una operación en la secuencia, las pausas automáticas se recalculaban y el árbol se reconstruía mientras Qt aún procesaba el clic sobre esa casilla. El elemento se destruía en mitad del evento (SIGSEGV en `QTreeWidget`, visto en Windows). Lo mismo podía pasar al soltar una operación arrastrada.
+* **Solución:** el cambio se aplica justo después de terminar el evento. El árbol de la secuencia ya no permite editar texto.
+* **Prueba de regresión:** clic real con el ratón sobre la casilla, desactivando y volviendo a activar una operación.
+* **Otros dos fallos encontrados al probar:**
+  * Si un cálculo terminaba antes de que llegara su aviso de fin, se lanzaba el siguiente y el resultado se perdía: la operación se quedaba «Generando…» para siempre. Ahora se controla con un indicador propio.
+  * Al salir del campo «Nombre» sin cambiar nada, la operación se marcaba como desactualizada. Ahora solo se marca si algo cambió.
+
+### Simulación
+
+* **Herramienta con su forma:**
+  * fresa en V: cono, punta y anillo de tope rojo;
+  * fresa recta: hélices de corte y anillo azul;
+  * broca: punta de 118°, hélices y anillo verde;
+  * láser: módulo con aletas y haz violeta cuando está encendido;
+  * pinza y husillo semitransparentes.
+  * En planta: la huella del diámetro que corta, el vástago y el nombre.
+* **Cubo de orientación** arriba a la izquierda en las vistas 3D (simulación y previsualización): clic en una cara para la vista de esa cara, en un vértice para la isométrica desde esa esquina.
+* **Cámara:**
+  * «Estándar»;
+  * «Seguir la herramienta»: la cámara acompaña a la herramienta, y los giros, el desplazamiento y el zoom son relativos a ella. En planta la mantiene centrada.
+* **Placa como la real:**
+  * núcleo de FR-4 más claro y cobre en una o en las dos caras;
+  * cantos con la franja de cobre arriba y/o abajo (también en la previsualización 3D);
+  * si el trabajo usa el láser, el cobre aparece cubierto por la capa protectora verde, y lo expuesto, como cobre brillante.
+* **Arranque de material** (activado por defecto; se puede desactivar):
+  * mapa de alturas por cara (`sim::HeightMap`, en el núcleo), con hasta 2,5 millones de celdas (≈ 0,05 mm en una placa de 100 × 80 mm);
+  * cada movimiento rebaja la placa con la forma real de la herramienta;
+  * lo atravesado (taladros, contorno) queda hueco y se refleja en la otra cara según el eje de volteo;
+  * los archivos anteriores del trabajo aparecen ya mecanizados;
+  * los bordes del cobre junto a un corte se oscurecen para que las ranuras finas se vean con la placa entera a la vista.
+* **Rendimiento** (versión optimizada, placa Ruthie):
+  * abrir un archivo con los anteriores ya mecanizados: unas décimas de segundo;
+  * durante la reproducción solo se recalcula la zona que cambia;
+  * la cara que no se ve no se pinta hasta que se mira.
+* «Trayectorias» queda desmarcado por defecto: con el arranque de material, la placa ya muestra el avance.
+
+### Pruebas
+
+| Suite | Casos | Resultado |
+|---|---|---|
+| `adza_core_tests` | 80 | ✅ (2 nuevos: ancho de la ranura en V, fresa recta, broca que atraviesa, láser, movimientos en el aire) |
+| `adza_app_tests` | 12 | ✅ |
+| `adza_ui_tests` | 6 | ✅ (clic en la casilla; material mecanizado y restaurado al volver atrás; 3D con cámara que sigue; cubo de orientación) |

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "OperationEditor.h"
 
+#include "services/ProjectFile.h"
 #include "services/ProjectModel.h"
 
 #include <QCheckBox>
@@ -338,7 +339,8 @@ void OperationEditor::collect()
         // sincronización automática ya no la toca ni la quita).
         if (s.automatic && (!automatic_->isChecked() || s.pauseMessage != before || s.name != beforeName))
             s.automatic = false;
-        model_->setOperationSpec(index_, s);
+        if (operationToJson(s) != operationToJson(model_->operation(index_).spec))
+            model_->setOperationSpec(index_, s);
         populate();
         return;
     }
@@ -375,6 +377,10 @@ void OperationEditor::collect()
     s.laserRings = rings_->value();
     s.hatchAngleDeg = hatch_->value();
     s.laserInvert = invert_->isChecked();
+    // Sin cambios reales (p. ej. el campo de nombre pierde el foco): no se toca
+    // nada, para no dejar desactualizadas unas trayectorias que siguen siendo válidas.
+    if (operationToJson(s) == operationToJson(model_->operation(index_).spec))
+        return;
     model_->setOperationSpec(index_, s);
     index_ = operation();                     // las pausas automáticas pueden mover la operación
     if (index_ < 0)

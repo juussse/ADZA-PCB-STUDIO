@@ -10,6 +10,7 @@
 #include "cam/GrblPost.h"
 #include "gcode/GcodeProgram.h"
 #include "machine/MachineProfile.h"
+#include "board/BoardSetup.h"
 
 #include <QElapsedTimer>
 #include <QTimer>
@@ -25,6 +26,7 @@ class QPlainTextEdit;
 class QPushButton;
 class QSlider;
 class QDoubleSpinBox;
+class QCheckBox;
 
 namespace adza::app {
 
@@ -37,7 +39,10 @@ class SimulationPage : public QWidget {
 public:
     using MachineFn = std::function<machine::MachineProfile()>;
     struct Stock {
-        double width = 100, height = 70, thickness = 1.6;
+        double width = 100, height = 70, thickness = 1.6, copper = 0.035;
+        bool doubleSided = false;
+        bool copperOnTopSide = false;   ///< una cara: el cobre está en la cara superior
+        board::FlipAxis flip = board::FlipAxis::AroundY;
     };
     using StockFn = std::function<Stock()>;
 
@@ -59,6 +64,8 @@ public:
     /// Mensaje de la última parada (pausa del programa o fin).
     QString stopMessage() const { return stopMessage_; }
     int currentFile() const { return current_; }
+    /// Muestra el archivo `index` del trabajo (los anteriores aparecen ya mecanizados).
+    void showFile(int index) { selectFile(index); }
 
     /// Ensayo del trabajo completo: lista de seguridad, cada archivo en orden y,
     /// entre archivos, la ventana de cambio de herramienta con la máquina simulada.
@@ -91,6 +98,8 @@ private:
     SimulatedMachineLink *simLink_;
     std::function<bool(ToolChangeDialog &)> toolChangeHandler_;
     std::shared_ptr<gcode::Program> prog_;
+    std::vector<std::shared_ptr<gcode::Program>> progs_;   ///< todos los archivos, ya interpretados
+    void pushJobToView();
     double t_ = 0;
     size_t nextEvent_ = 0;     ///< primera pausa aún no alcanzada
     QString stopMessage_;
@@ -106,6 +115,8 @@ private:
     QListWidget *events_;
     QPlainTextEdit *code_;
     QDoubleSpinBox *zScale_;
+    QComboBox *camera_;
+    QCheckBox *removal_, *paths_;
 };
 
 } // namespace adza::app

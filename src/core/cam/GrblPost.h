@@ -54,6 +54,9 @@ struct GcodeFile {
     std::string text;
     int index = 0, count = 1;           ///< posición en el trabajo
     std::string firstTool;              ///< herramienta que hay que montar
+    tools::Tool tool;                   ///< esa herramienta (para dibujarla en la simulación)
+    bool hasTool = false;
+    board::MachiningSide side = board::MachiningSide::Top;   ///< cara que se mecaniza
     std::string pauseTitle;             ///< motivo de la pausa anterior (vacío si no hay)
     std::string beforeRunning;          ///< qué hacer antes de ejecutarlo
     bool toolChange = false;            ///< antes hay un cambio de herramienta

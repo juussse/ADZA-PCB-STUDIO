@@ -75,6 +75,7 @@ private:
     void rebuildTree();
     void refreshRow(int index);
     void refreshChildren(QTreeWidgetItem *it, int index);
+    void applyOrder(const QStringList &ids);
     void refreshSequenceInfo();
     void showResult(int index);
     void processQueue();
@@ -98,6 +99,7 @@ private:
     std::deque<std::string> queue_;
     std::string runningId_;
     quint64 runningRevision_ = 0;
+    bool running_ = false;      ///< hay un cálculo lanzado cuyo resultado aún no se ha recogido
     QFutureWatcher<GenerationOutput> watcher_;
 };
 

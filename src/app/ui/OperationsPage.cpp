@@ -23,6 +23,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSplitter>
+#include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -99,6 +100,7 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     tree_->setDragDropMode(QAbstractItemView::InternalMove);
     tree_->setDefaultDropAction(Qt::MoveAction);
     tree_->setSelectionMode(QAbstractItemView::SingleSelection);
+    tree_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     tree_->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
     tree_->header()->setSectionResizeMode(1, QHeaderView::Stretch);
     tree_->header()->setSectionResizeMode(2, QHeaderView::Interactive);
@@ -287,16 +289,15 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     connect(tree_, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *it, int col) {
         if (rebuilding_ || col != 1 || it->parent())
             return;
-        model_->setOperationEnabled(tree_->indexOfTopLevelItem(it), it->checkState(1) == Qt::Checked);
+        // Diferido: activar o desactivar puede añadir o quitar pausas automáticas y
+        // reconstruir el árbol; hacerlo aquí destruiría el elemento mientras Qt
+        // todavía procesa el clic sobre su casilla (cierre inesperado).
+        const std::string id = it->data(0, Qt::UserRole).toString().toStdString();
+        const bool on = it->checkState(1) == Qt::Checked;
+        QTimer::singleShot(0, this, [this, id, on] { model_->setOperationEnabled(model_->indexOfOperation(id), on); });
     });
     connect(tree_, &SequenceTree::reordered, this, [this](const QStringList &ids) {
-        // Aplica el nuevo orden con movimientos sucesivos
-        for (int target = 0; target < ids.size(); ++target) {
-            const int cur = model_->indexOfOperation(ids[target].toStdString());
-            if (cur >= 0 && cur != target)
-                model_->moveOperation(cur, target);
-        }
-        rebuildTree();
+        QTimer::singleShot(0, this, [this, ids] { applyOrder(ids); });
     });
     connect(model_, &ProjectModel::operationsChanged, this, &OperationsPage::rebuildTree);
     connect(model_, &ProjectModel::operationChanged, this, [this](int i) {
@@ -619,7 +620,7 @@ void OperationsPage::generateAll()
 
 bool OperationsPage::isBusy() const
 {
-    return watcher_.isRunning() || !queue_.empty();
+    return running_ || !queue_.empty();
 }
 
 void OperationsPage::refreshTools()
@@ -629,7 +630,10 @@ void OperationsPage::refreshTools()
 
 void OperationsPage::processQueue()
 {
-    if (watcher_.isRunning())
+    // No basta con watcher_.isRunning(): el cálculo puede haber terminado sin que
+    // haya llegado todavía la señal `finished`; lanzar otro ahora haría perder
+    // ese resultado (la operación se quedaba «Generando…» para siempre).
+    if (running_)
         return;
     while (!queue_.empty()) {
         const std::string id = queue_.front();
@@ -639,6 +643,7 @@ void OperationsPage::processQueue()
             continue;
         runningId_ = id;
         runningRevision_ = model_->operation(i).revision;
+        running_ = true;
         const cam::OperationSpec spec = model_->operation(i).spec;
         CamInputs in = buildCamContext(*model_, machine_(), tools_->load());
         auto ctx = std::make_shared<cam::CamContext>(std::move(in.ctx));
@@ -661,12 +666,24 @@ void OperationsPage::processQueue()
 
 void OperationsPage::onGenerated()
 {
+    running_ = false;
     const GenerationOutput out = watcher_.result();
     const int i = model_->indexOfOperation(runningId_);
     if (i >= 0)
         model_->setOperationResult(i, runningRevision_, out.result, out.graphics);
     runningId_.clear();
     processQueue();
+}
+
+void OperationsPage::applyOrder(const QStringList &ids)
+{
+    // Aplica el nuevo orden con movimientos sucesivos
+    for (int target = 0; target < ids.size(); ++target) {
+        const int cur = model_->indexOfOperation(ids[target].toStdString());
+        if (cur >= 0 && cur != target)
+            model_->moveOperation(cur, target);
+    }
+    rebuildTree();
 }
 
 } // namespace adza::app

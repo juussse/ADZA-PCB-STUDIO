@@ -89,6 +89,23 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
     zScale_->setToolTip(QStringLiteral("En 3D, multiplica las profundidades bajo la superficie para que se aprecien\n"
                                        "(0,1 mm es muy poco). La altura sobre la placa se dibuja a escala real."));
     top->addWidget(zScale_);
+    top->addWidget(new QLabel(QStringLiteral("Cámara:")));
+    camera_ = new QComboBox;
+    camera_->addItem(QStringLiteral("Estándar"));
+    camera_->addItem(QStringLiteral("Seguir la herramienta"));
+    camera_->setObjectName(QStringLiteral("camaraSimulacion"));
+    camera_->setToolTip(QStringLiteral("«Seguir la herramienta»: la cámara acompaña a la herramienta; los giros y\n"
+                                       "desplazamientos con el ratón son relativos a ella."));
+    top->addWidget(camera_);
+    removal_ = new QCheckBox(QStringLiteral("Arranque de material"));
+    removal_->setChecked(true);
+    removal_->setObjectName(QStringLiteral("arranqueMaterial"));
+    removal_->setToolTip(QStringLiteral("Rebaja la placa con la forma de cada herramienta a medida que avanza la\n"
+                                        "simulación, para ver cómo quedaría (los archivos anteriores ya aparecen hechos)."));
+    top->addWidget(removal_);
+    paths_ = new QCheckBox(QStringLiteral("Trayectorias"));
+    paths_->setChecked(false);   // con el arranque de material, la placa ya muestra el avance
+    top->addWidget(paths_);
     auto *rapids = new QCheckBox(QStringLiteral("Rápidos"));
     rapids->setChecked(true);
     top->addWidget(rapids);
@@ -199,6 +216,12 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
     view_->setZScale(zScale_->value());
     connect(zScale_, &QDoubleSpinBox::valueChanged, view_, &SimulationView::setZScale);
     connect(rapids, &QCheckBox::toggled, view_, &SimulationView::setShowRapids);
+    view_->setShowPaths(paths_->isChecked());
+    connect(paths_, &QCheckBox::toggled, view_, &SimulationView::setShowPaths);
+    connect(removal_, &QCheckBox::toggled, view_, &SimulationView::setMaterialRemoval);
+    connect(camera_, &QComboBox::currentIndexChanged, this, [this](int i) {
+        view_->setCameraMode(i == 1 ? SimulationView::CameraMode::FollowTool : SimulationView::CameraMode::Standard);
+    });
     connect(btnFit, &QPushButton::clicked, view_, &SimulationView::fit);
     connect(events_, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
         const int i = it->data(Qt::UserRole).toInt();
@@ -209,6 +232,29 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
     });
     simLink_ = new SimulatedMachineLink(this);
     selectFile(-1);
+}
+
+void SimulationPage::pushJobToView()
+{
+    const Stock st = stock_();
+    SimBoard b;
+    b.width = st.width;
+    b.height = st.height;
+    b.thickness = st.thickness;
+    b.copper = st.copper;
+    b.flip = st.flip;
+    b.copperOnTop = st.doubleSided || st.copperOnTopSide;
+    b.copperOnBottom = st.doubleSided || !st.copperOnTopSide;
+    std::vector<SimFile> job;
+    for (size_t i = 0; i < files_.size(); ++i) {
+        SimFile f;
+        f.prog = i < progs_.size() ? progs_[i] : nullptr;
+        f.tool = files_[i].tool;
+        f.hasTool = files_[i].hasTool;
+        f.side = files_[i].side;
+        job.push_back(f);
+    }
+    view_->setJob(job, current_, b);
 }
 
 int SimulationPage::fileCount() const
@@ -225,6 +271,9 @@ void SimulationPage::loadFiles(const std::vector<cam::GcodeFile> &files)
 {
     rehearsal_ = false;
     files_ = files;
+    progs_.clear();
+    for (const auto &f : files_)
+        progs_.push_back(std::make_shared<gcode::Program>(gcode::parseProgram(f.text, limitsOf(machine_()))));
     fileCombo_->clear();
     for (const auto &f : files)
         fileCombo_->addItem(QStringLiteral("%1 — %2").arg(QString::fromStdString(f.name), QString::fromStdString(f.title)));
@@ -240,6 +289,7 @@ void SimulationPage::loadText(const QString &name, const std::string &text)
     f.title = "Archivo externo";
     f.text = text;
     files_ = {f};
+    progs_ = {std::make_shared<gcode::Program>(gcode::parseProgram(f.text, limitsOf(machine_())))};
     fileCombo_->clear();
     fileCombo_->addItem(name);
     refreshFileList();
@@ -377,7 +427,7 @@ void SimulationPage::selectFile(int index)
     refreshFileList();
     if (current_ < 0) {
         prog_.reset();
-        view_->setProgram(nullptr, st.width, st.height, st.thickness);
+        pushJobToView();
         code_->clear();
         info_->setText(QStringLiteral("<span style='color:#555'>Genere las trayectorias en <b>Operaciones</b> y pulse "
                                       "<b>Simular</b>, o abra un archivo de G-code.<br>La simulación es geométrica: "
@@ -389,8 +439,9 @@ void SimulationPage::selectFile(int index)
     fileCombo_->setCurrentIndex(index);
     const auto &file = files_[static_cast<size_t>(index)];
     const QString name = QString::fromStdString(file.name);
-    prog_ = std::make_shared<gcode::Program>(gcode::parseProgram(file.text, limitsOf(machine_())));
-    view_->setProgram(prog_, st.width, st.height, st.thickness);
+    prog_ = static_cast<size_t>(index) < progs_.size() ? progs_[static_cast<size_t>(index)]
+                                                        : std::make_shared<gcode::Program>(gcode::parseProgram(file.text, limitsOf(machine_())));
+    pushJobToView();
     code_->setPlainText(QString::fromStdString(file.text));
 
     const auto &p = *prog_;

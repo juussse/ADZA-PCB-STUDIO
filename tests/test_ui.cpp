@@ -13,6 +13,8 @@
 #include "ui/SimulationPage.h"
 #include "ui/SafetyDialogs.h"
 #include "ui/ToolChangeDialog.h"
+#include "ui/SimulationView.h"
+#include "ui/ViewCube.h"
 #include "services/MachineLink.h"
 #include "gcode/GcodeProgram.h"
 #include "services/ProjectModel.h"
@@ -30,7 +32,9 @@
 #include <QDoubleSpinBox>
 #include <QEventLoop>
 #include <QFile>
+#include <QHeaderView>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
@@ -367,6 +371,35 @@ TEST_CASE("Etapa E: transformaciones en Previsualización, pausas, exportación 
     auto *tree = w.findChild<QTreeWidget *>("secuencia");
     CHECK(tree->topLevelItem(1)->text(1).startsWith(QStringLiteral("⏸")));
     CHECK(tree->topLevelItem(1)->text(4) == "Automática");
+    // Regresión (cierre inesperado): desmarcar la casilla de una operación con
+    // el ratón reconstruye la secuencia (la pausa automática deja de hacer falta)
+    // mientras Qt aún procesa el clic.
+    {
+        auto clickCheck = [&](int row) {
+            w.showTab(MainWindow::TabOperations);
+            QApplication::processEvents();
+            const QRect r = tree->visualItemRect(tree->topLevelItem(row));
+            const int x = tree->header()->sectionPosition(1) + 10 - tree->header()->offset();
+            const QPoint p(x, r.center().y());
+            for (auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+                QMouseEvent ev(type, p, tree->viewport()->mapToGlobal(p), Qt::LeftButton,
+                               type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(tree->viewport(), &ev);
+            }
+            QApplication::processEvents();
+        };
+        const std::string drillId = m->operation(2).spec.id;
+        clickCheck(2);                              // desactiva la perforación
+        const int d = m->indexOfOperation(drillId);
+        REQUIRE(d >= 0);
+        CHECK_FALSE(m->operation(d).spec.enabled);
+        CHECK(m->operationCount() == 4);            // queda una sola pausa entre aislamiento y contorno
+        clickCheck(d);                              // y la vuelve a activar
+        REQUIRE(m->operationCount() == 5);
+        CHECK(m->operation(m->indexOfOperation(drillId)).spec.enabled);
+        CHECK(m->operation(1).spec.isPause());
+        CHECK(m->operation(2).spec.id == drillId);
+    }
     // Pausa manual después del aislamiento → sustituye a la automática
     page->selectOperation(0);
     const int manual = page->addPause();
@@ -396,6 +429,8 @@ TEST_CASE("Etapa E: transformaciones en Previsualización, pausas, exportación 
     // Diálogo de exportación: siempre un archivo por herramienta, en carpeta o en ZIP
     popup::setAutomaticAnswers(true);
     GcodeExportDialog dlg(m, machine::genmitsu3020ProMaxV2(), &w);
+    for (const auto &dg : dlg.result().diagnostics)
+        MESSAGE(dg.message);
     REQUIRE(dlg.result().ok());
     // aislamiento | broca 0.8 | broca 1.0 | contorno
     CHECK(dlg.result().files.size() == 4);
@@ -453,6 +488,44 @@ TEST_CASE("Etapa E: transformaciones en Previsualización, pausas, exportación 
     CHECK(popup::lastMessages().filter("Lista de seguridad").size() == 4);
     CHECK(msgs.contains("Retire la pinza"));
     CHECK(msgs.contains("Trabajo terminado"));
+
+    // Arranque de material: al final del último archivo la placa está mecanizada
+    {
+        auto *view = sim->findChild<SimulationView *>();
+        REQUIRE(view);
+        CHECK(view->materialRemoval());
+        sim->showFile(3);
+        sim->seek(sim->totalTime());
+        view->grab();                               // dibuja y aplica los cortes
+        const auto side = dlg.result().files[3].side;
+        const auto &hm = view->heightMap(side);
+        int cut = 0, through = 0;
+        for (int j = 0; j < hm.ny(); ++j)
+            for (int i = 0; i < hm.nx(); ++i) {
+                cut += hm.at(i, j) < -0.01f;
+                through += hm.through(i, j);
+            }
+        CHECK(cut > 0);                             // aislamiento de los archivos anteriores
+        CHECK(through > 0);                         // taladros y contorno atraviesan
+        // Volver atrás restaura el estado anterior al archivo
+        sim->seek(0);
+        view->grab();
+        int through0 = 0;
+        for (int j = 0; j < hm.ny(); ++j)
+            for (int i = 0; i < hm.nx(); ++i)
+                through0 += view->heightMap(side).through(i, j);
+        CHECK(through0 < through);
+        // Vistas 3D, cámara que sigue a la herramienta y cubo de orientación
+        view->setMode(SimulationView::Mode::ThreeD);
+        view->setCameraMode(SimulationView::CameraMode::FollowTool);
+        sim->seek(sim->totalTime() / 2);
+        view->grab();
+        double yaw = 0, pitch = 0;
+        CHECK_FALSE(viewcube::pick(view->camera(), viewcube::area(), QPointF(500, 500), yaw, pitch));
+        CHECK(viewcube::pick(view->camera(), viewcube::area(), viewcube::area().center(), yaw, pitch));
+        view->setCameraMode(SimulationView::CameraMode::Standard);
+        view->setMode(SimulationView::Mode::Plan);
+    }
 
     // Sin fijar Z, continuar exige confirmación (la respuesta automática es «no»)
     ToolChangeDialog noZ(dlg.result().files[1], machine::genmitsu3020ProMaxV2(), nullptr, &w);

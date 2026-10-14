@@ -93,6 +93,10 @@ MainWindow::MainWindow(QWidget *parent)
                                       s.width = model_->board().stockWidth;
                                       s.height = model_->board().stockHeight;
                                       s.thickness = model_->board().thickness;
+                                      s.copper = model_->board().copperThickness;
+                                      s.doubleSided = model_->board().sides == board::Sides::Double;
+                                      s.copperOnTopSide = model_->board().singleSidedCopper == board::CopperSide::Top;
+                                      s.flip = model_->board().flipAxis;
                                       return s;
                                   });
     tabs_->addTab(simPage_, QStringLiteral("Simulación"));

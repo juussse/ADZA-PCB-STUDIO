@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "PcbViewer3D.h"
+#include "ViewCube.h"
 
 #include "services/ProjectModel.h"
 
@@ -172,17 +173,34 @@ void PcbViewer3D::paintEvent(QPaintEvent *)
         {{Vec3{x1, y1, 0}, Vec3{x0, y1, 0}, Vec3{x0, y1, -t}, Vec3{x1, y1, -t}}, {0, 1, 0}, {x1, y1, 0}},
         {{Vec3{x0, y1, 0}, Vec3{x0, y0, 0}, Vec3{x0, y0, -t}, Vec3{x0, y1, -t}}, {-1, 0, 0}, {x0, y1, 0}},
     };
+    // Cantos como en la placa real: núcleo de FR-4 (más claro) y el cobre arriba
+    // y/o abajo según sea de una o de dos caras.
+    const auto &bs = model_->board();
+    const bool cuTop = bs.sides == board::Sides::Double || bs.singleSidedCopper == board::CopperSide::Top;
+    const bool cuBot = bs.sides == board::Sides::Double || bs.singleSidedCopper == board::CopperSide::Bottom;
+    const QColor fr4(214, 203, 150), copper(205, 127, 50);
     for (const auto &s : sides) {
         if (dot(s.n, sub(cam, s.p0)) <= 0)
             continue;
-        const double shade = 0.65 + 0.25 * std::fabs(s.n.x);
-        drawFace(p, s.q, kSubstrate.darker(static_cast<int>(100 / shade)));
+        const double shade = 0.75 + 0.25 * std::fabs(s.n.x);
+        drawFace(p, s.q, fr4.darker(static_cast<int>(100 / shade)));
+        auto edge = [&](const Vec3 &a, const Vec3 &b) {
+            QPointF sa, sb;
+            if (cam_.project(a, width(), height(), sa) && cam_.project(b, width(), height(), sb)) {
+                p.setPen(QPen(copper, 3, Qt::SolidLine, Qt::FlatCap));
+                p.drawLine(sa, sb);
+            }
+        };
+        if (cuTop)
+            edge(s.q[0], s.q[1]);
+        if (cuBot)
+            edge(s.q[2], s.q[3]);
     }
 
     // Cara visible del material y capas de esa cara
     const double zFace = fromBelow ? -t : 0.0;
     if (fromAbove || fromBelow) {
-        drawFace(p, {Vec3{x0, y0, zFace}, Vec3{x1, y0, zFace}, Vec3{x1, y1, zFace}, Vec3{x0, y1, zFace}}, kSubstrate);
+        drawFace(p, {Vec3{x0, y0, zFace}, Vec3{x1, y0, zFace}, Vec3{x1, y1, zFace}, Vec3{x0, y1, zFace}}, QColor(214, 203, 150));
 
         QTransform T;
         if (planeTransform(zFace, r, T)) {
@@ -260,7 +278,9 @@ void PcbViewer3D::paintEvent(QPaintEvent *)
     }
 
     p.setPen(QColor(220, 220, 220, 200));
-    p.drawText(QRectF(8, 6, width() - 16, 20), Qt::AlignLeft | Qt::AlignVCenter,
+    viewcube::paint(p, cam_, viewcube::area());
+    p.setPen(QColor(220, 220, 220, 200));
+    p.drawText(QRectF(112, 6, width() - 120, 20), Qt::AlignLeft | Qt::AlignVCenter,
                QStringLiteral("Vista previa 3D — %1, espesor %2 mm%3. Arrastrar: girar · botón derecho: desplazar · rueda: zoom")
                    .arg(QString::fromUtf8(board::sidesName(b.sides)))
                    .arg(t, 0, 'f', 2)
@@ -276,6 +296,14 @@ void PcbViewer3D::paintEvent(QPaintEvent *)
 
 void PcbViewer3D::mousePressEvent(QMouseEvent *e)
 {
+    double yaw, pitch;
+    if (e->button() == Qt::LeftButton && viewcube::pick(cam_, viewcube::area(), e->position(), yaw, pitch)) {
+        cam_.yawDeg = yaw;
+        cam_.pitchDeg = pitch;
+        drag_ = Drag::None;
+        update();
+        return;
+    }
     last_ = e->pos();
     drag_ = e->button() == Qt::LeftButton ? Drag::Orbit : Drag::Pan;
 }
