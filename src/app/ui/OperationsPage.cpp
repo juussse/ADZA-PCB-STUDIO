@@ -55,7 +55,8 @@ QIcon swatch(const QColor &c)
 }
 
 const OperationType kTypes[] = {OperationType::Isolation, OperationType::Clearing, OperationType::Drilling,
-                                OperationType::Contour, OperationType::LaserExpose};   // la pausa va aparte
+                                OperationType::Contour, OperationType::LaserExpose,
+                                OperationType::Fiducials};   // la pausa va aparte
 
 } // namespace
 

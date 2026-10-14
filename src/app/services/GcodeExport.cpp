@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include "GcodeExport.h"
 
+#include "calib/GcodeCorrector.h"
+#include "gcode/GcodeProgram.h"
+
+#include <algorithm>
+
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
@@ -33,6 +38,66 @@ cam::PostResult buildGcode(const ProjectModel &model, const machine::MachineProf
     if (model.operationCount() == 0)
         r.diagnostics.push_back({Severity::Error, 0, "La secuencia está vacía: añada operaciones en la pestaña Operaciones"});
     return r;
+}
+
+std::vector<calib::JobArea> jobAreas(const cam::PostResult &r)
+{
+    std::vector<calib::JobArea> out;
+    for (const auto &f : r.files) {
+        calib::JobArea a;
+        a.side = f.side;
+        const gcode::Program p = gcode::parseProgram(f.text, {});
+        for (const auto &m : p.moves) {
+            if (!m.cutting())
+                continue;
+            for (const auto &q : {m.from, m.to}) {
+                if (!a.hasBounds) {
+                    a.minX = a.maxX = q.x, a.minY = a.maxY = q.y;
+                    a.hasBounds = true;
+                }
+                a.minX = std::min(a.minX, q.x), a.maxX = std::max(a.maxX, q.x);
+                a.minY = std::min(a.minY, q.y), a.maxY = std::max(a.maxY, q.y);
+            }
+        }
+        out.push_back(a);
+    }
+    return out;
+}
+
+std::vector<calib::Notice> calibrationNotices(const cam::PostResult &r, const ProjectModel &model)
+{
+    return calib::correctionNotices(model.calibration(), jobAreas(r));
+}
+
+int applyCalibration(cam::PostResult &r, const ProjectModel &model)
+{
+    int n = 0;
+    for (auto &f : r.files) {
+        const calib::Corrections c = calib::correctionsFor(model.calibration(), f.side);
+        if (!c.any())
+            continue;
+        const calib::CorrectedProgram cp = calib::applyCorrections(f.text, c);
+        for (const auto &d : cp.diagnostics)
+            r.diagnostics.push_back({d.severity, 0, f.name + ", línea " + std::to_string(d.line) + ": " + d.message});
+        if (!cp.ok())
+            continue;
+        f.text = cp.text;
+        const gcode::Program p = gcode::parseProgram(f.text, {});
+        f.lines = static_cast<int>(std::count(f.text.begin(), f.text.end(), '\n'));
+        if (p.totalSeconds > 0)
+            f.estimatedSeconds = p.totalSeconds;
+        ++n;
+        if (c.heightMap)
+            r.diagnostics.push_back({Severity::Info, 0, f.name + ": mapa de alturas aplicado (Z corregida de "
+                                                            + gcode::formatNumber(cp.minDz, 3) + " a "
+                                                            + gcode::formatNumber(cp.maxDz, 3) + " mm)"});
+        if (c.align)
+            r.diagnostics.push_back({Severity::Info, 0, f.name + ": alineación aplicada (giro "
+                                                            + gcode::formatNumber(c.rigid.angleDeg(), 3) + "°, desplazamiento X"
+                                                            + gcode::formatNumber(c.rigid.tx, 3) + " Y"
+                                                            + gcode::formatNumber(c.rigid.ty, 3) + ")"});
+    }
+    return n;
 }
 
 QString defaultProgramName(const ProjectModel &model)

@@ -1,113 +1,114 @@
 // SPDX-License-Identifier: MIT
 #include "MachineLink.h"
 
-#include <QRegularExpression>
-
+#include <algorithm>
 #include <cmath>
 
 namespace adza::app {
 
-SimulatedMachineLink::SimulatedMachineLink(QObject *parent) : MachineLink(parent) {}
+namespace {
+sim::VirtualWorld defaultWorld()
+{
+    // Placa grande y plana alrededor del origen: el cero Z empieza siendo correcto
+    sim::VirtualWorld w;
+    w.width = 200;
+    w.height = 150;
+    w.cornerX = -20;
+    w.cornerY = -20;
+    w.surfaceZ = -50;
+    return w;
+}
+} // namespace
+
+SimulatedMachineLink::SimulatedMachineLink(QObject *parent) : MachineLink(parent), cnc_(defaultWorld())
+{
+    cnc_.setMachinePosition(0, 0, -40);
+    cnc_.setWorkOffset(0, 0, -50);
+}
 
 QVector3D SimulatedMachineLink::workPosition() const
 {
-    return mpos_ - wco_;
+    return QVector3D(static_cast<float>(cnc_.mx() - cnc_.wcoX()), static_cast<float>(cnc_.my() - cnc_.wcoY()),
+                     static_cast<float>(cnc_.mz() - cnc_.wcoZ()));
+}
+
+QVector3D SimulatedMachineLink::workOffset() const
+{
+    return QVector3D(static_cast<float>(cnc_.wcoX()), static_cast<float>(cnc_.wcoY()), static_cast<float>(cnc_.wcoZ()));
 }
 
 double SimulatedMachineLink::surfaceWorkZ() const
 {
-    return surfaceM_ - wco_.z();
+    return cnc_.contactMachineZ() - cnc_.wcoZ();
 }
 
 void SimulatedMachineLink::simulateToolChange(double lengthDelta)
 {
-    // Una herramienta más larga toca la superficie con el cabezal más alto
-    surfaceM_ += lengthDelta;
-    mpos_.setZ(std::max<float>(mpos_.z(), static_cast<float>(surfaceM_ + plate_ + 1)));
+    toolExtra_ += lengthDelta;
+    cnc_.setTool(cnc_.probeKind(), cnc_.ballRadius(), toolExtra_);
+    emit positionChanged();
+}
+
+void SimulatedMachineLink::mountProbe(const machine::ProbeConfig &probe)
+{
+    if (probe.type == machine::ProbeType::Mechanical3D) {
+        // La sonda 3D es más larga que la fresa: lo indicado en el perfil y un
+        // error de 0,37 mm (en la máquina real nunca coincide exacto)
+        cnc_.setTool(sim::VirtualProbe::Ball3D, std::max(0.1, probe.tipDiameter / 2), toolExtra_ + probe.zOffset + 0.37);
+    } else {
+        cnc_.setTool(sim::VirtualProbe::Continuity, 0, toolExtra_);
+        cnc_.setContactPlate(probe.plateThickness);
+    }
+    emit positionChanged();
+}
+
+void SimulatedMachineLink::mountTool()
+{
+    cnc_.setTool(sim::VirtualProbe::Tool, 0, toolExtra_);
+    emit positionChanged();
+}
+
+void SimulatedMachineLink::setWorld(const sim::VirtualWorld &w)
+{
+    cnc_.setWorld(w);
     emit positionChanged();
 }
 
 void SimulatedMachineLink::send(const QString &line)
 {
-    QString reply;
-    const bool ok = handle(line.trimmed().toUpper(), reply);
-    emit response(line, reply.isEmpty() ? (ok ? QStringLiteral("ok") : QStringLiteral("error")) : reply, ok);
+    bool ok = true;
+    const std::string reply = cnc_.execute(line.toStdString(), ok);
+    emit response(line, QString::fromStdString(reply), ok);
     emit positionChanged();
 }
 
-bool SimulatedMachineLink::handle(const QString &l, QString &reply)
+calib::GrblReply LinkGrblIO::send(const std::string &line)
 {
-    if (alarm_ && !l.startsWith(QLatin1String("$X"))) {
-        reply = QStringLiteral("error:9 (máquina en alarma: desbloquee con $X)");
-        return false;
+    calib::GrblReply r;
+    bool got = false;
+    const auto conn = QObject::connect(link_, &MachineLink::response, [&](const QString &, const QString &reply, bool ok) {
+        if (got)
+            return;
+        got = true;
+        r.ok = ok;
+        r.text = reply.toStdString();
+    });
+    link_->send(QString::fromStdString(line));
+    QObject::disconnect(conn);
+    if (!got) {
+        r.ok = false;
+        r.text = "sin respuesta de la máquina";
+        return r;
     }
-    if (l.startsWith(QLatin1String("$X"))) {
-        alarm_ = false;
-        return true;
+    double x, y, z;
+    bool contact;
+    if (calib::parsePrb(r.text, x, y, z, contact)) {
+        const QVector3D w = link_->workOffset();
+        r.probed = true;
+        r.contact = contact;
+        r.x = x - w.x(), r.y = y - w.y(), r.z = z - w.z();
     }
-    auto val = [&](QChar axis, double &out) {
-        const auto m = QRegularExpression(QStringLiteral("%1(-?[0-9.]+)").arg(axis)).match(l);
-        if (!m.hasMatch())
-            return false;
-        out = m.captured(1).toDouble();
-        return true;
-    };
-    const double contact = surfaceM_ + plate_;   // Z de máquina a la que dispara la sonda
-    auto moveZ = [&](double target, bool) {
-        if (target < surfaceM_ - 1e-9) {
-            reply = QStringLiteral("La herramienta chocaría con la placa: movimiento detenido en la superficie");
-            mpos_.setZ(static_cast<float>(surfaceM_));
-            return false;
-        }
-        mpos_.setZ(static_cast<float>(target));
-        return true;
-    };
-    double x = 0, y = 0, z = 0;
-    if (l.startsWith(QLatin1String("$J="))) {
-        const bool rel = l.contains(QLatin1String("G91"));
-        const bool hx = val('X', x), hy = val('Y', y), hz = val('Z', z);
-        if (rel) {
-            mpos_ += QVector3D(hx ? x : 0, hy ? y : 0, 0);
-            if (hz)
-                return moveZ(mpos_.z() + z, true);
-        } else {
-            if (hx) mpos_.setX(static_cast<float>(x + wco_.x()));
-            if (hy) mpos_.setY(static_cast<float>(y + wco_.y()));
-            if (hz)
-                return moveZ(z + wco_.z(), true);
-        }
-        return true;
-    }
-    if (l.startsWith(QLatin1String("G10 L20 P1"))) {
-        if (val('X', x)) wco_.setX(mpos_.x() - static_cast<float>(x));
-        if (val('Y', y)) wco_.setY(mpos_.y() - static_cast<float>(y));
-        if (val('Z', z)) wco_.setZ(mpos_.z() - static_cast<float>(z));
-        return true;
-    }
-    if (l.contains(QLatin1String("G91")))
-        relative_ = true;
-    if (l.contains(QLatin1String("G90")))
-        relative_ = false;
-    if (l.startsWith(QLatin1String("G38.2"))) {
-        if (!val('Z', z))
-            return false;
-        const double target = relative_ ? mpos_.z() + z : z + wco_.z();
-        if (mpos_.z() >= contact - 1e-9 && target <= contact + 1e-9) {
-            mpos_.setZ(static_cast<float>(contact));
-            reply = QStringLiteral("[PRB:%1,%2,%3:1] ok").arg(mpos_.x()).arg(mpos_.y()).arg(contact, 0, 'f', 3);
-            return true;
-        }
-        mpos_.setZ(static_cast<float>(target));
-        alarm_ = true;
-        reply = QStringLiteral("ALARM:5 (la sonda no tocó nada en el recorrido)");
-        return false;
-    }
-    if (l.startsWith(QLatin1String("G0")) || l.startsWith(QLatin1String("G1"))) {
-        if (val('Z', z))
-            return moveZ(relative_ ? mpos_.z() + z : z + wco_.z(), l.startsWith(QLatin1String("G1")));
-        return true;
-    }
-    return true;   // G21 y otros modales
+    return r;
 }
 
 } // namespace adza::app

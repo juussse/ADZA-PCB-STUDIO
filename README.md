@@ -4,7 +4,7 @@ Aplicación de escritorio para preparar, simular y fabricar PCB por fresado con
 CNC cartesianas (objetivo: reunir FlatCAM + Candle con una experiencia tipo
 laminador moderno). Licencia MIT.
 
-## Estado actual (v0.5.4)
+## Estado actual (v0.6.0)
 
 | Área | Estado |
 |---|---|
@@ -25,7 +25,8 @@ laminador moderno). Licencia MIT.
 | G-code para GRBL 1.1: un archivo por tramo (sin M0), en carpeta o ZIP, con LEEME; lector/validador | **Funcional y probado** (sin probar aún en la máquina) |
 | Ventana de cambio de herramienta (mover, cero Z con sonda o papel) y listas de seguridad emergentes | **Funcional** con máquina simulada; con la CNC real, en la Etapa G |
 | Simulación 2D/3D: placa realista con arranque de material (más resolución al acercarse), herramienta 3D translúcida minimalista tapada por la placa, cámara que sigue a la herramienta, cubo de orientación | **Funcional** (mapa de alturas ≈ 0,05 mm; de cerca, hasta 0,005 mm en la zona a la vista) |
-| Calibración, fiduciales, mapa de alturas | Pendiente (Etapa F) |
+| Calibración: mapa de alturas (continuidad o 3D), fiduciales finos (a ojo) y anchos (sonda 3D, 3 puntos), bordes de la placa | **Funcional y probada** con la máquina simulada (ver `docs/ETAPA_F.md`); con la CNC real, en la Etapa G |
+| Pestaña CNC: activar las correcciones del G-code (mapa de alturas, alineación) con avisos críticos | **Funcional** |
 | Comunicación con la CNC (GRBL 1.1), incluida la lectura y edición de `$$` | Pendiente (Etapa G) |
 | Doble cara | Pendiente (Etapa H) |
 
@@ -54,7 +55,7 @@ Opciones de CMake: `ADZA_BUILD_APP` (ON) y `ADZA_BUILD_TESTS` (ON). Con
 
 ## Pruebas
 
-* `adza_core_tests`: geometría, Gerber, Excellon, clasificador de capas, perfil de máquina, CAM, pausas, postprocesador y lector de G-code (sin Qt).
+* `adza_core_tests`: geometría, Gerber, Excellon, clasificador de capas, perfil de máquina, CAM, pausas, postprocesador, lector de G-code, simulación de material, máquina virtual, rutinas de calibración y corrector de G-code (sin Qt).
 * `adza_app_tests`: importación de archivos/ZIP, almacén de perfiles JSON, modelo de proyecto.
 * `adza_ui_tests`: diálogo de máquinas y ventana principal en modo sin pantalla.
 

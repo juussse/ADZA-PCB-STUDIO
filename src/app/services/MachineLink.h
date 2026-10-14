@@ -5,6 +5,10 @@
 // flujo de cambio de herramienta sin la CNC.
 #pragma once
 
+#include "machine/MachineProfile.h"
+#include "sim/VirtualCnc.h"
+#include "calib/ProbeRoutines.h"
+
 #include <QObject>
 #include <QString>
 #include <QVector3D>
@@ -22,6 +26,8 @@ public:
     virtual void send(const QString &line) = 0;
     /// Posición en el sistema de trabajo (G54), mm.
     virtual QVector3D workPosition() const = 0;
+    /// Origen de trabajo G54 en coordenadas de máquina (WCO = MPos − WPos).
+    virtual QVector3D workOffset() const = 0;
     virtual bool inAlarm() const = 0;
 
 signals:
@@ -29,9 +35,9 @@ signals:
     void positionChanged();
 };
 
-/// Máquina simulada. Supone una placa plana: la superficie del cobre está a
-/// una Z de máquina fija; al «cambiar de herramienta» la punta queda más alta
-/// o más baja (otra longitud), así que el cero Z deja de valer hasta medirlo.
+/// Máquina simulada sobre sim::VirtualCnc: placa «real» (que puede estar
+/// desplazada, girada, inclinada u ondulada y tener agujeros), herramienta
+/// de longitud variable y sondas de continuidad o 3D.
 class SimulatedMachineLink : public MachineLink {
     Q_OBJECT
 public:
@@ -42,28 +48,45 @@ public:
     QString name() const override { return QStringLiteral("Máquina simulada"); }
     void send(const QString &line) override;
     QVector3D workPosition() const override;
-    bool inAlarm() const override { return alarm_; }
+    QVector3D workOffset() const override;
+    bool inAlarm() const override { return cnc_.alarm(); }
 
     /// Monta una herramienta `lengthDelta` mm más larga (negativa = más corta).
     void simulateToolChange(double lengthDelta);
-    /// Z de trabajo a la que está realmente la superficie (0 si el cero es correcto).
+    /// Z de trabajo a la que está realmente la superficie bajo la punta (0 si el cero es correcto).
     double surfaceWorkZ() const;
     /// Distancia real de la punta a la superficie (lo que en la máquina se
     /// notaría con el papel o la sonda).
-    double tipGap() const { return mpos_.z() - surfaceM_; }
+    double tipGap() const { return cnc_.tipGap(); }
     /// Espesor de la placa de contacto colocada (0 = se toca el cobre).
-    void setContactPlate(double t) { plate_ = t; }
-    void clearAlarm() { alarm_ = false; }
+    void setContactPlate(double t) { cnc_.setContactPlate(t); }
+    void clearAlarm() { cnc_.clearAlarm(); }
+
+    /// Monta el palpador de la sonda (3D: bola; continuidad: la herramienta).
+    /// La sonda 3D es más larga que la herramienta: el cero Z no le vale.
+    void mountProbe(const machine::ProbeConfig &probe);
+    /// Vuelve a montar la herramienta de corte.
+    void mountTool();
+    /// Placa tal como está en la máquina (para ensayar la calibración).
+    void setWorld(const sim::VirtualWorld &w);
+    const sim::VirtualCnc &cnc() const { return cnc_; }
+    sim::VirtualCnc &cnc() { return cnc_; }
 
 private:
-    bool handle(const QString &line, QString &reply);
+    sim::VirtualCnc cnc_;
+    double toolExtra_ = 0;    ///< longitud de la herramienta de corte montada
+};
 
-    QVector3D mpos_{0, 0, -40};      // posición de máquina
-    QVector3D wco_{0, 0, -50};       // origen de trabajo (máquina)
-    double surfaceM_ = -50;          // Z de máquina de la superficie con la herramienta montada
-    double plate_ = 0;
-    bool relative_ = false;
-    bool alarm_ = false;
+/// Las rutinas de calibración (síncronas) sobre un enlace con la máquina. Con
+/// la máquina simulada la respuesta llega dentro de send(); el enlace serie
+/// de la Etapa G esperará la respuesta de GRBL.
+class LinkGrblIO : public calib::GrblIO {
+public:
+    explicit LinkGrblIO(MachineLink *link) : link_(link) {}
+    calib::GrblReply send(const std::string &line) override;
+
+private:
+    MachineLink *link_;
 };
 
 } // namespace adza::app

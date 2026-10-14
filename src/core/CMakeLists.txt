@@ -11,11 +11,16 @@ add_library(adza_core STATIC
     tools/Tool.h                   tools/Tool.cpp
     board/BoardSetup.h             board/BoardSetup.cpp
     board/Placement.h              board/Placement.cpp
+    board/Fiducials.h              board/Fiducials.cpp
     cam/Toolpath.h                 cam/Toolpath.cpp
     cam/Operation.h                cam/Operations.cpp
     cam/GrblPost.h                 cam/GrblPost.cpp
     gcode/GcodeProgram.h           gcode/GcodeProgram.cpp
     sim/MaterialSim.h              sim/MaterialSim.cpp
+    sim/VirtualCnc.h               sim/VirtualCnc.cpp
+    calib/Calibration.h            calib/Calibration.cpp
+    calib/ProbeRoutines.h          calib/ProbeRoutines.cpp
+    calib/GcodeCorrector.h         calib/GcodeCorrector.cpp
 )
 target_include_directories(adza_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(adza_core PUBLIC clipper2)

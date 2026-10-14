@@ -12,6 +12,7 @@
 
 #include "../Diagnostics.h"
 #include "../board/BoardSetup.h"
+#include "../board/Fiducials.h"
 #include "../board/Placement.h"
 #include "../machine/MachineProfile.h"
 #include "Toolpath.h"
@@ -32,6 +33,8 @@ enum class OperationType {
                    ///< el cobre debe corroerse después. No vaporiza el cobre.
     Pause,         ///< Pausa del programa (M0): cambio de herramienta, volteo,
                    ///< inspección… No produce trayectorias.
+    Fiducials,     ///< Agujeros fiduciales (3 o 4) para alinear la placa real
+                   ///< (Calibración). Pasantes: sirven para las dos caras.
 };
 
 /// Motivo de una pausa.
@@ -125,6 +128,7 @@ struct CamContext {
     std::vector<Hole> holes;
     std::vector<Slot> slotList;
     std::vector<tools::Tool> library;
+    board::FiducialSet fiducials;   ///< agujeros de referencia (colocado)
     double arcTolerance = 0.005;
 
     const geo::Paths &copper(board::MachiningSide s) const

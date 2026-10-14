@@ -387,7 +387,7 @@ TEST_CASE("Validaciones comunes")
     s3.side = board::MachiningSide::Bottom;
     CHECK_FALSE(generateOperation(s3, ctx).ok());
     // Todos los generadores registrados
-    CHECK(operationRegistry().size() == 6);   // cinco de fabricación + la pausa
+    CHECK(operationRegistry().size() == 7);   // incluidos los fiduciales   // cinco de fabricación + la pausa
     CHECK(isCompatible(OperationType::Contour, tools::ToolType::EndMill));
     CHECK_FALSE(isCompatible(OperationType::Contour, tools::ToolType::Laser));
 }

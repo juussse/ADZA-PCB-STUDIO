@@ -78,6 +78,7 @@ QColor operationColor(cam::OperationType t)
     case cam::OperationType::Contour: return QColor(255, 200, 0);
     case cam::OperationType::LaserExpose: return QColor(170, 255, 90);
     case cam::OperationType::Pause: return QColor(255, 170, 40);
+    case cam::OperationType::Fiducials: return QColor(255, 90, 90);
     }
     return Qt::white;
 }
@@ -562,9 +563,10 @@ void ProjectModel::setModified(bool m)
 
 void ProjectModel::reset(const QList<LayerItem> &layers, const board::BoardSetup &b,
                          const board::DesignPlacement &placement, const QList<cam::OperationSpec> &ops,
-                         const SequenceSettings &settings)
+                         const SequenceSettings &settings, const calib::ProjectCalibration &calibration)
 {
     layers_ = layers;
+    calib_ = calibration;
     board_ = b;
     placement_ = placement;
     seq_ = settings;
@@ -578,7 +580,38 @@ void ProjectModel::reset(const QList<LayerItem> &layers, const board::BoardSetup
     emit placementChanged();
     emit operationsChanged();
     emit sequenceSettingsChanged();
+    emit calibrationChanged();
     setModified(false);
+}
+
+void ProjectModel::setFiducials(const board::FiducialSet &f)
+{
+    calib_.fiducials = f;
+    for (int i = 0; i < ops_.size(); ++i) {
+        auto &op = ops_[i];
+        if (op.spec.type == cam::OperationType::Fiducials
+            && (op.status == OpStatus::Ready || op.status == OpStatus::Generating)) {
+            op.status = OpStatus::Stale;
+            ++op.revision;
+            emit operationChanged(i);
+        }
+    }
+    setModified(true);
+    emit calibrationChanged();
+}
+
+void ProjectModel::setSideCalibration(board::MachiningSide side, const calib::SideCalibration &c)
+{
+    calib_.side(side) = c;
+    setModified(true);
+    emit calibrationChanged();
+}
+
+void ProjectModel::setCorrectionSettings(const calib::CorrectionSettings &st)
+{
+    calib_.settings = st;
+    setModified(true);
+    emit calibrationChanged();
 }
 
 } // namespace adza::app

@@ -1,0 +1,449 @@
+// SPDX-License-Identifier: MIT
+// Pruebas de la calibración (Etapa F): máquina virtual, rutinas de sondeo,
+// ajustes, corrector de G-code, avisos y operación de fiduciales.
+#include <doctest.h>
+
+#include "calib/Calibration.h"
+#include "calib/GcodeCorrector.h"
+#include "calib/ProbeRoutines.h"
+#include "cam/Operation.h"
+#include "gcode/GcodeProgram.h"
+#include "sim/VirtualCnc.h"
+
+#include <cmath>
+
+using namespace adza;
+
+namespace {
+constexpr double kPi = 3.14159265358979323846;
+
+/// Placa real: desplazada (0,5; −0,4) mm respecto al cero de trabajo, girada
+/// 0,6°, inclinada y ondulada, con tres fiduciales anchos de Ø 3.
+sim::VirtualWorld realBoard()
+{
+    sim::VirtualWorld w;
+    w.width = 100;
+    w.height = 70;
+    w.thickness = 1.6;
+    w.cornerX = 12.0;
+    w.cornerY = 8.0;
+    w.angleDeg = 0.6;
+    w.surfaceZ = -50;
+    w.tiltX = 0.0008;
+    w.tiltY = -0.0005;
+    w.waveAmplitude = 0.02;
+    w.wavePeriod = 60;
+    for (auto p : {geo::Point{4, 4}, geo::Point{96, 4}, geo::Point{4, 66}})
+        w.holes.push_back({p.x, p.y, 3.0});
+    return w;
+}
+
+/// Máquina con el cero de trabajo puesto «a ojo» cerca de la esquina.
+sim::VirtualCnc machineWith3D(double zOffset)
+{
+    sim::VirtualCnc m(realBoard());
+    m.setWorkOffset(11.5, 8.4, -50.05);
+    m.setMachinePosition(30, 30, -20);
+    m.setTool(sim::VirtualProbe::Ball3D, 1.0, zOffset + 0.37);
+    return m;
+}
+
+calib::RoutineContext context(calib::GrblIO &io, const machine::ProbeConfig &p)
+{
+    calib::RoutineContext c;
+    c.io = &io;
+    c.probe = p;
+    c.boardThickness = 1.6;
+    c.startZ = 10;
+    return c;
+}
+
+/// Verdad: nominal (trabajo) → real (trabajo).
+std::string firstMessage(const Diagnostics &d)
+{
+    return d.empty() ? std::string() : d.front().message;
+}
+
+geo::Point truth(const geo::Point &p)
+{
+    const double a = 0.6 * kPi / 180;
+    return {0.5 + std::cos(a) * p.x - std::sin(a) * p.y, -0.4 + std::sin(a) * p.x + std::cos(a) * p.y};
+}
+} // namespace
+
+TEST_CASE("Calibración: ajuste rígido, recta, circunferencia y bordes")
+{
+    const std::vector<geo::Point> n = {{4, 4}, {96, 4}, {4, 66}, {96, 66}};
+    std::vector<geo::Point> r;
+    for (auto p : n)
+        r.push_back(truth(p));
+    const auto f = calib::fitRigid(n, r);
+    REQUIRE(f.ok);
+    CHECK(f.t.angleDeg() == doctest::Approx(0.6).epsilon(1e-9));
+    CHECK(f.t.tx == doctest::Approx(0.5));
+    CHECK(f.t.ty == doctest::Approx(-0.4));
+    CHECK(f.maxResidual < 1e-9);
+    // Un punto desplazado se ve en su residuo
+    r[3].x += 0.2;
+    const auto g = calib::fitRigid(n, r);
+    CHECK(g.maxResidual > 0.1);
+    // Inversa
+    const auto inv = f.t.inverse();
+    const auto back = inv.apply(f.t.apply({10, 20}));
+    CHECK(back.x == doctest::Approx(10));
+    CHECK(back.y == doctest::Approx(20));
+    // Pocos puntos o puntos juntos
+    const std::vector<geo::Point> one = {geo::Point(1.0, 1.0)}, close = {geo::Point(1.0, 1.0), geo::Point(1.1, 1.0)};
+    CHECK_FALSE(calib::fitRigid(one, one).ok);
+    CHECK_FALSE(calib::fitRigid(close, close).ok);
+
+    geo::Point c;
+    double rad;
+    REQUIRE(calib::circleFrom3({3, 0}, {0, 3}, {-3, 0}, c, rad));
+    CHECK(rad == doctest::Approx(3));
+    CHECK(std::fabs(c.x) < 1e-12);
+
+    // Bordes de una placa girada 0,6°
+    std::vector<geo::Point> top, right;
+    for (double x : {20.0, 50.0, 80.0})
+        top.push_back(truth(geo::Point(x, 70.0)));
+    for (double y : {15.0, 35.0, 55.0})
+        right.push_back(truth(geo::Point(100.0, y)));
+    const auto e = calib::solveEdges(top, right, 100, 70);
+    REQUIRE(e.measured);
+    CHECK(e.angleDeg == doctest::Approx(0.6).epsilon(1e-9));
+    CHECK(std::fabs(e.squarenessDeg) < 1e-9);
+    CHECK(e.corner.x == doctest::Approx(truth(geo::Point(100, 70)).x));
+    CHECK(e.center.y == doctest::Approx(truth(geo::Point(50, 35)).y));
+    const auto q = e.t.apply({7, 9});
+    CHECK(q.x == doctest::Approx(truth(geo::Point(7, 9)).x));
+    CHECK(q.y == doctest::Approx(truth(geo::Point(7, 9)).y));
+}
+
+TEST_CASE("Calibración: mapa de alturas interpolado y relleno")
+{
+    calib::HeightGrid g;
+    g.nx = 3, g.ny = 2, g.dx = 10, g.dy = 10, g.x0 = 0, g.y0 = 0;
+    g.z = {0, 0.1, 0.2, 0.0, 0.1, 0.2};
+    g.valid = {1, 1, 1, 1, 0, 1};
+    g.fillInvalid();
+    CHECK(g.at(1, 1) == doctest::Approx((0.0 + 0.2 + 0.1) / 3));
+    g.z[4] = 0.1;
+    CHECK(g.interpolate(5, 5) == doctest::Approx(0.05));
+    CHECK(g.interpolate(-5, 0) == doctest::Approx(0));     // fuera: el borde
+    g.refX = 20, g.refY = 0;
+    CHECK(g.correction(0, 0) == doctest::Approx(-0.2));
+    CHECK(g.covers(0, 0, 20, 10));
+    CHECK_FALSE(g.covers(0, 0, 25, 10));
+}
+
+TEST_CASE("Máquina virtual: sondas, agujeros, bordes y choques")
+{
+    sim::VirtualCnc m(realBoard());
+    m.setWorkOffset(0, 0, 0);
+    bool ok;
+    // Continuidad sobre el cobre: dispara a la altura del cobre
+    double x, y;
+    m.boardToMachine(50, 35, x, y);
+    m.setMachinePosition(x, y, -45);
+    auto rep = m.execute("G91 G38.2 Z-10 F100", ok);
+    CHECK(ok);
+    m.execute("G90", ok);
+    double px, py, pz;
+    bool contact;
+    REQUIRE(calib::parsePrb(rep, px, py, pz, contact));
+    CHECK(contact);
+    CHECK(std::fabs(pz - m.copperZ(x, y)) < 1e-3);
+    // Bajar más es un choque (se detiene)
+    m.execute("G0 Z-60", ok);
+    CHECK_FALSE(ok);
+    CHECK(std::fabs(m.tipGap()) < 1e-5);
+    // Sobre un agujero, la continuidad no toca nada: llega a la base sin disparar
+    m.execute("G0 Z-45", ok);
+    m.boardToMachine(4, 4, x, y);
+    m.execute("G0 X" + std::to_string(x) + " Y" + std::to_string(y), ok);
+    REQUIRE(ok);
+    m.execute("G91 G38.2 Z-10 F100", ok);
+    CHECK_FALSE(ok);
+    CHECK(m.alarm());
+    m.execute("$X", ok);
+    CHECK_FALSE(m.alarm());
+    m.execute("G90", ok);
+    // Bola 3D junto al canto derecho: toca a r de la pared
+    m.execute("G0 Z-40", ok);
+    m.setTool(sim::VirtualProbe::Ball3D, 1.0, 0);
+    double ex, ey;
+    m.boardToMachine(103, 35, ex, ey);
+    m.execute("G0 X" + std::to_string(ex) + " Y" + std::to_string(ey), ok);
+    const double surf = m.copperZ(ex, ey);
+    m.execute("G0 Z" + std::to_string(surf - 1.3), ok);
+    REQUIRE(ok);
+    rep = m.execute("G91 G38.2 X-6 F100", ok);
+    m.execute("G90", ok);
+    REQUIRE(calib::parsePrb(rep, px, py, pz, contact));
+    CHECK(contact);
+    double u, v;
+    m.machineToBoard(px, py, u, v);
+    CHECK(u == doctest::Approx(101.0).epsilon(1e-4));       // centro de la bola a r = 1 del canto
+}
+
+TEST_CASE("Rutina: mapa de alturas con la sonda de continuidad")
+{
+    sim::VirtualCnc m(realBoard());
+    m.setWorkOffset(11.5, 8.4, -50.05);
+    m.setMachinePosition(30, 30, -40);
+    calib::VirtualCncIO io(m);
+    auto probe = machine::defaultContinuityProbe();
+    auto ctx = context(io, probe);
+    calib::HeightMapParams p;
+    p.x0 = 10, p.y0 = 10, p.x1 = 90, p.y1 = 60;
+    p.nx = 5, p.ny = 4;
+    int calls = 0;
+    ctx.progress = [&](double, const std::string &) { ++calls; };
+    const auto r = calib::probeHeightMap(ctx, p);
+    INFO(firstMessage(r.diagnostics));
+    REQUIRE(r.ok);
+    CHECK(r.zeroSet);
+    CHECK(calls >= 20);
+    CHECK(r.grid.invalidCount() == 0);
+    // Cada punto: altura real del cobre relativa al punto de referencia
+    const double refZ = m.copperZ(11.5 + 10, 8.4 + 10);
+    for (int j = 0; j < p.ny; ++j)
+        for (int i = 0; i < p.nx; ++i) {
+            const double wx = p.x0 + i * 20, wy = p.y0 + j * (50.0 / 3);
+            CHECK(r.grid.at(i, j) == doctest::Approx(m.copperZ(wx + 11.5, wy + 8.4) - refZ).epsilon(2e-3));
+        }
+    // El cero Z quedó en la superficie del punto de referencia
+    CHECK(m.wcoZ() == doctest::Approx(refZ).epsilon(1e-3));
+    // Sin cero aproximado (superficie fuera de alcance), se detiene con un error claro
+    sim::VirtualCnc far(realBoard());
+    far.setWorkOffset(11.5, 8.4, -20);     // cero Z 30 mm por encima del cobre
+    far.setMachinePosition(30, 30, -5);
+    calib::VirtualCncIO io2(far);
+    auto ctx2 = context(io2, probe);
+    const auto r2 = calib::probeHeightMap(ctx2, p);
+    CHECK_FALSE(r2.ok);
+    CHECK(r2.diagnostics.front().message.find("cero Z aproximado") != std::string::npos);
+}
+
+TEST_CASE("Rutina: centro de fiduciales anchos con la sonda 3D y ajuste")
+{
+    auto m = machineWith3D(12.3);
+    calib::VirtualCncIO io(m);
+    auto probe = machine::default3DProbe();
+    probe.zOffset = 12.3;
+    auto ctx = context(io, probe);
+    const std::vector<geo::Point> nominal = {{4, 4}, {96, 4}, {4, 66}};
+    std::vector<calib::FiducialMeasurement> meas(3);
+    for (size_t i = 0; i < nominal.size(); ++i) {
+        // Con 0 o 1 medidos la predicción está lejos (0,6–1 mm): la rutina busca el agujero
+        const geo::Point guess = calib::predictFiducial(nominal, meas, i);
+        calib::HoleParams hp;
+        hp.x = guess.x, hp.y = guess.y, hp.diameter = 3;
+        hp.towardX = 50 - nominal[i].x, hp.towardY = 35 - nominal[i].y;
+        const auto r = calib::probeHoleCenter(ctx, hp);
+        INFO(firstMessage(r.diagnostics));
+        REQUIRE(r.ok);
+        const geo::Point t = truth(nominal[i]);
+        CHECK(std::hypot(r.cx - t.x, r.cy - t.y) < 0.005);
+        CHECK(r.diameter == doctest::Approx(3.0).epsilon(0.005));
+        if (i < 2)
+            CHECK(r.diagnostics.front().message.find("Agujero encontrado") != std::string::npos);
+        meas[i] = {true, r.cx, r.cy, true, r.diameter};
+    }
+    std::vector<geo::Point> real;
+    for (const auto &q : meas)
+        real.push_back({q.x, q.y});
+    const auto f = calib::fitRigid(nominal, real);
+    REQUIRE(f.ok);
+    CHECK(f.t.angleDeg() == doctest::Approx(0.6).epsilon(0.005));
+    CHECK(f.maxResidual < 0.01);
+    // Fuera del agujero: la sonda toca al bajar y la rutina lo explica
+    calib::HoleParams bad;
+    bad.x = 20, bad.y = 20, bad.diameter = 3;
+    const auto rb = calib::probeHoleCenter(ctx, bad);
+    CHECK_FALSE(rb.ok);
+    CHECK(firstMessage(rb.diagnostics).find("no está sobre el agujero") != std::string::npos);
+    // La sonda de continuidad no sirve para esto
+    auto ctxc = context(io, machine::defaultContinuityProbe());
+    CHECK_FALSE(calib::probeHoleCenter(ctxc, bad).ok);
+}
+
+TEST_CASE("Rutina: bordes de la placa con la sonda 3D")
+{
+    auto m = machineWith3D(12.3);
+    calib::VirtualCncIO io(m);
+    auto probe = machine::default3DProbe();
+    probe.zOffset = 12.3;
+    auto ctx = context(io, probe);
+    calib::EdgeSettings s;
+    s.cornerX = 0, s.cornerY = 0, s.width = 100, s.height = 70;
+    s.pointsPerEdge = 4;
+    const auto r = calib::probeEdges(ctx, s);
+    INFO(firstMessage(r.diagnostics));
+    REQUIRE(r.ok);
+    CHECK(r.edges.angleDeg == doctest::Approx(0.6).epsilon(0.01));
+    CHECK(std::fabs(r.edges.squarenessDeg) < 0.01);
+    const geo::Point tr = truth(geo::Point(100, 70));
+    CHECK(std::hypot(r.edges.corner.x - tr.x, r.edges.corner.y - tr.y) < 0.01);
+    const geo::Point c = truth(geo::Point(50, 35));
+    CHECK(std::hypot(r.edges.center.x - c.x, r.edges.center.y - c.y) < 0.01);
+    CHECK(r.edges.top.size() == 4);
+    // Medidas muy equivocadas: no encuentra el borde
+    s.height = 40;
+    s.maxSearch = 5;
+    CHECK_FALSE(calib::probeEdges(ctx, s).ok);
+}
+
+TEST_CASE("Corrector: alineación, mapa de alturas y troceado")
+{
+    const std::string prog = "(cabecera)\nG21 G17 G90 G94\nG54\nM5\nG0 Z5\nG0 X10 Y0\nG1 Z-0.1 F100\nG1 X20 Y0 F400\n"
+                             "G0 Z5\nM2\n";
+    calib::HeightGrid g;
+    g.nx = 2, g.ny = 2, g.dx = 100, g.dy = 100;
+    g.z = {0, 0.1, 0, 0.1};           // sube 0,1 mm cada 100 mm en X
+    g.valid = {1, 1, 1, 1};
+    calib::Corrections c;
+    c.heightMap = &g;
+    c.segmentLength = 2.0;
+    c.description = "prueba";
+    auto r = calib::applyCorrections(prog, c);
+    REQUIRE(r.ok());
+    const auto p = gcode::parseProgram(r.text, {});
+    REQUIRE(p.ok());
+    // 10 mm troceados en tramos de 2 mm y Z siguiendo la pendiente
+    int feeds = 0;
+    for (const auto &mv : p.moves)
+        if (mv.kind == gcode::MoveKind::Feed && mv.to.x > 10.5) {
+            ++feeds;
+            CHECK(mv.to.z == doctest::Approx(-0.1 + 0.001 * mv.to.x).epsilon(1e-6));
+        }
+    CHECK(feeds == 5);
+    CHECK(r.maxDz == doctest::Approx(0.02));
+    CHECK(r.text.find("ADZA CORRECCIONES APLICADAS: prueba") != std::string::npos);
+    // Alineación: el punto (20, 0) gira 90° alrededor del origen y se desplaza
+    calib::Corrections a;
+    a.align = true;
+    a.rigid.angleRad = kPi / 2;
+    a.rigid.tx = 1;
+    const auto ra = calib::applyCorrections(prog, a);
+    const auto pa = gcode::parseProgram(ra.text, {});
+    REQUIRE(pa.ok());
+    CHECK(pa.moves.back().to.x == doctest::Approx(1));
+    CHECK(pa.moves.back().to.y == doctest::Approx(20));
+    // Órdenes que no se pueden corregir
+    CHECK_FALSE(calib::applyCorrections("G0 X1 Y1\nG2 X2 Y2 I1 J0\n", a).ok());
+    CHECK_FALSE(calib::applyCorrections("G91\nG0 X1\n", a).ok());
+}
+
+TEST_CASE("Corrector: avisos de la pestaña CNC")
+{
+    calib::ProjectCalibration pc;
+    calib::JobArea job;
+    job.side = board::MachiningSide::Bottom;
+    job.hasBounds = true;
+    job.minX = 5, job.minY = 5, job.maxX = 90, job.maxY = 60;
+    auto has = [](const std::vector<calib::Notice> &v, calib::NoticeLevel l, const std::string &t) {
+        for (const auto &n : v)
+            if (n.level == l && (n.title + n.text).find(t) != std::string::npos)
+                return true;
+        return false;
+    };
+    // Sin mapa: aviso crítico; sin alineación: aviso
+    auto v = calib::correctionNotices(pc, {job});
+    CHECK(has(v, calib::NoticeLevel::Critical, "Mapa de alturas desactivado"));
+    CHECK(has(v, calib::NoticeLevel::Warning, "Sin alineación"));
+    // Mapa activado sin medir: el resultado puede ser inadecuado
+    pc.settings.heightMap = true;
+    pc.settings.align = calib::AlignMethod::Fiducials;
+    pc.fiducials.positions = {{4, 4}, {96, 4}, {4, 66}};
+    v = calib::correctionNotices(pc, {job});
+    CHECK_FALSE(has(v, calib::NoticeLevel::Critical, "Mapa"));
+    CHECK(has(v, calib::NoticeLevel::Warning, "puede ser inadecuado"));
+    CHECK(has(v, calib::NoticeLevel::Warning, "fiduciales sin medir"));
+    // Medido pero sin cubrir el trabajo; fiduciales finos: imprecisión
+    auto &sc = pc.side(board::MachiningSide::Bottom);
+    sc.heightMap.nx = sc.heightMap.ny = 2;
+    sc.heightMap.dx = 50, sc.heightMap.dy = 30, sc.heightMap.x0 = 10, sc.heightMap.y0 = 10;
+    sc.heightMap.z = {0, 0, 0, 0};
+    sc.heightMap.valid = {1, 1, 1, 1};
+    pc.fiducials.kind = board::FiducialKind::Fine;
+    sc.fiducialFit = calib::fitRigid(pc.fiducials.positions, pc.fiducials.positions);
+    v = calib::correctionNotices(pc, {job});
+    CHECK(has(v, calib::NoticeLevel::Warning, "no cubre"));
+    CHECK(has(v, calib::NoticeLevel::Warning, "a ojo"));
+    const auto c = calib::correctionsFor(pc, board::MachiningSide::Bottom);
+    CHECK(c.heightMap);
+    CHECK(c.align);
+    CHECK_FALSE(calib::correctionsFor(pc, board::MachiningSide::Top).any());
+}
+
+TEST_CASE("Operación: agujeros fiduciales")
+{
+    cam::CamContext ctx;
+    ctx.board.stockDefined = true;
+    ctx.board.stockWidth = 100;
+    ctx.board.stockHeight = 70;
+    ctx.fiducials.kind = board::FiducialKind::Wide;
+    ctx.fiducials.diameter = 3;
+    ctx.fiducials.positions = board::suggestFiducials(ctx.board, 4, 3);
+    REQUIRE(ctx.fiducials.positions.size() == 4);
+    CHECK(ctx.fiducials.positions[0].x == doctest::Approx(3.0));
+    ctx.machine = machine::genmitsu3020ProMaxV2();
+    cam::OperationSpec s = cam::defaultSpec(cam::OperationType::Fiducials, tools::defaultToolLibrary(), board::MachiningSide::Top);
+    REQUIRE(s.hasTool);
+    auto r = cam::generateOperation(s, ctx);
+    INFO(firstMessage(r.diagnostics));
+    REQUIRE(r.ok());
+    REQUIRE(r.toolpaths.size() == 1);
+    CHECK(r.toolpaths[0].chains.size() == 4);              // fresado circular
+    CHECK(r.toolpaths[0].maxDepth() == doctest::Approx(1.9));
+    // Finos con broca del mismo diámetro: taladros
+    ctx.fiducials.kind = board::FiducialKind::Fine;
+    ctx.fiducials.diameter = 0.8;
+    for (const auto &t : tools::defaultToolLibrary())
+        if (t.type == tools::ToolType::Drill && std::fabs(t.diameter - 0.8) < 1e-6)
+            s.tool = t;
+    REQUIRE(s.tool.type == tools::ToolType::Drill);
+    r = cam::generateOperation(s, ctx);
+    REQUIRE(r.ok());
+    CHECK(r.toolpaths[0].drills.size() == 4);
+    // Dos fiduciales no bastan
+    ctx.fiducials.positions.resize(2);
+    CHECK_FALSE(cam::generateOperation(s, ctx).ok());
+}
+
+TEST_CASE("Rutina: fiduciales con la predicción casi en la pared (retroceso limitado)")
+{
+    // Regresión: con 0–1 fiduciales medidos la predicción cae a ~0,5 mm del
+    // centro; al retroceder tras tocar la pared, la bola chocaba con la contraria.
+    sim::VirtualWorld w;
+    w.width = 62, w.height = 47, w.thickness = 1.6;
+    w.cornerX = 40.6, w.cornerY = 29.55, w.angleDeg = 0.5, w.surfaceZ = -50;
+    w.tiltX = 0.0007, w.tiltY = -0.0004, w.waveAmplitude = 0.025, w.wavePeriod = 45;
+    const std::vector<geo::Point> nominal = {geo::Point(59.0, 3.0), geo::Point(3.0, 3.0), geo::Point(59.0, 44.0)};
+    for (const auto &p : nominal)
+        w.holes.push_back({p.x, p.y, 3.0});
+    sim::VirtualCnc m(w);
+    m.setWorkOffset(40, 30, -49.96);
+    m.setMachinePosition(45, 35, -40);
+    m.setTool(sim::VirtualProbe::Ball3D, 1.0, 0.37);
+    calib::VirtualCncIO io(m);
+    auto ctx = context(io, machine::default3DProbe());
+    ctx.startZ = 5;
+    std::vector<calib::FiducialMeasurement> meas(3);
+    const double a = 0.5 * kPi / 180;
+    for (size_t i = 0; i < 3; ++i) {
+        const auto g = calib::predictFiducial(nominal, meas, i);
+        calib::HoleParams hp;
+        hp.x = g.x, hp.y = g.y, hp.diameter = 3;
+        hp.towardX = 31 - nominal[i].x, hp.towardY = 23.5 - nominal[i].y;
+        const auto r = calib::probeHoleCenter(ctx, hp);
+        INFO(firstMessage(r.diagnostics));
+        REQUIRE(r.ok);
+        const double tx = 0.6 + std::cos(a) * nominal[i].x - std::sin(a) * nominal[i].y;
+        const double ty = -0.45 + std::sin(a) * nominal[i].x + std::cos(a) * nominal[i].y;
+        CHECK(std::hypot(r.cx - tx, r.cy - ty) < 0.005);
+        meas[i] = {true, r.cx, r.cy, true, r.diameter};
+    }
+}

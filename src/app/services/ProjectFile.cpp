@@ -109,6 +109,7 @@ const char *opKey(cam::OperationType t)
     case cam::OperationType::Contour: return "contour";
     case cam::OperationType::LaserExpose: return "laser";
     case cam::OperationType::Pause: return "pause";
+    case cam::OperationType::Fiducials: return "fiducials";
     }
     return "isolation";
 }
@@ -160,7 +161,7 @@ cam::OperationSpec operationFromJson(const QJsonObject &o, QString *error)
     const QString t = o.value("type").toString();
     bool known = false;
     for (auto ty : {cam::OperationType::Isolation, cam::OperationType::Clearing, cam::OperationType::Drilling,
-                    cam::OperationType::Contour, cam::OperationType::LaserExpose, cam::OperationType::Pause})
+                    cam::OperationType::Contour, cam::OperationType::LaserExpose, cam::OperationType::Pause, cam::OperationType::Fiducials})
         if (t == QLatin1String(opKey(ty))) {
             s.type = ty;
             known = true;
@@ -200,6 +201,147 @@ cam::OperationSpec operationFromJson(const QJsonObject &o, QString *error)
     return s;
 }
 
+
+namespace {
+QJsonArray pointsToJson(const std::vector<geo::Point> &v)
+{
+    QJsonArray a;
+    for (const auto &p : v)
+        a.append(QJsonArray{p.x, p.y});
+    return a;
+}
+std::vector<geo::Point> pointsFromJson(const QJsonValue &v)
+{
+    std::vector<geo::Point> out;
+    for (const auto &e : v.toArray()) {
+        const QJsonArray q = e.toArray();
+        if (q.size() == 2)
+            out.push_back(geo::Point(q[0].toDouble(), q[1].toDouble()));
+    }
+    return out;
+}
+QString alignKey(calib::AlignMethod m)
+{
+    return m == calib::AlignMethod::Fiducials ? "fiducials" : m == calib::AlignMethod::Edges ? "edges" : "none";
+}
+} // namespace
+
+QJsonObject calibrationToJson(const calib::ProjectCalibration &c)
+{
+    QJsonArray sides;
+    for (const auto &sc : c.sides) {
+        const auto &h = sc.heightMap;
+        QJsonArray z, valid;
+        for (double v : h.z)
+            z.append(v);
+        for (char v : h.valid)
+            valid.append(v != 0);
+        QJsonArray fid;
+        for (const auto &f : sc.fiducials)
+            fid.append(QJsonObject{{"measured", f.measured}, {"x", f.x}, {"y", f.y}, {"byProbe", f.byProbe}, {"diameter", f.diameter}});
+        QJsonArray res;
+        for (double v : sc.fiducialFit.residuals)
+            res.append(v);
+        const auto &es = sc.edgeSettings;
+        sides.append(QJsonObject{
+            {"heightMap", QJsonObject{{"x0", h.x0}, {"y0", h.y0}, {"dx", h.dx}, {"dy", h.dy}, {"nx", h.nx}, {"ny", h.ny},
+                                      {"z", z}, {"valid", valid}, {"refX", h.refX}, {"refY", h.refY}}},
+            {"heightMapDate", QString::fromStdString(sc.heightMapDate)},
+            {"heightMapProbe", QString::fromStdString(sc.heightMapProbe)},
+            {"fiducials", fid},
+            {"fiducialFit", QJsonObject{{"ok", sc.fiducialFit.ok}, {"angle", sc.fiducialFit.t.angleRad},
+                                        {"tx", sc.fiducialFit.t.tx}, {"ty", sc.fiducialFit.t.ty}, {"residuals", res},
+                                        {"rms", sc.fiducialFit.rms}, {"max", sc.fiducialFit.maxResidual}}},
+            {"fiducialDate", QString::fromStdString(sc.fiducialDate)},
+            {"edgeSettings", QJsonObject{{"cornerX", es.cornerX}, {"cornerY", es.cornerY}, {"width", es.width},
+                                         {"height", es.height}, {"points", es.pointsPerEdge}, {"step", es.step},
+                                         {"inset", es.inset}, {"maxSearch", es.maxSearch}, {"clearance", es.clearance}}},
+            {"edges", QJsonObject{{"measured", sc.edges.measured}, {"top", pointsToJson(sc.edges.top)},
+                                  {"right", pointsToJson(sc.edges.right)}}},
+            {"edgeDate", QString::fromStdString(sc.edgeDate)},
+        });
+    }
+    return QJsonObject{
+        {"fiducials", QJsonObject{{"kind", c.fiducials.kind == board::FiducialKind::Fine ? "fine" : "wide"},
+                                  {"diameter", c.fiducials.diameter},
+                                  {"positions", pointsToJson(c.fiducials.positions)}}},
+        {"settings", QJsonObject{{"heightMap", c.settings.heightMap}, {"align", alignKey(c.settings.align)},
+                                 {"segmentLength", c.settings.segmentLength}}},
+        {"sides", sides},
+    };
+}
+
+calib::ProjectCalibration calibrationFromJson(const QJsonObject &o, const board::BoardSetup &b)
+{
+    calib::ProjectCalibration c;
+    c.fiducials.diameter = 3.0;
+    if (o.isEmpty()) {
+        // Proyecto anterior a la Etapa F: el ancho y el alto de la placa son los del material
+        for (auto &sc : c.sides) {
+            sc.edgeSettings.width = b.stockWidth;
+            sc.edgeSettings.height = b.stockHeight;
+        }
+        return c;
+    }
+    const QJsonObject f = o.value("fiducials").toObject();
+    c.fiducials.kind = f.value("kind").toString() == "fine" ? board::FiducialKind::Fine : board::FiducialKind::Wide;
+    c.fiducials.diameter = f.value("diameter").toDouble(board::defaultFiducialDiameter(c.fiducials.kind));
+    c.fiducials.positions = pointsFromJson(f.value("positions"));
+    const QJsonObject st = o.value("settings").toObject();
+    c.settings.heightMap = st.value("heightMap").toBool(false);
+    const QString al = st.value("align").toString();
+    c.settings.align = al == "fiducials" ? calib::AlignMethod::Fiducials
+                       : al == "edges"   ? calib::AlignMethod::Edges
+                                         : calib::AlignMethod::None;
+    c.settings.segmentLength = st.value("segmentLength").toDouble(1.0);
+    const QJsonArray sides = o.value("sides").toArray();
+    for (int k = 0; k < 2 && k < sides.size(); ++k) {
+        const QJsonObject so = sides[k].toObject();
+        auto &sc = c.sides[k];
+        const QJsonObject h = so.value("heightMap").toObject();
+        auto &g = sc.heightMap;
+        g.x0 = h.value("x0").toDouble(), g.y0 = h.value("y0").toDouble();
+        g.dx = h.value("dx").toDouble(1), g.dy = h.value("dy").toDouble(1);
+        g.nx = h.value("nx").toInt(), g.ny = h.value("ny").toInt();
+        g.refX = h.value("refX").toDouble(), g.refY = h.value("refY").toDouble();
+        for (const auto &v : h.value("z").toArray())
+            g.z.push_back(v.toDouble());
+        for (const auto &v : h.value("valid").toArray())
+            g.valid.push_back(v.toBool() ? 1 : 0);
+        if (!g.measured() || g.valid.size() != g.z.size())
+            g = calib::HeightGrid{};
+        sc.heightMapDate = so.value("heightMapDate").toString().toStdString();
+        sc.heightMapProbe = so.value("heightMapProbe").toString().toStdString();
+        for (const auto &v : so.value("fiducials").toArray()) {
+            const QJsonObject m = v.toObject();
+            sc.fiducials.push_back({m.value("measured").toBool(), m.value("x").toDouble(), m.value("y").toDouble(),
+                                    m.value("byProbe").toBool(), m.value("diameter").toDouble()});
+        }
+        const QJsonObject ff = so.value("fiducialFit").toObject();
+        sc.fiducialFit.ok = ff.value("ok").toBool(false);
+        sc.fiducialFit.t.angleRad = ff.value("angle").toDouble();
+        sc.fiducialFit.t.tx = ff.value("tx").toDouble();
+        sc.fiducialFit.t.ty = ff.value("ty").toDouble();
+        for (const auto &v : ff.value("residuals").toArray())
+            sc.fiducialFit.residuals.push_back(v.toDouble());
+        sc.fiducialFit.rms = ff.value("rms").toDouble();
+        sc.fiducialFit.maxResidual = ff.value("max").toDouble();
+        sc.fiducialDate = so.value("fiducialDate").toString().toStdString();
+        const QJsonObject es = so.value("edgeSettings").toObject();
+        auto &e = sc.edgeSettings;
+        e.cornerX = es.value("cornerX").toDouble(0), e.cornerY = es.value("cornerY").toDouble(0);
+        e.width = es.value("width").toDouble(b.stockWidth), e.height = es.value("height").toDouble(b.stockHeight);
+        e.pointsPerEdge = es.value("points").toInt(3), e.step = es.value("step").toDouble(1.0);
+        e.inset = es.value("inset").toDouble(3.0), e.maxSearch = es.value("maxSearch").toDouble(12.0);
+        e.clearance = es.value("clearance").toDouble(2.0);
+        const QJsonObject eo = so.value("edges").toObject();
+        if (eo.value("measured").toBool())
+            sc.edges = calib::solveEdges(pointsFromJson(eo.value("top")), pointsFromJson(eo.value("right")), e.width, e.height);
+        sc.edgeDate = so.value("edgeDate").toString().toStdString();
+    }
+    return c;
+}
+
 bool saveProject(const QString &path, const ProjectModel &model, const QString &machineName, QString *error)
 {
     QJsonArray layers;
@@ -231,6 +373,7 @@ bool saveProject(const QString &path, const ProjectModel &model, const QString &
         {"placement", placementToJson(model.placement())},
         {"operations", ops},
         {"sequence", QJsonObject{{"autoPauses", model.sequenceSettings().autoPauses}}},
+        {"calibration", calibrationToJson(model.calibration())},
         {"layers", layers},
     };
     const QByteArray json = QJsonDocument(root).toJson(QJsonDocument::Indented);
@@ -319,6 +462,7 @@ ProjectLoadResult loadProject(const QString &path)
         const QJsonObject sq = root.value("sequence").toObject();
         r.sequence.autoPauses = sq.value("autoPauses").toBool(true);
     }
+    r.calibration = calibrationFromJson(root.value("calibration").toObject(), r.board);
 
     for (const auto &v : root.value("layers").toArray()) {
         const QJsonObject o = v.toObject();

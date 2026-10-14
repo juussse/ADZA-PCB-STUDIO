@@ -15,6 +15,8 @@
 #include "ui/ToolChangeDialog.h"
 #include "ui/SimulationView.h"
 #include "ui/ViewCube.h"
+#include "ui/CalibrationPage.h"
+#include "ui/CncPage.h"
 #include "ui/Render3D.h"
 #include "services/MachineLink.h"
 #include "gcode/GcodeProgram.h"
@@ -601,6 +603,169 @@ TEST_CASE("Render3D: la placa tapa la herramienta píxel a píxel")
         REQUIRE(r.project({20, 15, -5}, v));
         CHECK(qAlpha(r.finish().pixel(QPointF(v.sx, v.sy).toPoint())) == 0);
     }
+}
+
+
+TEST_CASE("Etapa F: calibración en la máquina simulada y correcciones del G-code")
+{
+    QTemporaryDir tmp;
+    auto write = [](const QString &f, const char *c) {
+        QFile o(f);
+        REQUIRE(o.open(QIODevice::WriteOnly));
+        o.write(c);
+    };
+    const QString bot = tmp.path() + "/f-B_Cu.gbr", edge = tmp.path() + "/f-Edge_Cuts.gbr";
+    write(bot, "%TF.FileFunction,Copper,L2,Bot*%\n%FSLAX26Y26*%\n%MOMM*%\n%ADD10R,2X2*%\n%ADD11C,0.4*%\nD10*\n"
+               "X8000000Y10000000D03*\nX22000000Y10000000D03*\nD11*\nX8000000Y10000000D02*\nX22000000Y10000000D01*\nM02*\n");
+    write(edge, "%TF.FileFunction,Profile,NP*%\n%FSLAX26Y26*%\n%MOMM*%\n%ADD10C,0.1*%\nD10*\nG01*\nX0Y0D02*\n"
+                "X30000000Y0D01*\nX30000000Y20000000D01*\nX0Y20000000D01*\nX0Y0D01*\nM02*\n");
+    popup::setAutomaticAnswers(true);
+    popup::setCriticalAutoAnswer(false);
+    MainWindow w;
+    w.show();
+    {
+        QEventLoop loop;
+        QObject::connect(&w, &MainWindow::importFinished, &loop, &QEventLoop::quit);
+        QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+        w.importPaths({bot, edge});
+        loop.exec();
+    }
+    auto *m = w.model();
+    auto b = m->board();
+    geo::BBox d;
+    d.extend(geo::Point(m->designBounds().left(), m->designBounds().top()));
+    d.extend(geo::Point(m->designBounds().right(), m->designBounds().bottom()));
+    b.margin = 6;
+    b.fitStockTo(d);
+    m->setBoard(b);
+    REQUIRE(m->board().stockWidth == doctest::Approx(42));
+
+    auto *cal = w.calibrationPage();
+    auto *cnc = w.cncPage();
+    REQUIRE(cal);
+    REQUIRE(cnc);
+    auto *tabs = w.findChild<QTabWidget *>();
+    CHECK(tabs->widget(MainWindow::TabCalibration) == cal);
+    CHECK(tabs->widget(MainWindow::TabCnc) == cnc);
+    cal->setSide(board::MachiningSide::Bottom);
+
+    // Fiduciales anchos sugeridos y su operación, al principio de la secuencia
+    cal->suggestFiducials();
+    REQUIRE(m->calibration().fiducials.positions.size() == 3);
+    auto *page = w.operationsPage();
+    page->addOperation(cam::OperationType::Isolation);
+    cal->addFiducialOperation();
+    REQUIRE(m->operation(0).spec.type == cam::OperationType::Fiducials);
+    {
+        QEventLoop gen;
+        QObject::connect(page, &OperationsPage::generationFinished, &gen, &QEventLoop::quit);
+        QTimer::singleShot(30000, &gen, &QEventLoop::quit);
+        page->generateAll();
+        gen.exec();
+    }
+    REQUIRE(m->operation(0).result);
+    CHECK(m->operation(0).result->ok());
+
+    // 1) Mapa de alturas con la sonda de continuidad
+    cal->selectProbe(0);
+    REQUIRE(cal->measureHeightMap());
+    const auto &hm = m->calibration().side(board::MachiningSide::Bottom).heightMap;
+    REQUIRE(hm.measured());
+    CHECK(hm.maxZ() - hm.minZ() > 0.01);          // la placa simulada no es plana
+    CHECK(hm.invalidCount() == 0);
+    // 2) Fiduciales anchos con la sonda 3D: la placa real está girada 0,5°
+    cal->selectProbe(1);
+    for (int i = 0; i < 3; ++i)
+        REQUIRE(cal->probeFiducial(i));
+    const auto &fit = m->calibration().side(board::MachiningSide::Bottom).fiducialFit;
+    REQUIRE(fit.ok);
+    CHECK(fit.t.angleDeg() == doctest::Approx(0.5).epsilon(0.01));
+    CHECK(fit.t.tx == doctest::Approx(0.6).epsilon(0.02));
+    CHECK(fit.t.ty == doctest::Approx(-0.45).epsilon(0.02));
+    CHECK(fit.maxResidual < 0.01);
+    // 3) Bordes de la placa con la sonda 3D
+    REQUIRE(cal->measureEdges());
+    const auto &ed = m->calibration().side(board::MachiningSide::Bottom).edges;
+    REQUIRE(ed.measured);
+    CHECK(ed.angleDeg == doctest::Approx(0.5).epsilon(0.02));
+    // 4) Fiduciales finos a ojo: la herramienta va a la predicción (vista
+    //    ampliada) y se asigna la posición actual
+    cal->setFiducialKind(board::FiducialKind::Fine);
+    CHECK(m->calibration().fiducials.diameter == doctest::Approx(0.8));
+    cal->clearFiducial(0);
+    cal->goToFiducial(0);
+    CHECK(w.findChild<QCheckBox *>("ampliarHerramienta")->isChecked());
+    REQUIRE(cal->assignFiducial(0));
+    CHECK(m->calibration().side(board::MachiningSide::Bottom).fiducialFit.maxResidual < 0.05);
+    cal->view()->grab();
+    // De vuelta a los anchos: la operación de taladrado queda desactualizada y se regenera
+    cal->setFiducialKind(board::FiducialKind::Wide);
+    CHECK(m->operation(0).status == OpStatus::Stale);
+    {
+        QEventLoop gen;
+        QObject::connect(page, &OperationsPage::generationFinished, &gen, &QEventLoop::quit);
+        QTimer::singleShot(30000, &gen, &QEventLoop::quit);
+        page->generateAll();
+        gen.exec();
+    }
+
+    // Pestaña CNC: sin mapa activado hay un aviso crítico
+    auto hasCritical = [](const std::vector<calib::Notice> &v) {
+        for (const auto &n : v)
+            if (n.level == calib::NoticeLevel::Critical)
+                return true;
+        return false;
+    };
+    CHECK(hasCritical(cnc->currentNotices()));
+    cnc->setHeightMapEnabled(true);
+    cnc->setAlignMethod(calib::AlignMethod::Fiducials);
+    CHECK(m->calibration().settings.heightMap);
+    CHECK(m->calibration().settings.align == calib::AlignMethod::Fiducials);
+    CHECK_FALSE(hasCritical(cnc->currentNotices()));
+    // Exportar: los archivos de la cara inferior llevan las correcciones
+    {
+        GcodeExportDialog dlg(m, machine::genmitsu3020ProMaxV2(), &w);
+        for (const auto &dg : dlg.result().diagnostics)
+            if (dg.severity == Severity::Error)
+                MESSAGE(dg.message);
+        REQUIRE(dlg.result().ok());
+        int corrected = 0;
+        for (const auto &f : dlg.result().files)
+            corrected += f.text.find("ADZA CORRECCIONES APLICADAS") != std::string::npos;
+        CHECK(corrected == static_cast<int>(dlg.result().files.size()));
+        CHECK_FALSE(hasCritical(dlg.notices()));
+        CHECK(dlg.confirmNotices());
+        // Sin aplicar las correcciones: aviso crítico y, por defecto, se cancela
+        dlg.setApplyCorrections(false);
+        CHECK(hasCritical(dlg.notices()));
+        CHECK_FALSE(dlg.confirmNotices());
+        CHECK(dlg.result().files.front().text.find("ADZA CORRECCIONES") == std::string::npos);
+    }
+    // Desactivar el mapa pide confirmación crítica: «Cancelar» lo deja activado
+    cnc->setHeightMapEnabled(false);
+    CHECK(m->calibration().settings.heightMap);
+    popup::setCriticalAutoAnswer(true);
+    cnc->setHeightMapEnabled(false);
+    CHECK_FALSE(m->calibration().settings.heightMap);
+    popup::setCriticalAutoAnswer(false);
+    cnc->setHeightMapEnabled(true);
+    w.grab();
+
+    // El proyecto guarda la calibración
+    const QString path = tmp.path() + "/calib.adza";
+    REQUIRE(w.saveProjectAs(path));
+    MainWindow w2;
+    REQUIRE(w2.openProject(path));
+    const auto &c2 = w2.model()->calibration();
+    CHECK(c2.settings.heightMap);
+    CHECK(c2.settings.align == calib::AlignMethod::Fiducials);
+    CHECK(c2.fiducials.positions.size() == 3);
+    CHECK(c2.side(board::MachiningSide::Bottom).heightMap.nx == hm.nx);
+    CHECK(c2.side(board::MachiningSide::Bottom).fiducialFit.ok);
+    CHECK(c2.side(board::MachiningSide::Bottom).edges.angleDeg == doctest::Approx(ed.angleDeg));
+    m->setModified(false);
+    w2.model()->setModified(false);
+    popup::setAutomaticAnswers(false);
 }
 
 int main(int argc, char **argv)

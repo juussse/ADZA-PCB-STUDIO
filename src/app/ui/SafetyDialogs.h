@@ -4,6 +4,7 @@
 // en ventanas modales, nunca solo como texto en un panel.
 #pragma once
 
+#include "calib/Calibration.h"
 #include "cam/GrblPost.h"
 
 #include <QDialog>
@@ -45,7 +46,17 @@ void warning(QWidget *parent, const QString &title, const QString &text);
 /// Pregunta Sí/No. `defaultYes` es el botón por defecto; `autoAnswer` la
 /// respuesta en modo automático (-1 = la del botón por defecto).
 bool question(QWidget *parent, const QString &title, const QString &text, bool defaultYes = false, int autoAnswer = -1);
+/// Advertencia crítica: «Continuar de todos modos» o «Cancelar» (por defecto).
+/// En modo automático responde `autoAnswer` (-1 = cancelar).
+bool critical(QWidget *parent, const QString &title, const QString &text, int autoAnswer = -1);
+/// Respuesta automática de critical() cuando no se indica (pruebas).
+void setCriticalAutoAnswer(bool proceed);
 } // namespace popup
+
+/// Muestra los avisos de calibración antes de exportar o enviar: cada aviso
+/// crítico en su ventana (por defecto se cancela) y los demás juntos.
+/// Devuelve true si el usuario decide continuar.
+bool confirmCalibrationNotices(QWidget *parent, const std::vector<calib::Notice> &notices, const QString &action);
 
 /// ¿El archivo usa el láser? (para los avisos de $32 y protección ocular)
 bool fileUsesLaser(const cam::GcodeFile &f);

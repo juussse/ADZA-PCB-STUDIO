@@ -9,6 +9,7 @@
 #include "board/BoardSetup.h"
 #include "board/Placement.h"
 #include "cam/Operation.h"
+#include "calib/Calibration.h"
 
 #include <QColor>
 #include <QList>
@@ -135,6 +136,15 @@ public:
     /// existen se conservan como pausas manuales.
     void setAutoPauses(bool on);
 
+    // --- Calibración (Etapa F) --------------------------------------------
+    const calib::ProjectCalibration &calibration() const { return calib_; }
+    /// Fiduciales definidos (colocado). Las operaciones de fiduciales quedan desactualizadas.
+    void setFiducials(const board::FiducialSet &f);
+    /// Mediciones de una cara (mapa de alturas, fiduciales, bordes).
+    void setSideCalibration(board::MachiningSide side, const calib::SideCalibration &c);
+    /// Qué correcciones se aplican al G-code (pestaña CNC).
+    void setCorrectionSettings(const calib::CorrectionSettings &s);
+
     // --- Estado del documento ---------------------------------------------
     bool isModified() const { return modified_; }
     void setModified(bool m);
@@ -143,7 +153,7 @@ public:
     /// Reemplaza todo el contenido (al abrir un proyecto o crear uno nuevo).
     void reset(const QList<LayerItem> &layers, const board::BoardSetup &b,
                const board::DesignPlacement &placement = {}, const QList<cam::OperationSpec> &ops = {},
-               const SequenceSettings &settings = {});
+               const SequenceSettings &settings = {}, const calib::ProjectCalibration &calibration = calib::ProjectCalibration());
 
 signals:
     void layersReset();
@@ -153,6 +163,7 @@ signals:
     void operationsChanged();          ///< estructura de la secuencia (añadir, quitar, mover)
     void operationChanged(int index);  ///< especificación, estado o resultado
     void sequenceSettingsChanged();
+    void calibrationChanged();
     void modifiedChanged(bool modified);
 
 private:
@@ -170,6 +181,7 @@ private:
     board::DesignPlacement placement_;
     QList<OperationItem> ops_;
     SequenceSettings seq_;
+    calib::ProjectCalibration calib_;
     bool modified_ = false;
     QString filePath_;
 };

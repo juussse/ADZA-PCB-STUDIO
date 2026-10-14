@@ -18,6 +18,7 @@ struct ProjectLoadResult {
     board::DesignPlacement placement;
     QList<cam::OperationSpec> operations;
     SequenceSettings sequence;
+    calib::ProjectCalibration calibration;
     QString machineName;            ///< máquina activa al guardar (informativo)
     QList<ImportMessage> messages;
     bool ok = false;
@@ -36,5 +37,7 @@ QJsonObject placementToJson(const board::DesignPlacement &p);
 board::DesignPlacement placementFromJson(const QJsonObject &o);
 QJsonObject operationToJson(const cam::OperationSpec &s);
 cam::OperationSpec operationFromJson(const QJsonObject &o, QString *error = nullptr);
+QJsonObject calibrationToJson(const calib::ProjectCalibration &c);
+calib::ProjectCalibration calibrationFromJson(const QJsonObject &o, const board::BoardSetup &b);
 
 } // namespace adza::app

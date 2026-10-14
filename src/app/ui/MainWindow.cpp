@@ -2,6 +2,8 @@
 #include "MainWindow.h"
 
 #include "BoardSetupPanel.h"
+#include "CalibrationPage.h"
+#include "CncPage.h"
 #include "DesignTransformPanel.h"
 #include "OperationsPage.h"
 #include "CenterFrameTool.h"
@@ -100,16 +102,11 @@ MainWindow::MainWindow(QWidget *parent)
                                       return s;
                                   });
     tabs_->addTab(simPage_, QStringLiteral("Simulación"));
-    tabs_->addTab(buildPlaceholder(
-                      QStringLiteral("Control CNC"), QStringLiteral("Etapa G"),
-                      QStringLiteral("Conexión serie con GRBL 1.1, estado, movimientos manuales, envío supervisado "
-                                     "de G-code con confirmación previa, pausa, reanudación y cancelación.<br><br>"
-                                     "<b>Seguridad:</b> una parada por software nunca sustituye al paro de "
-                                     "emergencia físico de la máquina. Téngalo siempre al alcance.<br><br>"
-                                     "La aplicación todavía no se comunica con la máquina.")),
-                  QStringLiteral("Control CNC"));
+    cncPage_ = new CncPage(model_);
+    tabs_->addTab(cncPage_, QStringLiteral("Control CNC"));
     setCentralWidget(tabs_);
     connect(simPage_, &SimulationPage::reloadRequested, opsPage_, &OperationsPage::simulate);
+    connect(cncPage_, &CncPage::exportRequested, opsPage_, &OperationsPage::exportGcode);
 
     // Panel de mensajes
     messages_ = new MessagesPanel;
@@ -342,25 +339,8 @@ QWidget *MainWindow::buildPlaceholder(const QString &title, const QString &stage
 
 QWidget *MainWindow::buildCalibrationPage()
 {
-    auto *w = new QWidget;
-    auto *l = new QHBoxLayout(w);
-    auto *left = buildPlaceholder(
-        QStringLiteral("Calibración"), QStringLiteral("Etapa F"),
-        QStringLiteral("Registro de la placa con fiduciales (método recomendado: 3–4 agujeros pasantes medidos "
-                       "con la sonda 3D y ajuste de círculo), con bordes como prealineación o alternativa, y mapa "
-                       "de alturas con la sonda de continuidad o la 3D.<br><br>"
-                       "A la derecha se conserva el panel «Centrar marco» del prototipo original como vista previa "
-                       "de la interfaz: está <b>desactivado</b> porque todavía no mide nada y necesita la conexión "
-                       "con la CNC."));
-    l->addWidget(left, 2);
-    auto *legacy = new QGroupBox(QStringLiteral("Centrar marco (vista previa, sin funcionalidad)"));
-    auto *ll = new QVBoxLayout(legacy);
-    auto *cft = new CenterFrameTool;
-    cft->setEnabled(false);
-    ll->addWidget(cft);
-    legacy->setMaximumWidth(330);
-    l->addWidget(legacy, 1);
-    return w;
+    calibPage_ = new CalibrationPage(model_, [this] { return machine_; });
+    return calibPage_;
 }
 
 void MainWindow::buildMenus()
@@ -726,7 +706,7 @@ bool MainWindow::openProject(const QString &path)
     }
     messages_->clear();
     messages_->addMessages(r.messages);
-    model_->reset(r.layers, r.board, r.placement, r.operations, r.sequence);
+    model_->reset(r.layers, r.board, r.placement, r.operations, r.sequence, r.calibration);
     model_->setFilePath(path);
     model_->setModified(false);
     if (!r.machineName.isEmpty() && r.machineName != QString::fromStdString(machine_.name))

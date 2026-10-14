@@ -4,6 +4,7 @@
 
 #include "ProjectModel.h"
 
+#include "calib/Calibration.h"
 #include "cam/GrblPost.h"
 #include "machine/MachineProfile.h"
 
@@ -18,6 +19,17 @@ namespace adza::app {
 /// (no se exporta nada a medias). `programName` se usa en la cabecera y en los nombres.
 cam::PostResult buildGcode(const ProjectModel &model, const machine::MachineProfile &machine,
                            const QString &programName);
+
+/// Zona de corte de cada archivo (para comprobar que el mapa de alturas la cubre).
+std::vector<calib::JobArea> jobAreas(const cam::PostResult &r);
+
+/// Avisos de calibración del trabajo (mapa de alturas desactivado = crítico…).
+std::vector<calib::Notice> calibrationNotices(const cam::PostResult &r, const ProjectModel &model);
+
+/// Aplica a cada archivo las correcciones activas y medidas de su cara
+/// (pestaña CNC). Devuelve cuántos archivos se corrigieron; los errores van a
+/// r.diagnostics. Los archivos corregidos llevan una cabecera que lo indica.
+int applyCalibration(cam::PostResult &r, const ProjectModel &model);
 
 /// Instrucciones del trabajo (orden de los archivos y qué hacer entre ellos).
 QString jobReadme(const cam::PostResult &r, const QString &programName);

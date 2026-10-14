@@ -13,6 +13,21 @@ namespace adza::app {
 namespace popup {
 namespace {
 bool g_auto = false;
+bool g_criticalAuto = false;
+}
+void setCriticalAutoAnswer(bool proceed) { g_criticalAuto = proceed; }
+bool critical(QWidget *parent, const QString &title, const QString &text, int autoAnswer)
+{
+    lastMessages() << QStringLiteral("CRÍTICO ") + title + QStringLiteral(": ") + text;
+    if (g_auto)
+        return autoAnswer < 0 ? g_criticalAuto : autoAnswer != 0;
+    QMessageBox box(QMessageBox::Critical, title, text, QMessageBox::NoButton, parent);
+    auto *go = box.addButton(QStringLiteral("Continuar de todos modos"), QMessageBox::AcceptRole);
+    auto *stop = box.addButton(QStringLiteral("Cancelar"), QMessageBox::RejectRole);
+    box.setDefaultButton(stop);
+    box.setEscapeButton(stop);
+    box.exec();
+    return box.clickedButton() == go;
 }
 void setAutomaticAnswers(bool on) { g_auto = on; }
 bool automaticAnswers() { return g_auto; }
@@ -43,6 +58,23 @@ bool question(QWidget *parent, const QString &title, const QString &text, bool d
            == QMessageBox::Yes;
 }
 } // namespace popup
+
+bool confirmCalibrationNotices(QWidget *parent, const std::vector<calib::Notice> &notices, const QString &action)
+{
+    for (const auto &n : notices)
+        if (n.level == calib::NoticeLevel::Critical
+            && !popup::critical(parent, QStringLiteral("⚠ ") + QString::fromStdString(n.title),
+                                QString::fromStdString(n.text) + QStringLiteral("\n\n¿%1 de todos modos?").arg(action)))
+            return false;
+    QStringList w;
+    for (const auto &n : notices)
+        if (n.level == calib::NoticeLevel::Warning)
+            w << QStringLiteral("• %1: %2").arg(QString::fromStdString(n.title), QString::fromStdString(n.text));
+    if (w.isEmpty())
+        return true;
+    return popup::question(parent, QStringLiteral("Avisos de calibración"),
+                           w.join(QStringLiteral("\n\n")) + QStringLiteral("\n\n¿%1?").arg(action), true);
+}
 
 bool fileUsesLaser(const cam::GcodeFile &f)
 {

@@ -34,6 +34,8 @@ add_library(adza_app_ui STATIC
     ui/GcodeExportDialog.h     ui/GcodeExportDialog.cpp
     ui/SimulationView.h        ui/SimulationView.cpp
     ui/SimulationPage.h        ui/SimulationPage.cpp
+    ui/CalibrationPage.h       ui/CalibrationPage.cpp
+    ui/CncPage.h               ui/CncPage.cpp
     ui/SafetyDialogs.h         ui/SafetyDialogs.cpp
     ui/ToolChangeDialog.h      ui/ToolChangeDialog.cpp
 )

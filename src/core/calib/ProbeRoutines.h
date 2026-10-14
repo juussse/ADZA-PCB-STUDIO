@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: MIT
+// Rutinas de sondeo de la calibración. Generan las órdenes de GRBL, las
+// envían por una interfaz síncrona (GrblIO) y deciden el siguiente paso con
+// las respuestas: la misma lógica sirve para la máquina simulada y, en la
+// Etapa G, para la real.
+//
+// Seguridad:
+//   * cada bajada o acercamiento se hace con G38.3 (se detiene al tocar) y,
+//     si toca, se repite despacio con G38.2 para la medida fina;
+//   * los desplazamientos son a una altura medida sobre la superficie;
+//   * cualquier error o alarma de GRBL detiene la rutina;
+//   * la rutina se puede cancelar entre órdenes.
+#pragma once
+
+#include "../machine/MachineProfile.h"
+#include "../sim/VirtualCnc.h"
+#include "Calibration.h"
+
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace adza::calib {
+
+/// Respuesta de GRBL ya interpretada. Las posiciones de sonda en TRABAJO.
+struct GrblReply {
+    bool ok = true;
+    std::string text;
+    bool probed = false;        ///< la respuesta trae [PRB:…]
+    bool contact = false;       ///< la sonda disparó
+    double x = 0, y = 0, z = 0;
+};
+
+class GrblIO {
+public:
+    virtual ~GrblIO() = default;
+    /// Envía una línea y espera su respuesta.
+    virtual GrblReply send(const std::string &line) = 0;
+};
+
+/// Lee «[PRB:x,y,z:1]» (coordenadas de máquina). Devuelve false si no hay.
+bool parsePrb(const std::string &text, double &x, double &y, double &z, bool &contact);
+
+/// GrblIO sobre la máquina virtual (pruebas y ensayo).
+class VirtualCncIO : public GrblIO {
+public:
+    explicit VirtualCncIO(sim::VirtualCnc &c) : cnc_(c) {}
+    GrblReply send(const std::string &line) override;
+
+private:
+    sim::VirtualCnc &cnc_;
+};
+
+struct RoutineContext {
+    GrblIO *io = nullptr;
+    machine::ProbeConfig probe;
+    double boardThickness = 1.6;
+    /// Altura de trabajo segura para empezar (sobre el cero Z actual).
+    double startZ = 10;
+    std::function<void(double fraction, const std::string &message)> progress;
+    std::function<bool()> cancelled;
+};
+
+struct RoutineResult {
+    bool ok = false;
+    Diagnostics diagnostics;
+    std::vector<std::string> log;   ///< órdenes enviadas y respuestas
+};
+
+// --- Mapa de alturas ------------------------------------------------------
+struct HeightMapParams {
+    double x0 = 0, y0 = 0, x1 = 100, y1 = 70;   ///< zona (trabajo)
+    int nx = 5, ny = 4;                         ///< puntos por eje (≥ 2)
+    double clearance = 2.0;                     ///< altura de desplazamiento sobre lo medido
+    double searchBelow = 1.5;                   ///< se busca hasta tantos mm por debajo del punto de referencia
+    /// Con la sonda de continuidad la herramienta es la sonda: el cero Z se
+    /// fija en el punto de referencia (el primero). Con la 3D, no.
+    bool setZeroAtReference = true;
+};
+struct HeightMapRun : RoutineResult {
+    HeightGrid grid;
+    bool zeroSet = false;
+};
+HeightMapRun probeHeightMap(RoutineContext &ctx, const HeightMapParams &p);
+
+// --- Fiducial ancho: centro con 3 puntos ------------------------------------
+struct HoleParams {
+    double x = 0, y = 0;            ///< centro esperado (trabajo)
+    double diameter = 3;            ///< nominal
+    double clearance = 2.0;
+    int passes = 2;                 ///< la segunda pasada parte del centro de la primera
+    /// Si al bajar toca la superficie, se busca el agujero hasta tantos mm alrededor.
+    double searchRadius = 2.0;
+    /// Dirección hacia el interior de la placa: allí se mide la superficie
+    /// junto al agujero (vector unitario).
+    double towardX = 1, towardY = 0;
+};
+struct HoleRun : RoutineResult {
+    double cx = 0, cy = 0;
+    double diameter = 0;            ///< medido
+    double passShift = 0;           ///< diferencia entre las dos últimas pasadas
+};
+HoleRun probeHoleCenter(RoutineContext &ctx, const HoleParams &p);
+
+// --- Bordes ---------------------------------------------------------------
+struct EdgeRun : RoutineResult {
+    EdgeResult edges;
+};
+EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s);
+
+/// Profundidad de la punta (bajo la superficie) para tocar una pared vertical
+/// con la bola sin rozar la base, y radio horizontal efectivo del contacto.
+/// Devuelve false si la bola es demasiado grande para el espesor.
+bool wallProbeDepth(double ballRadius, double thickness, double &tipDepth, double &effectiveRadius);
+
+} // namespace adza::calib

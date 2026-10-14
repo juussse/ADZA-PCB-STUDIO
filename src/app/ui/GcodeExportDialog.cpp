@@ -6,6 +6,7 @@
 #include "services/ProjectModel.h"
 #include "gcode/GcodeProgram.h"
 
+#include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QFileDialog>
@@ -61,6 +62,14 @@ GcodeExportDialog::GcodeExportDialog(ProjectModel *model, const machine::Machine
                              .arg(machine.toolChangeZ)
                              .arg(machine.spindleSpinup));
     f->addRow(m);
+    apply_ = new QCheckBox(QStringLiteral("Aplicar las correcciones de calibración activadas en la pestaña CNC"));
+    apply_->setObjectName(QStringLiteral("aplicarCorrecciones"));
+    apply_->setChecked(true);
+    f->addRow(apply_);
+    calibInfo_ = new QLabel;
+    calibInfo_->setWordWrap(true);
+    calibInfo_->setTextFormat(Qt::RichText);
+    f->addRow(calibInfo_);
     v->addWidget(opts);
 
     summary_ = new QLabel;
@@ -111,6 +120,7 @@ GcodeExportDialog::GcodeExportDialog(ProjectModel *model, const machine::Machine
     });
     connect(zip_, &QRadioButton::toggled, this, [](bool on) { QSettings().setValue(QStringLiteral("exportar/zip"), on); });
     connect(name_, &QLineEdit::editingFinished, this, &GcodeExportDialog::rebuild);
+    connect(apply_, &QCheckBox::toggled, this, &GcodeExportDialog::rebuild);
     connect(files_, &QTreeWidget::currentItemChanged, this,
             [this](QTreeWidgetItem *it) { showFile(it ? files_->indexOfTopLevelItem(it) : -1); });
     rebuild();
@@ -119,6 +129,17 @@ GcodeExportDialog::GcodeExportDialog(ProjectModel *model, const machine::Machine
 void GcodeExportDialog::rebuild()
 {
     result_ = buildGcode(*model_, machine_, name_->text().trimmed());
+    if (result_.ok() && apply_->isChecked())
+        applyCalibration(result_, *model_);
+    {
+        const auto &st = model_->calibration().settings;
+        const QString hm = st.heightMap ? QStringLiteral("activado") : QStringLiteral("<b style='color:#c0392b'>desactivado</b>");
+        calibInfo_->setText(apply_->isChecked()
+                                ? QStringLiteral("<span style='color:#555'>Mapa de alturas: %1 · Alineación: %2 (se cambian en la "
+                                                 "pestaña CNC; solo se aplica lo que está medido)</span>")
+                                      .arg(hm, QString::fromUtf8(calib::alignMethodName(st.align)))
+                                : QStringLiteral("<b style='color:#c0392b'>Sin correcciones: G-code nominal</b>"));
+    }
     QStringList rows;
     for (const auto &d : result_.diagnostics) {
         const QString c = d.severity == Severity::Error ? "#c0392b" : d.severity == Severity::Warning ? "#b9770e" : "#555";
@@ -179,6 +200,24 @@ bool GcodeExportDialog::saveZip(const QString &zipPath, QString *error)
     return writeGcodeZip(result_, zipPath, name_->text().trimmed(), error);
 }
 
+void GcodeExportDialog::setApplyCorrections(bool on)
+{
+    apply_->setChecked(on);
+}
+
+std::vector<calib::Notice> GcodeExportDialog::notices() const
+{
+    calib::ProjectCalibration pc = model_->calibration();
+    if (!apply_->isChecked())
+        pc.settings = calib::CorrectionSettings{};
+    return calib::correctionNotices(pc, jobAreas(result_));
+}
+
+bool GcodeExportDialog::confirmNotices()
+{
+    return confirmCalibrationNotices(this, notices(), QStringLiteral("Guardar el G-code"));
+}
+
 bool GcodeExportDialog::zipSelected() const
 {
     return zip_->isChecked();
@@ -186,6 +225,8 @@ bool GcodeExportDialog::zipSelected() const
 
 void GcodeExportDialog::chooseAndSave()
 {
+    if (!confirmNotices())
+        return;
     QSettings s;
     const QString startDir = s.value(QStringLiteral("rutas/gcode")).toString();
     const QString name = name_->text().trimmed().isEmpty() ? QStringLiteral("programa") : name_->text().trimmed();

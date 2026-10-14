@@ -252,7 +252,7 @@ void OperationEditor::updateRows()
     const auto &s = model_->operation(index_).spec;
     const bool iso = s.type == OperationType::Isolation, clr = s.type == OperationType::Clearing,
                drl = s.type == OperationType::Drilling, cnt = s.type == OperationType::Contour,
-               las = s.type == OperationType::LaserExpose, pau = s.isPause();
+               las = s.type == OperationType::LaserExpose, pau = s.isPause(), fid = s.type == OperationType::Fiducials;
     form_->setRowVisible(side_, !pau);
     form_->setRowVisible(tool_, !pau);
     form_->setRowVisible(widthInfo_, !pau);
@@ -265,8 +265,8 @@ void OperationEditor::updateRows()
     form_->setRowVisible(passes_, iso);
     form_->setRowVisible(clearance_, clr);
     form_->setRowVisible(boundary_, clr);
-    form_->setRowVisible(drillTol_, drl);
-    form_->setRowVisible(breakthrough_, drl || cnt);
+    form_->setRowVisible(drillTol_, drl || fid);
+    form_->setRowVisible(breakthrough_, drl || cnt || fid);
     form_->setRowVisible(plated_, drl);
     form_->setRowVisible(nonPlated_, drl);
     form_->setRowVisible(contourSide_, cnt);
@@ -314,6 +314,14 @@ void OperationEditor::updateWidthInfo()
                       .arg(s.tool.laserPower, 0, 'f', 0)
                       .arg(s.tool.laserPasses);
             break;
+        case OperationType::Fiducials: {
+            const auto &f = model_->calibration().fiducials;
+            txt = QStringLiteral("%1 fiducial(es) %2 de Ø %3 mm (se definen en Calibración)")
+                      .arg(f.positions.size())
+                      .arg(f.kind == board::FiducialKind::Fine ? QStringLiteral("finos") : QStringLiteral("anchos"))
+                      .arg(f.diameter, 0, 'f', 2);
+            break;
+        }
         case OperationType::Pause:
             break;
         }

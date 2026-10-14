@@ -21,6 +21,8 @@ class QTreeWidget;
 namespace adza::app {
 
 class BoardSetupPanel;
+class CalibrationPage;
+class CncPage;
 class DesignTransformPanel;
 class OperationsPage;
 class SimulationPage;
@@ -57,6 +59,8 @@ public:
     ProjectModel *model() const { return model_; }
     OperationsPage *operationsPage() const { return opsPage_; }
     SimulationPage *simulationPage() const { return simPage_; }
+    CalibrationPage *calibrationPage() const { return calibPage_; }
+    CncPage *cncPage() const { return cncPage_; }
 
 signals:
     void importFinished();
@@ -102,6 +106,8 @@ private:
     QTreeWidget *toolSummary_ = nullptr;
     OperationsPage *opsPage_ = nullptr;
     SimulationPage *simPage_ = nullptr;
+    CalibrationPage *calibPage_ = nullptr;
+    CncPage *cncPage_ = nullptr;
     DesignTransformPanel *transformPanel_ = nullptr;
     QAction *actViewTop_ = nullptr;
     QAction *actViewBottom_ = nullptr;

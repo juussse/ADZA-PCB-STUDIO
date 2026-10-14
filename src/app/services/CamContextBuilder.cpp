@@ -32,6 +32,7 @@ CamInputs buildCamContext(const ProjectModel &model, const machine::MachineProfi
     c.board = model.board();
     c.machine = machine;
     c.library = library;
+    c.fiducials = model.calibration().fiducials;
     c.arcTolerance = 0.005;
     const auto T = model.placement().transform();
     const bool identity = model.placement().isIdentity();

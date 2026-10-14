@@ -700,6 +700,78 @@ public:
 };
 
 // ---------------------------------------------------------------------------
+// Agujeros fiduciales
+// ---------------------------------------------------------------------------
+class FiducialGenerator : public OperationGenerator {
+public:
+    OperationType type() const override { return OperationType::Fiducials; }
+    const char *displayName() const override { return "Agujeros fiduciales"; }
+    std::vector<ToolType> compatibleTools() const override { return {ToolType::Drill, ToolType::EndMill}; }
+
+    OperationResult generate(const OperationSpec &s, const CamContext &ctx) const override
+    {
+        OperationResult r;
+        const auto &f = ctx.fiducials;
+        const int n = static_cast<int>(f.positions.size());
+        if (n < board::kMinFiducials || n > board::kMaxFiducials) {
+            err(r, "Defina 3 o 4 agujeros fiduciales en la pestaña Calibración (ahora hay " + std::to_string(n) + ")");
+            return r;
+        }
+        const double D = f.diameter;
+        if (f.kind == board::FiducialKind::Wide && D < board::kWideFiducialMin - 1e-9) {
+            err(r, "Los fiduciales anchos deben medir al menos " + fmt(board::kWideFiducialMin, 1)
+                       + " mm para que entre la bola de la sonda 3D");
+            return r;
+        }
+        const double depth = ctx.board.thickness + std::max(0.0, s.breakthrough);
+        const Tool &t = s.tool;
+        Toolpath tp;
+        tp.tool = t;
+        const bool plunge = std::fabs(t.diameter - D) <= s.drillTolerance + 1e-9;
+        const bool mill = t.type == ToolType::EndMill && D / 2 - t.diameter / 2 >= 0.02;
+        if (!plunge && !mill) {
+            err(r, std::string(t.type == ToolType::Drill ? "La broca" : "La fresa") + " Ø " + fmt(t.diameter, 2)
+                       + " mm no sirve para fiduciales de Ø " + fmt(D, 2) + " mm"
+                       + (t.type == ToolType::Drill ? " (elija una broca de ese diámetro o una fresa más fina)"
+                                                    : " (la fresa es más ancha que el agujero)"));
+            return r;
+        }
+        const geo::BBox stock = ctx.board.stockRect();
+        const auto levels = depthLevels(depth, t.stepDown);
+        for (int i = 0; i < n; ++i) {
+            const Point p = f.positions[static_cast<size_t>(i)];
+            const std::string tag = "Fiducial " + std::to_string(i + 1) + ": ";
+            if (p.x - D / 2 < stock.minX + 0.5 || p.y - D / 2 < stock.minY + 0.5 || p.x + D / 2 > stock.maxX - 0.5
+                || p.y + D / 2 > stock.maxY - 0.5) {
+                err(r, tag + "queda fuera del material o a menos de 0,5 mm del borde");
+                continue;
+            }
+            const Paths hole = {geo::circle(p, D / 2 + 0.3, ctx.arcTolerance)};
+            if (ctx.hasOutline && geo::area(geo::intersect(hole, ctx.outlineRegion)) > 1e-3)
+                warn(r, tag + "cae dentro de la placa terminada (mejor en el margen del material)");
+            for (auto side : {board::MachiningSide::Top, board::MachiningSide::Bottom})
+                if (geo::area(geo::intersect(hole, ctx.copper(side))) > 1e-3) {
+                    warn(r, tag + "toca cobre de la cara " + (side == board::MachiningSide::Top ? "superior" : "inferior"));
+                    break;
+                }
+            if (plunge)
+                tp.drills.push_back({p, depth});
+            else
+                tp.chains.push_back(stackLevels(geo::circle(p, D / 2 - t.diameter / 2, ctx.arcTolerance), levels, true));
+        }
+        if (!r.ok())
+            return r;
+        tp.label = t.name + " (" + std::to_string(n) + " fiduciales Ø " + fmt(D, 2) + ")";
+        r.toolpaths.push_back(std::move(tp));
+        info(r, f.kind == board::FiducialKind::Fine
+                    ? "Fiduciales finos: se alinean a ojo (Calibración → asignar coordenada)."
+                    : "Fiduciales anchos: la sonda 3D mide su centro con 3 contactos (Calibración).");
+        info(r, "Taládrelos en la primera cara, antes de mover la placa: sirven de referencia para todo lo demás.");
+        return r;
+    }
+};
+
+// ---------------------------------------------------------------------------
 // Pausa: no genera trayectorias; se registra para que tenga nombre y aparezca
 // en el menú de operaciones como las demás.
 // ---------------------------------------------------------------------------
@@ -748,6 +820,7 @@ const std::map<OperationType, std::unique_ptr<OperationGenerator>> &operationReg
         add(std::make_unique<ContourGenerator>());
         add(std::make_unique<LaserGenerator>());
         add(std::make_unique<PauseGenerator>());
+        add(std::make_unique<FiducialGenerator>());
         return m;
     }();
     return reg;
@@ -969,6 +1042,7 @@ OperationSpec defaultSpec(OperationType t, const std::vector<Tool> &lib, board::
     case OperationType::Drilling: pick({ToolType::EndMill}, 0.8); break;
     case OperationType::Contour: pick({ToolType::EndMill}, 2.0); break;
     case OperationType::LaserExpose: pick({ToolType::Laser}, 0); s.overlap = 0.3; break;
+    case OperationType::Fiducials: pick({ToolType::EndMill, ToolType::Drill}, 1.0); s.breakthrough = 0.3; break;
     case OperationType::Pause:
         s.pauseMessage = "Pausa: revise la placa y pulse «Iniciar ciclo» para continuar.";
         break;
