@@ -4,7 +4,7 @@ Aplicación de escritorio para preparar, simular y fabricar PCB por fresado con
 CNC cartesianas (objetivo: reunir FlatCAM + Candle con una experiencia tipo
 laminador moderno). Licencia MIT.
 
-## Estado actual (v0.6.2)
+## Estado actual (v0.6.3)
 
 | Área | Estado |
 |---|---|

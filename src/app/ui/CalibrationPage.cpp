@@ -307,8 +307,9 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Simulat
         auto *v = new QVBoxLayout(w);
         v->addWidget(note(QStringLiteral(
             "Sin fiduciales: la sonda 3D busca el <b>borde superior</b> y el <b>derecho</b> de la placa (sondea en Z "
-            "avanzando hasta que ya no hay placa, baja junto al canto y lo toca en horizontal) en varios puntos. Con las "
-            "dos rectas calcula el giro, la esquina y el centro. Supone una placa rectangular de las medidas indicadas.")));
+            "avanzando hasta que ya no hay placa, baja junto al canto y lo toca en horizontal) en varios puntos, por el "
+            "centro de cada borde y lejos de las esquinas (sujeciones). Con las dos rectas calcula el giro, la esquina y el "
+            "centro. Supone una placa rectangular de las medidas indicadas.")));
         auto *f = new QFormLayout;
         eX_ = spin(-500, 500, 0, 2);
         eY_ = spin(-500, 500, 0, 2);
@@ -326,6 +327,10 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Simulat
         f->addRow(QStringLiteral("Puntos por borde:"), ePts_);
         eStep_ = spin(0.2, 5, 1.0, 2);
         f->addRow(QStringLiteral("Avance de la búsqueda:"), eStep_);
+        eCorner_ = spin(0, 100, 15.0, 1);
+        eCorner_->setObjectName(QStringLiteral("distanciaEsquinas"));
+        eCorner_->setToolTip(QStringLiteral("No se sondea a menos de esta distancia de las esquinas (tornillos y sujeciones)"));
+        f->addRow(QStringLiteral("Lejos de las esquinas:"), eCorner_);
         v->addLayout(f);
         auto *bEdges = new QPushButton(QStringLiteral("Medir los bordes"));
         bEdges->setObjectName(QStringLiteral("medirBordes"));
@@ -627,12 +632,21 @@ void CalibrationPage::paintOverlay(QPainter &p, const std::function<bool(double,
 const calib::Rigid2D *CalibrationPage::currentFit() const
 {
     const auto &cal = model_->calibration();
-    if (cal.settings.align == calib::AlignMethod::Edges && cache_.edges.measured)
-        return &cache_.edges.t;
+    // La elegida en Correcciones (la de esta cara o, si se comparte, la de la otra)
+    if (cal.settings.align != calib::AlignMethod::None)
+        if (const auto *t = calib::alignmentFor(cal, side()))
+            return t;
     if (cache_.fiducialFit.ok)
         return &cache_.fiducialFit.t;
     if (cache_.edges.measured)
         return &cache_.edges.t;
+    if (cal.settings.shareAlignment) {
+        const auto &o = cal.side(side() == MachiningSide::Top ? MachiningSide::Bottom : MachiningSide::Top);
+        if (o.fiducialFit.ok)
+            return &o.fiducialFit.t;
+        if (o.edges.measured)
+            return &o.edges.t;
+    }
     return nullptr;
 }
 
@@ -1248,6 +1262,7 @@ bool CalibrationPage::measureEdges()
     s.height = eH_->value();
     s.pointsPerEdge = ePts_->value();
     s.step = eStep_->value();
+    s.cornerClearance = eCorner_->value();
     LinkGrblIO io(sim_);
     auto ctx = context();
     ctx.io = &io;

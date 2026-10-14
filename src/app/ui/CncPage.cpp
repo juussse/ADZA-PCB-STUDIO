@@ -694,6 +694,11 @@ QWidget *CncPage::buildCorrections()
         grp->addButton(r);
         v->addWidget(r);
     }
+    share_ = new QCheckBox(QStringLiteral("La misma alineación en las dos caras (sujeción con ejes fijos)"));
+    share_->setObjectName(QStringLiteral("alineacionCompartida"));
+    share_->setToolTip(QStringLiteral("La placa se fija con ejes en agujeros simétricos de las esquinas: al voltearla queda con "
+                                      "el mismo giro y desplazamiento. La cara sin medir usa lo medido en la otra."));
+    v->addWidget(share_);
     alignState_ = label(QString());
     alignState_->setContentsMargins(22, 0, 0, 6);
     v->addWidget(alignState_);
@@ -745,6 +750,10 @@ QWidget *CncPage::buildCorrections()
         if (!updating_)
             storeCorrections();
     });
+    connect(share_, &QCheckBox::toggled, this, [this] {
+        if (!updating_)
+            storeCorrections();
+    });
     connect(model_, &ProjectModel::calibrationChanged, this, &CncPage::refreshCorrections);
     connect(model_, &ProjectModel::operationsChanged, this, &CncPage::refreshCorrections);
     connect(model_, &ProjectModel::boardChanged, this, &CncPage::refreshCorrections);
@@ -768,6 +777,7 @@ void CncPage::storeCorrections()
     s.heightMap = heightMap_->isChecked();
     s.align = fid_->isChecked() ? calib::AlignMethod::Fiducials : edges_->isChecked() ? calib::AlignMethod::Edges : calib::AlignMethod::None;
     s.segmentLength = segment_->value();
+    s.shareAlignment = share_->isChecked();
     updating_ = true;
     model_->setCorrectionSettings(s);
     updating_ = false;
@@ -798,6 +808,7 @@ void CncPage::refreshCorrections()
     heightMap_->setChecked(c.settings.heightMap);
     setAlignMethod(c.settings.align);
     segment_->setValue(c.settings.segmentLength);
+    share_->setChecked(c.settings.shareAlignment);
     QStringList hm, al;
     for (auto s : {MachiningSide::Top, MachiningSide::Bottom}) {
         const auto &sc = c.side(s);
@@ -812,7 +823,11 @@ void CncPage::refreshCorrections()
                                                    .arg(num(sc.fiducialFit.t.angleDeg(), 3), num(sc.fiducialFit.maxResidual))
                                              : QStringLiteral("fiduciales sin medir");
         const QString es = sc.edges.measured ? QStringLiteral("bordes %1°").arg(num(sc.edges.angleDeg, 3)) : QStringLiteral("bordes sin medir");
-        al << QStringLiteral("cara %1: %2; %3").arg(QString::fromUtf8(sideName(s)), fs, es);
+        bool shared = false;
+        calib::alignmentFor(c, s, &shared);
+        al << QStringLiteral("cara %1: %2; %3%4")
+                  .arg(QString::fromUtf8(sideName(s)), fs, es,
+                       shared ? QStringLiteral(" → <b>usa la alineación de la otra cara</b>") : QString());
     }
     hmState_->setText(QStringLiteral("<span style='color:#555'>%1</span>").arg(hm.join(QStringLiteral("<br>"))));
     alignState_->setText(QStringLiteral("<span style='color:#555'>%1</span>").arg(al.join(QStringLiteral("<br>"))));

@@ -141,6 +141,9 @@ struct EdgeSettings {
     double inset = 3.0;                 ///< se empieza tantos mm dentro del borde nominal
     double maxSearch = 12.0;            ///< se busca hasta tantos mm fuera del borde nominal
     double clearance = 2.0;             ///< altura de desplazamiento sobre la superficie
+    /// No se sondea a menos de tanto de las esquinas (tornillos y piezas de
+    /// sujeción): los puntos van por el centro de cada borde.
+    double cornerClearance = 15.0;
 };
 
 struct EdgeResult {
@@ -180,6 +183,10 @@ struct CorrectionSettings {
     bool heightMap = false;
     AlignMethod align = AlignMethod::None;
     double segmentLength = 1.0;     ///< con el mapa: tramos de corte de como mucho tantos mm
+    /// La placa se sujeta con ejes fijos a la cama (en agujeros simétricos de
+    /// las esquinas): al voltearla queda con el mismo giro y desplazamiento, así
+    /// que la alineación medida en una cara vale para la otra.
+    bool shareAlignment = true;
 };
 
 struct ProjectCalibration {
@@ -199,6 +206,11 @@ struct Notice {
     NoticeLevel level = NoticeLevel::Warning;
     std::string title, text;
 };
+
+/// Alineación vigente de una cara según el método elegido: la medida en esa
+/// cara; si no la hay y se comparte, la de la otra cara (`fromOtherSide`).
+/// Nulo si no hay ninguna medida.
+const Rigid2D *alignmentFor(const ProjectCalibration &pc, board::MachiningSide side, bool *fromOtherSide = nullptr);
 
 /// Un archivo del trabajo, para las comprobaciones.
 struct JobArea {

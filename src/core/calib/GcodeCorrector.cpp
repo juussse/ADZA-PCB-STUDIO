@@ -24,16 +24,14 @@ Corrections correctionsFor(const ProjectCalibration &pc, board::MachiningSide si
              + formatNumber(s.heightMap.maxZ() - s.heightMap.minZ(), 3) + " mm, referencia X"
              + formatNumber(s.heightMap.refX, 2) + " Y" + formatNumber(s.heightMap.refY, 2);
     }
-    const Rigid2D *t = nullptr;
-    if (pc.settings.align == AlignMethod::Fiducials && s.fiducialFit.ok)
-        t = &s.fiducialFit.t;
-    else if (pc.settings.align == AlignMethod::Edges && s.edges.measured)
-        t = &s.edges.t;
+    bool shared = false;
+    const Rigid2D *t = alignmentFor(pc, side, &shared);
     if (t) {
         c.align = true;
         c.rigid = *t;
         d += std::string(d.empty() ? "" : "; ") + "alineacion por "
-             + (pc.settings.align == AlignMethod::Fiducials ? "fiduciales" : "bordes") + ": giro "
+             + (pc.settings.align == AlignMethod::Fiducials ? "fiduciales" : "bordes")
+             + (shared ? " (medida en la otra cara)" : "") + ": giro "
              + formatNumber(t->angleDeg(), 4) + " grados, desplazamiento X" + formatNumber(t->tx, 3) + " Y"
              + formatNumber(t->ty, 3);
     }

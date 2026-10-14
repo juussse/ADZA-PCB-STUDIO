@@ -333,3 +333,49 @@ Prueba de interfaz nueva («Etapa F»), todo en la máquina simulada:
   * una rejilla con tres puntos sobre los fiduciales avisa, se reajusta sola y se mide;
   * las tres vistas se dibujan en planta y en 3D.
 * Resultado: núcleo 91 casos, servicios 12, interfaz 8, todos ✅.
+
+## 11. Actualización F.3 (v0.6.3): sujeción con ejes fijos
+
+### Contexto del usuario
+
+La placa se fija con unos soportes propios:
+
+* cada uno tiene un eje circular corto que entra en uno de los 4 agujeros de las esquinas, donde se atornilla la placa;
+* los soportes se atornillan aparte a la cama;
+* al aflojar solo los tornillos de los ejes se saca la placa, y los ejes no se mueven, así que la placa (también
+  volteada) vuelve exactamente a la misma posición.
+
+### Bordes: lejos de las esquinas
+
+* Nuevo ajuste **«Lejos de las esquinas»** (15 mm por defecto): ningún punto del borde superior ni del derecho se
+  sondea a menos de esa distancia de una esquina. Los puntos se reparten por el centro de cada borde.
+* La superficie de referencia se mide en el **centro** de la placa (antes, cerca de la esquina superior derecha, justo
+  donde están los tornillos).
+* Si la placa es demasiado pequeña para respetar esa distancia, la rutina se detiene con un mensaje claro.
+
+### La misma alineación en las dos caras
+
+* Nueva opción en Correcciones, **«La misma alineación en las dos caras (sujeción con ejes fijos)»**, activada por
+  defecto y guardada en el proyecto.
+* Una cara sin alineación medida usa el **giro y el desplazamiento medidos en la otra**, con el método elegido
+  (fiduciales o bordes):
+  * al exportar o cargar el trabajo, su G-code se corrige con esa transformación;
+  * la cabecera dice «(medida en la otra cara)»;
+  * la lista de avisos lo indica como información, en lugar de «sin medir».
+* Si la cara tiene su propia medición, se usa la suya.
+* El **mapa de alturas** nunca se comparte: cada cara tiene su superficie.
+* **Por qué funciona:** la placa volteada ocupa el mismo rectángulo físico, con el mismo giro y desplazamiento, y el
+  G-code de cada cara tiene su origen en la esquina inferior izquierda de la placa vista desde esa cara. Por eso la
+  misma transformación (real = giro · nominal + desplazamiento) sirve para las dos.
+* **Requisito:** los 4 agujeros de sujeción deben ser simétricos respecto al eje de volteo. Si la sujeción cambia,
+  desactive la opción o mida también la otra cara.
+
+### Pruebas
+
+* **Núcleo:**
+  * bordes: todos los puntos a 15 mm o más de las esquinas;
+  * con 40 mm de distancia en una placa de 100 × 70, la rutina se detiene;
+  * la cara superior sin medir usa la alineación de la inferior (sin su mapa) y con el aviso informativo;
+  * sin compartir, vuelve el aviso «sin medir».
+* **Interfaz:** la casilla está activada por defecto, cambia la alineación de la otra cara y se guarda en el proyecto.
+* Resultado: núcleo 91, servicios 12, interfaz 8, todos ✅.

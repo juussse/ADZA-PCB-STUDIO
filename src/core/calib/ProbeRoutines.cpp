@@ -437,8 +437,11 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
         P.fail("Indique el diámetro de la bola de la sonda 3D en el perfil de máquina");
         return r;
     }
-    if (s.width < 20 || s.height < 20) {
-        P.fail("La placa debe medir al menos 20 × 20 mm para medir sus bordes");
+    // Los puntos van por el centro de cada borde, lejos de las esquinas (sujeciones)
+    const double cc = std::max(0.0, s.cornerClearance);
+    if (s.width - 2 * cc < 2 || s.height - 2 * cc < 2) {
+        P.fail("La placa es demasiado pequeña para medir sus bordes a más de " + fmt(cc, 1)
+               + " mm de las esquinas: reduzca esa distancia o use fiduciales");
         return r;
     }
     double tip, rEff;
@@ -452,13 +455,14 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
     const double x0 = s.cornerX, y0 = s.cornerY, W = s.width, H = s.height;
 
     P.progress(0, "Superficie de la placa");
-    if (!P.cmd("G21") || !P.cmd("G90") || !P.moveZ(startHeight(ctx)) || !P.moveXY(x0 + W - 8, y0 + H - 8))
+    // La superficie se mide en el centro de la placa (lejos de las sujeciones)
+    if (!P.cmd("G21") || !P.cmd("G90") || !P.moveZ(startHeight(ctx)) || !P.moveXY(x0 + W / 2, y0 + H / 2))
         return r;
     P3 hit;
     int c = P.probe(0, 0, -1, startHeight(ctx) + ctx.probe.maxTravel + 20, hit);
     if (c <= 0) {
         if (c == 0)
-            P.fail("No se encontró la placa cerca de la esquina superior derecha: revise la esquina y las medidas");
+            P.fail("No se encontró la placa en su centro: revise la esquina y las medidas");
         return r;
     }
     const double zs = hit.z, travel = zs + s.clearance;
@@ -515,19 +519,20 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
         return P.moveZ(travel);
     };
     std::vector<geo::Point> top, right;
-    const double xa = x0 + 0.15 * W, xb = x0 + W - std::max(8.0, 0.15 * W);
+    auto at = [&](double a, double b, int k) { return n > 1 ? a + (b - a) * k / (n - 1) : (a + b) / 2; };
+    const double xa = x0 + cc, xb = x0 + W - cc;
     for (int k = 0; k < n; ++k) {
         P.progress(0.05 + 0.45 * k / n, "Borde superior: punto " + std::to_string(k + 1) + " de " + std::to_string(n));
         geo::Point e;
-        if (!edgePoint(xa + (xb - xa) * k / (n - 1), y0 + H - inset, 0, 1, e))
+        if (!edgePoint(at(xa, xb, k), y0 + H - inset, 0, 1, e))
             return r;
         top.push_back(e);
     }
-    const double ya = y0 + 0.15 * H, yb = y0 + H - std::max(8.0, 0.15 * H);
+    const double ya = y0 + cc, yb = y0 + H - cc;
     for (int k = 0; k < n; ++k) {
         P.progress(0.5 + 0.45 * k / n, "Borde derecho: punto " + std::to_string(k + 1) + " de " + std::to_string(n));
         geo::Point e;
-        if (!edgePoint(x0 + W - inset, ya + (yb - ya) * k / (n - 1), 1, 0, e))
+        if (!edgePoint(x0 + W - inset, at(ya, yb, k), 1, 0, e))
             return r;
         right.push_back(e);
     }

@@ -135,6 +135,7 @@ private:
     // Correcciones
     QCheckBox *heightMap_;
     QRadioButton *none_, *fid_, *edges_;
+    QCheckBox *share_;
     QDoubleSpinBox *segment_;
     QLabel *hmState_, *alignState_;
     QListWidget *notices_;

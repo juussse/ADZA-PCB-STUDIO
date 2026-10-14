@@ -255,7 +255,8 @@ QJsonObject calibrationToJson(const calib::ProjectCalibration &c)
             {"fiducialDate", QString::fromStdString(sc.fiducialDate)},
             {"edgeSettings", QJsonObject{{"cornerX", es.cornerX}, {"cornerY", es.cornerY}, {"width", es.width},
                                          {"height", es.height}, {"points", es.pointsPerEdge}, {"step", es.step},
-                                         {"inset", es.inset}, {"maxSearch", es.maxSearch}, {"clearance", es.clearance}}},
+                                         {"inset", es.inset}, {"maxSearch", es.maxSearch}, {"clearance", es.clearance},
+                                         {"cornerClearance", es.cornerClearance}}},
             {"edges", QJsonObject{{"measured", sc.edges.measured}, {"top", pointsToJson(sc.edges.top)},
                                   {"right", pointsToJson(sc.edges.right)}}},
             {"edgeDate", QString::fromStdString(sc.edgeDate)},
@@ -266,7 +267,8 @@ QJsonObject calibrationToJson(const calib::ProjectCalibration &c)
                                   {"diameter", c.fiducials.diameter},
                                   {"positions", pointsToJson(c.fiducials.positions)}}},
         {"settings", QJsonObject{{"heightMap", c.settings.heightMap}, {"align", alignKey(c.settings.align)},
-                                 {"segmentLength", c.settings.segmentLength}}},
+                                 {"segmentLength", c.settings.segmentLength},
+                                 {"shareAlignment", c.settings.shareAlignment}}},
         {"sides", sides},
     };
 }
@@ -294,6 +296,7 @@ calib::ProjectCalibration calibrationFromJson(const QJsonObject &o, const board:
                        : al == "edges"   ? calib::AlignMethod::Edges
                                          : calib::AlignMethod::None;
     c.settings.segmentLength = st.value("segmentLength").toDouble(1.0);
+    c.settings.shareAlignment = st.value("shareAlignment").toBool(true);
     const QJsonArray sides = o.value("sides").toArray();
     for (int k = 0; k < 2 && k < sides.size(); ++k) {
         const QJsonObject so = sides[k].toObject();
@@ -334,6 +337,7 @@ calib::ProjectCalibration calibrationFromJson(const QJsonObject &o, const board:
         e.pointsPerEdge = es.value("points").toInt(3), e.step = es.value("step").toDouble(1.0);
         e.inset = es.value("inset").toDouble(3.0), e.maxSearch = es.value("maxSearch").toDouble(12.0);
         e.clearance = es.value("clearance").toDouble(2.0);
+        e.cornerClearance = es.value("cornerClearance").toDouble(15.0);
         const QJsonObject eo = so.value("edges").toObject();
         if (eo.value("measured").toBool())
             sc.edges = calib::solveEdges(pointsFromJson(eo.value("top")), pointsFromJson(eo.value("right")), e.width, e.height);

@@ -149,7 +149,7 @@ private:
     QTableWidget *fDef_, *fMeas_;
     QLabel *fInfo_;
     // Bordes
-    QDoubleSpinBox *eX_, *eY_, *eW_, *eH_, *eStep_;
+    QDoubleSpinBox *eX_, *eY_, *eW_, *eH_, *eStep_, *eCorner_;
     QSpinBox *ePts_;
     QLabel *eInfo_;
 };

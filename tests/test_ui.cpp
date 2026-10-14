@@ -754,6 +754,18 @@ TEST_CASE("Etapa F: calibración en la máquina simulada y correcciones del G-co
     CHECK(m->calibration().settings.heightMap);
     CHECK(m->calibration().settings.align == calib::AlignMethod::Fiducials);
     CHECK_FALSE(hasCritical(cnc->currentNotices()));
+    // La cara superior (sin medir) usa la alineación medida en la inferior: ejes de sujeción fijos
+    {
+        auto *share = w.findChild<QCheckBox *>("alineacionCompartida");
+        REQUIRE(share);
+        CHECK(share->isChecked());
+        bool shared = false;
+        CHECK(calib::alignmentFor(m->calibration(), board::MachiningSide::Top, &shared));
+        CHECK(shared);
+        share->setChecked(false);
+        CHECK_FALSE(calib::alignmentFor(m->calibration(), board::MachiningSide::Top));
+        share->setChecked(true);
+    }
     // Exportar: los archivos de la cara inferior llevan las correcciones
     {
         GcodeExportDialog dlg(m, machine::genmitsu3020ProMaxV2(), &w);
@@ -842,6 +854,7 @@ TEST_CASE("Etapa F: calibración en la máquina simulada y correcciones del G-co
     const auto &c2 = w2.model()->calibration();
     CHECK(c2.settings.heightMap);
     CHECK(c2.settings.align == calib::AlignMethod::Fiducials);
+    CHECK(c2.settings.shareAlignment);
     CHECK(c2.fiducials.positions.size() == 3);
     CHECK(c2.side(board::MachiningSide::Bottom).heightMap.nx == hm.nx);
     CHECK(c2.side(board::MachiningSide::Bottom).fiducialFit.ok);

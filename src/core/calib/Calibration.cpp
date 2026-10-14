@@ -366,6 +366,28 @@ const char *alignMethodName(AlignMethod m)
     return "?";
 }
 
+const Rigid2D *alignmentFor(const ProjectCalibration &pc, board::MachiningSide side, bool *fromOtherSide)
+{
+    if (fromOtherSide)
+        *fromOtherSide = false;
+    auto of = [&](const SideCalibration &sc) -> const Rigid2D * {
+        if (pc.settings.align == AlignMethod::Fiducials && sc.fiducialFit.ok)
+            return &sc.fiducialFit.t;
+        if (pc.settings.align == AlignMethod::Edges && sc.edges.measured)
+            return &sc.edges.t;
+        return nullptr;
+    };
+    if (const Rigid2D *t = of(pc.side(side)))
+        return t;
+    if (!pc.settings.shareAlignment)
+        return nullptr;
+    const auto other = side == board::MachiningSide::Top ? board::MachiningSide::Bottom : board::MachiningSide::Top;
+    const Rigid2D *t = of(pc.side(other));
+    if (t && fromOtherSide)
+        *fromOtherSide = true;
+    return t;
+}
+
 std::vector<Notice> correctionNotices(const ProjectCalibration &pc, const std::vector<JobArea> &jobs)
 {
     std::vector<Notice> out;
@@ -412,7 +434,16 @@ std::vector<Notice> correctionNotices(const ProjectCalibration &pc, const std::v
             }
         }
         // --- Alineación
-        switch (st.align) {
+        bool shared = false;
+        const Rigid2D *aligned = alignmentFor(pc, side, &shared);
+        if (shared) {
+            const auto other = side == board::MachiningSide::Top ? "inferior" : "superior";
+            add(NoticeLevel::Info, "Alineación de la otra cara" + cara,
+                std::string("Se usa el giro y el desplazamiento medidos en la cara ") + other
+                    + ": la placa se sujeta con ejes fijos en agujeros simétricos y, volteada, queda en la misma "
+                      "posición. Si la sujeción cambió, mida también esta cara.");
+        }
+        switch (shared ? AlignMethod::None : st.align) {
         case AlignMethod::None: break;
         case AlignMethod::Fiducials: {
             if (pc.fiducials.positions.size() < static_cast<size_t>(board::kMinFiducials)) {
@@ -460,11 +491,7 @@ std::vector<Notice> correctionNotices(const ProjectCalibration &pc, const std::v
             break;
         }
         }
-        const Rigid2D *t = nullptr;
-        if (st.align == AlignMethod::Fiducials && sc.fiducialFit.ok)
-            t = &sc.fiducialFit.t;
-        if (st.align == AlignMethod::Edges && sc.edges.measured)
-            t = &sc.edges.t;
+        const Rigid2D *t = aligned;
         if (t && (std::fabs(t->angleDeg()) > 3 || std::hypot(t->tx, t->ty) > 10))
             add(NoticeLevel::Warning, "Corrección grande" + cara,
                 "La placa está girada " + fmt(t->angleDeg(), 2) + "° y desplazada " + fmt(std::hypot(t->tx, t->ty), 2)

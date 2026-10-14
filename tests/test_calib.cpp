@@ -289,6 +289,23 @@ TEST_CASE("Rutina: bordes de la placa con la sonda 3D")
     const geo::Point c = truth(geo::Point(50, 35));
     CHECK(std::hypot(r.edges.center.x - c.x, r.edges.center.y - c.y) < 0.01);
     CHECK(r.edges.top.size() == 4);
+    // Ningún punto a menos de 15 mm de las esquinas (tornillos y sujeciones)
+    for (const auto &q : r.edges.top) {
+        CHECK(q.x >= 15 - 1);
+        CHECK(q.x <= 100 - 15 + 1);
+    }
+    for (const auto &q : r.edges.right) {
+        CHECK(q.y >= 15 - 1);
+        CHECK(q.y <= 70 - 15 + 1);
+    }
+    // Placa demasiado pequeña para alejarse de las esquinas
+    {
+        calib::EdgeSettings small = s;
+        small.cornerClearance = 40;
+        const auto rs = calib::probeEdges(ctx, small);
+        CHECK_FALSE(rs.ok);
+        CHECK(firstMessage(rs.diagnostics).find("esquinas") != std::string::npos);
+    }
     // Medidas muy equivocadas: no encuentra el borde
     s.height = 40;
     s.maxSearch = 5;
@@ -375,7 +392,24 @@ TEST_CASE("Corrector: avisos de la pestaña CNC")
     const auto c = calib::correctionsFor(pc, board::MachiningSide::Bottom);
     CHECK(c.heightMap);
     CHECK(c.align);
-    CHECK_FALSE(calib::correctionsFor(pc, board::MachiningSide::Top).any());
+    // Sujeción con ejes fijos: la cara superior (sin medir) usa la alineación de la inferior,
+    // pero no su mapa de alturas (cada cara tiene el suyo)
+    {
+        const auto top = calib::correctionsFor(pc, board::MachiningSide::Top);
+        CHECK(top.align);
+        CHECK_FALSE(top.heightMap);
+        CHECK(top.rigid.angleRad == doctest::Approx(c.rigid.angleRad));
+        CHECK(top.description.find("medida en la otra cara") != std::string::npos);
+        calib::JobArea topJob = job;
+        topJob.side = board::MachiningSide::Top;
+        v = calib::correctionNotices(pc, {topJob});
+        CHECK(has(v, calib::NoticeLevel::Info, "Alineación de la otra cara"));
+        CHECK_FALSE(has(v, calib::NoticeLevel::Warning, "fiduciales sin medir"));
+        pc.settings.shareAlignment = false;
+        CHECK_FALSE(calib::correctionsFor(pc, board::MachiningSide::Top).any());
+        v = calib::correctionNotices(pc, {topJob});
+        CHECK(has(v, calib::NoticeLevel::Warning, "fiduciales sin medir"));
+    }
 }
 
 TEST_CASE("Operación: agujeros fiduciales")
