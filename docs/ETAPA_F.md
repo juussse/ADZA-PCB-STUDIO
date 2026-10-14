@@ -220,3 +220,70 @@ Prueba de interfaz nueva («Etapa F»), todo en la máquina simulada:
 * **La simulación de corte** muestra el G-code nominal (sin correcciones).
 * **Doble cara (Etapa H):** los fiduciales son pasantes y ya se miden por cara (sus posiciones nominales en la cara
   inferior salen del eje de volteo). La Etapa H añadirá el flujo guiado de volteo.
+
+## 9. Actualización F.1 (v0.6.1): pestaña Control CNC al estilo de Candle
+
+### Peticiones
+
+1. Pasar la calibración a la pestaña Control CNC: las dos usan la misma vista de la posición de la máquina.
+2. Que esa vista dibuje la herramienta en la posición que le manda el G-code, como en la simulación.
+3. Un emisor (sender) de G-code con consola, basado en la vista de Candle.
+
+### Distribución
+
+* **Izquierda: visualizador.** Es el mismo de la Simulación, en modo **«en vivo»**:
+  * muestra el programa cargado (lo ya enviado, resaltado);
+  * dibuja la herramienta (minimalista y translúcida en 3D) en la posición que le ha mandado el envío, o donde la dejan
+    los movimientos manuales;
+  * vistas en planta y 3D, seguir la herramienta, cubo de orientación y «Ampliar en la herramienta» (planta de 12 mm,
+    para la alineación a ojo).
+* **Capa de calibración** sobre el visualizador:
+  * la **malla de interpolación** del mapa de alturas (cada celda medida dividida en 4 × 4, coloreada por altura, con
+    sus líneas), los puntos medidos con su valor y el punto de referencia;
+  * los fiduciales: nominal, medido y predicción;
+  * los puntos de los bordes y la placa estimada;
+  * en la simulación, el contorno y los agujeros de la placa «real».
+* **Debajo, el programa línea a línea:**
+  * columnas: línea, orden, estado (en cola, enviada, hecha, error) y respuesta de GRBL;
+  * botones **Cargar el trabajo del proyecto** (genera el G-code con las correcciones activas), **Abrir G-code…**,
+    **Enviar**, **Pausa / Reanudar** y **Detener**;
+  * lista de archivos del trabajo y progreso (archivo, orden, tiempo).
+* **Derecha:**
+  * **Estado:** coordenadas de trabajo, de máquina y origen G54.
+  * **Control:** mover los ejes; Fijar X0 Y0, Cero Z con continuidad, Ir a X0 Y0, Desbloquear, Montar la sonda y Montar
+    la herramienta.
+  * Pestañas:
+    * **Consola:** órdenes manuales y respuestas; también muestra lo que envían la calibración y el programa (esto
+      último, opcional).
+    * **Calibración:** lo de la antigua pestaña.
+    * **Correcciones:** activar el mapa de alturas y la alineación, con sus avisos, y exportar.
+* **Pestañas de la ventana:** desaparece la pestaña Calibración (quedan Proyecto, Previsualización, Operaciones,
+  Simulación y Control CNC).
+
+### Envío
+
+* **Un solo enlace con la máquina** para todo: calibración, consola, envío y cambio de herramienta. En la Etapa G se
+  sustituirá la máquina simulada por GRBL en ese único sitio.
+* **Antes de enviar:**
+  * los avisos de calibración (el mapa de alturas desactivado es crítico y, por defecto, cancela);
+  * la lista de seguridad.
+* **Por líneas:** el envío va sin comentarios (GRBL tiene un búfer de 128 caracteres). Una respuesta de error o una
+  alarma lo detiene y lo indica.
+* **Entre archivos:** la ventana de **cambio de herramienta** (mover, cero Z con sonda o papel) y luego el siguiente
+  archivo, con su lista de seguridad.
+* **Con la máquina simulada:**
+  * las órdenes salen al ritmo del planificador (×1 a ×1000) y la herramienta se ve donde está en ese instante;
+  * con el husillo encendido, la máquina virtual deja cortar el material.
+* **Con GRBL real (Etapa G):**
+  * el ritmo lo darán las respuestas «ok» (protocolo de conteo de caracteres) y la posición, los informes de estado `?`;
+  * Pausa enviará `!`, Reanudar `~` y Detener el reinicio por software (Ctrl-X).
+
+### Pruebas
+
+* La prueba «Etapa F» hace ahora todo dentro de la pestaña Control CNC:
+  * carga el trabajo corregido (2 archivos);
+  * lo envía a la máquina simulada con el cambio de herramienta entre archivos, midiendo Z en el punto de referencia;
+  * comprueba que todas las líneas quedan «hechas» y que el visualizador deja la herramienta en el final del programa;
+  * la consola responde a `$#`;
+  * pausa, reanudación y detención a mitad de archivo.
+* Resultado: núcleo 90 casos, servicios 12, interfaz 8, todos ✅ (versiones optimizada y de depuración).

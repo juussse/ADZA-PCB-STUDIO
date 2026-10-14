@@ -88,7 +88,6 @@ MainWindow::MainWindow(QWidget *parent)
     tabs_->addTab(buildProjectPage(), QStringLiteral("Proyecto"));
     tabs_->addTab(buildPreviewPage(), QStringLiteral("Previsualización"));
     tabs_->addTab(buildOperationsPage(), QStringLiteral("Operaciones"));
-    tabs_->addTab(buildCalibrationPage(), QStringLiteral("Calibración"));
     simPage_ = new SimulationPage([this] { return machine_; },
                                   [this] {
                                       SimulationPage::Stock s;
@@ -102,7 +101,7 @@ MainWindow::MainWindow(QWidget *parent)
                                       return s;
                                   });
     tabs_->addTab(simPage_, QStringLiteral("Simulación"));
-    cncPage_ = new CncPage(model_);
+    cncPage_ = new CncPage(model_, [this] { return machine_; });
     tabs_->addTab(cncPage_, QStringLiteral("Control CNC"));
     setCentralWidget(tabs_);
     connect(simPage_, &SimulationPage::reloadRequested, opsPage_, &OperationsPage::simulate);
@@ -337,10 +336,9 @@ QWidget *MainWindow::buildPlaceholder(const QString &title, const QString &stage
     return w;
 }
 
-QWidget *MainWindow::buildCalibrationPage()
+CalibrationPage *MainWindow::calibrationPage() const
 {
-    calibPage_ = new CalibrationPage(model_, [this] { return machine_; });
-    return calibPage_;
+    return cncPage_ ? cncPage_->calibration() : nullptr;
 }
 
 void MainWindow::buildMenus()

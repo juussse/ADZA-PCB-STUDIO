@@ -80,205 +80,14 @@ QString now()
 } // namespace
 
 // ===========================================================================
-// Vista de la máquina
-// ===========================================================================
-MachineView::MachineView(QWidget *parent) : QWidget(parent)
-{
-    setMinimumSize(360, 280);
-    setMouseTracking(false);
-}
-
-void MachineView::setZoomToTool(bool on)
-{
-    zoomTool_ = on;
-    update();
-}
-
-double MachineView::scale() const
-{
-    if (zoomTool_)
-        return std::min(width(), height()) / 12.0;   // 12 mm a la vista: para alinear a ojo
-    const double rw = nominalW + 16, rh = nominalH + 16;
-    return std::max(0.1, std::min(width() / rw, height() / rh)) * zoom_;
-}
-
-QPointF MachineView::map(double x, double y) const
-{
-    double cx = nominalW / 2 + pan_.x(), cy = nominalH / 2 + pan_.y();
-    if (zoomTool_ && link) {
-        const QVector3D p = link->workPosition();
-        cx = p.x(), cy = p.y();
-    }
-    const double s = scale();
-    return QPointF(width() / 2.0 + (x - cx) * s, height() / 2.0 - (y - cy) * s);
-}
-
-void MachineView::wheelEvent(QWheelEvent *e)
-{
-    zoom_ = std::clamp(zoom_ * std::pow(1.0015, e->angleDelta().y()), 0.2, 200.0);
-    update();
-}
-
-void MachineView::mousePressEvent(QMouseEvent *e)
-{
-    last_ = e->pos();
-}
-
-void MachineView::mouseMoveEvent(QMouseEvent *e)
-{
-    const QPoint d = e->pos() - last_;
-    last_ = e->pos();
-    const double s = scale();
-    pan_ += QPointF(-d.x() / s, d.y() / s);
-    update();
-}
-
-void MachineView::paintEvent(QPaintEvent *)
-{
-    QPainter p(this);
-    p.fillRect(rect(), QColor(28, 32, 38));
-    p.setRenderHint(QPainter::Antialiasing, true);
-    const double s = scale();
-    // Rejilla de 10 mm (1 mm de cerca)
-    {
-        const double step = s * 10 > 25 ? (s > 40 ? 1.0 : 10.0) : 50.0;
-        p.setPen(QColor(44, 49, 57));
-        const QPointF o = map(0, 0);
-        const double px = step * s;
-        if (px > 6) {
-            for (double x = std::fmod(o.x(), px); x < width(); x += px)
-                p.drawLine(QPointF(x, 0), QPointF(x, height()));
-            for (double y = std::fmod(o.y(), px); y < height(); y += px)
-                p.drawLine(QPointF(0, y), QPointF(width(), y));
-        }
-    }
-    auto poly = [&](const std::vector<geo::Point> &pts) {
-        QPolygonF q;
-        for (const auto &v : pts)
-            q << map(v.x, v.y);
-        return q;
-    };
-    const std::vector<geo::Point> nominalRect = {geo::Point(0.0, 0.0), geo::Point(nominalW, 0.0),
-                                                 geo::Point(nominalW, nominalH), geo::Point(0.0, nominalH)};
-    // Placa real (solo en la simulación)
-    if (auto *sim = qobject_cast<SimulatedMachineLink *>(link)) {
-        const auto &c = sim->cnc();
-        const auto &w = c.world();
-        auto toWork = [&](double u, double v) {
-            double x, y;
-            c.boardToMachine(u, v, x, y);
-            return geo::Point(x - c.wcoX(), y - c.wcoY());
-        };
-        QPainterPath path;
-        path.addPolygon(poly({toWork(0, 0), toWork(w.width, 0), toWork(w.width, w.height), toWork(0, w.height)}));
-        path.closeSubpath();
-        for (const auto &h : w.holes) {
-            const geo::Point q = toWork(h.u, h.v);
-            path.addEllipse(map(q.x, q.y), h.diameter / 2 * s, h.diameter / 2 * s);
-        }
-        path.setFillRule(Qt::OddEvenFill);
-        p.setPen(QPen(QColor(150, 95, 40), 1));
-        p.setBrush(w.copperOnTop ? QColor(176, 108, 46) : QColor(200, 188, 140));
-        p.drawPath(path);
-    }
-    // Placa nominal (donde la supone el G-code)
-    p.setBrush(Qt::NoBrush);
-    p.setPen(QPen(QColor(235, 235, 235, 200), 1.2, Qt::DashLine));
-    p.drawPolygon(poly(nominalRect));
-    // Placa estimada con el ajuste vigente
-    if (fit) {
-        std::vector<geo::Point> r;
-        for (const auto &v : nominalRect)
-            r.push_back(fit->apply(v));
-        p.setPen(QPen(QColor(90, 230, 120), 1.6));
-        p.drawPolygon(poly(r));
-    }
-    // Mapa de alturas
-    if (heightMap && heightMap->measured()) {
-        const double lo = heightMap->minZ(), hi = heightMap->maxZ();
-        for (int j = 0; j < heightMap->ny; ++j)
-            for (int i = 0; i < heightMap->nx; ++i) {
-                const double t = hi - lo > 1e-9 ? (heightMap->at(i, j) - lo) / (hi - lo) : 0.5;
-                const QColor col = QColor::fromHsvF((1 - t) * 0.66, 0.85, 0.95);
-                const QPointF q = map(heightMap->x0 + i * heightMap->dx, heightMap->y0 + j * heightMap->dy);
-                const bool ok = heightMap->valid.empty() || heightMap->valid[static_cast<size_t>(j) * heightMap->nx + i];
-                p.setPen(QPen(Qt::black, 0.8));
-                p.setBrush(ok ? col : QColor(90, 90, 90));
-                p.drawEllipse(q, 4.5, 4.5);
-                if (s > 6) {
-                    p.setPen(QColor(230, 230, 230));
-                    p.drawText(q + QPointF(6, -6), num(heightMap->at(i, j) - heightMap->interpolate(heightMap->refX, heightMap->refY), 3));
-                }
-            }
-        p.setPen(QPen(QColor(255, 255, 255), 2));
-        p.setBrush(Qt::NoBrush);
-        p.drawEllipse(map(heightMap->refX, heightMap->refY), 8, 8);
-    }
-    // Fiduciales
-    for (size_t i = 0; i < fiducialNominal.size(); ++i) {
-        const QPointF q = map(fiducialNominal[i].x, fiducialNominal[i].y);
-        const double r = std::max(3.0, fiducialDiameter / 2 * s);
-        p.setPen(QPen(static_cast<int>(i) == selectedFiducial ? QColor(255, 230, 80) : QColor(240, 210, 90), 1.2, Qt::DashLine));
-        p.setBrush(Qt::NoBrush);
-        p.drawEllipse(q, r, r);
-        p.setPen(QColor(255, 235, 140));
-        p.drawText(q + QPointF(r + 3, -r - 2), QString::number(i + 1));
-        if (i < fiducialMeasured.size() && fiducialMeasured[i].measured) {
-            const QPointF m = map(fiducialMeasured[i].x, fiducialMeasured[i].y);
-            p.setPen(QPen(QColor(90, 230, 120), 2));
-            p.drawLine(m + QPointF(-6, 0), m + QPointF(6, 0));
-            p.drawLine(m + QPointF(0, -6), m + QPointF(0, 6));
-        }
-    }
-    if (hasPrediction) {
-        const QPointF q = map(prediction.x, prediction.y);
-        p.setPen(QPen(QColor(80, 220, 255), 1.2));
-        p.drawEllipse(q, 5, 5);
-    }
-    // Bordes medidos
-    if (edges) {
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor(255, 90, 220));
-        for (const auto *v : {&edges->top, &edges->right})
-            for (const auto &e : *v)
-                p.drawEllipse(map(e.x, e.y), 3.5, 3.5);
-    }
-    // Herramienta
-    if (link) {
-        const QVector3D t = link->workPosition();
-        const QPointF q = map(t.x(), t.y());
-        const double r = std::max(4.0, toolRadius * s);
-        p.setPen(QPen(link->inAlarm() ? QColor(255, 60, 60) : QColor(255, 120, 90), 1.6));
-        p.setBrush(QColor(255, 120, 90, 50));
-        p.drawEllipse(q, r, r);
-        p.drawLine(q + QPointF(-r - 8, 0), q + QPointF(r + 8, 0));
-        p.drawLine(q + QPointF(0, -r - 8), q + QPointF(0, r + 8));
-    }
-    // Leyenda
-    p.setPen(QColor(210, 210, 210));
-    QString legend = QStringLiteral("- - placa nominal (G-code)");
-    if (qobject_cast<SimulatedMachineLink *>(link))
-        legend += QStringLiteral("   ■ placa real (simulada)");
-    if (fit)
-        legend += QStringLiteral("   ▭ placa estimada");
-    p.drawText(QRectF(8, 6, width() - 16, 18), Qt::AlignLeft | Qt::AlignVCenter, legend);
-    if (zoomTool_)
-        p.drawText(QRectF(8, height() - 22, width() - 16, 18), Qt::AlignLeft | Qt::AlignVCenter,
-                   QStringLiteral("Vista ampliada (12 mm) centrada en la herramienta"));
-}
-
-// ===========================================================================
 // Pestaña
 // ===========================================================================
-CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, QWidget *parent)
-    : QWidget(parent), model_(model), machineFn_(std::move(machine))
+CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, SimulatedMachineLink *link, QWidget *parent)
+    : QWidget(parent), model_(model), machineFn_(std::move(machine)), sim_(link)
 {
     machine_ = machineFn_();
-    sim_ = new SimulatedMachineLink(this);
-
-    auto *root = new QHBoxLayout(this);
-    // --- Izquierda: máquina ------------------------------------------------
-    auto *left = new QVBoxLayout;
+    auto *right = new QVBoxLayout(this);
+    right->setContentsMargins(0, 0, 0, 0);
     {
         auto *top = new QHBoxLayout;
         side_ = new QComboBox;
@@ -291,94 +100,17 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, QWidget
                                    : 0);
         probe_ = new QComboBox;
         probe_->setObjectName(QStringLiteral("sondaCalibracion"));
-        top->addWidget(new QLabel(QStringLiteral("Calibrar:")));
+        top->addWidget(new QLabel(QStringLiteral("Cara:")));
         top->addWidget(side_);
-        top->addSpacing(12);
         top->addWidget(new QLabel(QStringLiteral("Sonda:")));
         top->addWidget(probe_, 1);
-        left->addLayout(top);
+        right->addLayout(top);
         machineInfo_ = note(QStringLiteral(
             "<span style='color:#b9770e'><b>Máquina simulada</b> (ensayo): la placa «real» está desplazada, girada, "
-            "inclinada y ondulada a propósito. La conexión con la CNC llega en la Etapa G.</span>"));
-        left->addWidget(machineInfo_);
+            "inclinada y ondulada a propósito.</span>"));
+        right->addWidget(machineInfo_);
     }
-    view_ = new MachineView;
-    view_->link = sim_;
-    left->addWidget(view_, 1);
-    {
-        auto *row = new QHBoxLayout;
-        auto *grid = new QGridLayout;
-        auto btn = [&](const QString &t, double dx, double dy, double dz, int r, int c) {
-            auto *b = new QPushButton(t);
-            b->setFixedWidth(46);
-            connect(b, &QPushButton::clicked, this, [=] {
-                const double st = step_->value();
-                jog(dx * st, dy * st, dz * st);
-            });
-            grid->addWidget(b, r, c);
-        };
-        btn(QStringLiteral("Y+"), 0, 1, 0, 0, 1);
-        btn(QStringLiteral("X−"), -1, 0, 0, 1, 0);
-        btn(QStringLiteral("X+"), 1, 0, 0, 1, 2);
-        btn(QStringLiteral("Y−"), 0, -1, 0, 2, 1);
-        btn(QStringLiteral("Z+"), 0, 0, 1, 0, 3);
-        btn(QStringLiteral("Z−"), 0, 0, -1, 2, 3);
-        step_ = spin(0.01, 50, 1.0, 2);
-        step_->setObjectName(QStringLiteral("pasoMover"));
-        grid->addWidget(step_, 1, 3);
-        row->addLayout(grid);
-        auto *col = new QVBoxLayout;
-        pos_ = new QLabel;
-        pos_->setObjectName(QStringLiteral("posicionMaquina"));
-        QFont mono(QStringLiteral("monospace"));
-        mono.setStyleHint(QFont::Monospace);
-        pos_->setFont(mono);
-        col->addWidget(pos_);
-        auto *go = new QHBoxLayout;
-        gotoX_ = spin(-1000, 1000, 0, 3);
-        gotoY_ = spin(-1000, 1000, 0, 3);
-        auto *bGo = new QPushButton(QStringLiteral("Ir a X Y"));
-        connect(bGo, &QPushButton::clicked, this, [this] { goTo(gotoX_->value(), gotoY_->value()); });
-        go->addWidget(gotoX_);
-        go->addWidget(gotoY_);
-        go->addWidget(bGo);
-        col->addLayout(go);
-        auto *acts = new QHBoxLayout;
-        auto *bXY = new QPushButton(QStringLiteral("Fijar X0 Y0 aquí"));
-        connect(bXY, &QPushButton::clicked, this, &CalibrationPage::setXYZeroHere);
-        auto *bZ = new QPushButton(QStringLiteral("Cero Z (continuidad)"));
-        bZ->setToolTip(QStringLiteral("Mide la superficie con la pinza de continuidad en la posición actual y fija Z0"));
-        connect(bZ, &QPushButton::clicked, this, &CalibrationPage::zeroZWithContinuity);
-        auto *bUnlock = new QPushButton(QStringLiteral("Desbloquear ($X)"));
-        connect(bUnlock, &QPushButton::clicked, this, [this] { send("$X"); });
-        acts->addWidget(bXY);
-        acts->addWidget(bZ);
-        acts->addWidget(bUnlock);
-        col->addLayout(acts);
-        auto *acts2 = new QHBoxLayout;
-        auto *bProbe = new QPushButton(QStringLiteral("Montar la sonda"));
-        connect(bProbe, &QPushButton::clicked, this, &CalibrationPage::mountSelectedProbe);
-        auto *bTool = new QPushButton(QStringLiteral("Montar la herramienta"));
-        connect(bTool, &QPushButton::clicked, this, &CalibrationPage::mountTool);
-        zoomTool_ = new QCheckBox(QStringLiteral("Ampliar en la herramienta"));
-        zoomTool_->setObjectName(QStringLiteral("ampliarHerramienta"));
-        connect(zoomTool_, &QCheckBox::toggled, view_, &MachineView::setZoomToTool);
-        acts2->addWidget(bProbe);
-        acts2->addWidget(bTool);
-        acts2->addWidget(zoomTool_);
-        col->addLayout(acts2);
-        row->addLayout(col, 1);
-        left->addLayout(row);
-    }
-    log_ = new QPlainTextEdit;
-    log_->setReadOnly(true);
-    log_->setMaximumHeight(110);
-    log_->setPlaceholderText(QStringLiteral("Órdenes enviadas a la máquina y respuestas"));
-    left->addWidget(log_);
-    root->addLayout(left, 3);
-
-    // --- Derecha: métodos ------------------------------------------------
-    auto *right = new QVBoxLayout;
+    // --- Métodos -----------------------------------------------------------
     auto *tabs = new QTabWidget;
     tabs->setObjectName(QStringLiteral("metodosCalibracion"));
     const double W = model_->board().stockWidth, H = model_->board().stockHeight;
@@ -390,7 +122,7 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, QWidget
             "La sonda toca el cobre en una rejilla de puntos y se guarda la altura de cada uno. Con la sonda de "
             "<b>continuidad</b> la propia herramienta es la sonda y el cero Z se fija en el primer punto (punto de "
             "referencia); con la <b>3D</b>, fije después el cero Z de la herramienta en ese punto.<br>"
-            "La corrección se activa en la pestaña <b>CNC</b>.")));
+            "La corrección se activa en la pestaña <b>Correcciones</b>.")));
         auto *f = new QFormLayout;
         // 6 mm dentro del borde: fuera de los fiduciales sugeridos
         hx0_ = spin(-500, 500, 6, 2);
@@ -535,15 +267,12 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, QWidget
         scroll->setWidgetResizable(true);
         tabs->addTab(scroll, QStringLiteral("Fiduciales"));
         connect(fMeas_, &QTableWidget::currentCellChanged, this, [this](int row) {
-            view_->selectedFiducial = row;
+            selectedFiducial_ = row;
             const auto nominal = nominalFiducials();
-            if (row >= 0 && row < static_cast<int>(nominal.size())) {
-                view_->prediction = calib::predictFiducial(nominal, cache_.fiducials, static_cast<size_t>(row));
-                view_->hasPrediction = true;
-            } else {
-                view_->hasPrediction = false;
-            }
-            view_->update();
+            hasPrediction_ = row >= 0 && row < static_cast<int>(nominal.size());
+            if (hasPrediction_)
+                prediction_ = calib::predictFiducial(nominal, cache_.fiducials, static_cast<size_t>(row));
+            emit overlayChanged();
         });
     }
     // Bordes
@@ -587,20 +316,8 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, QWidget
     result_->setObjectName(QStringLiteral("resultadoCalibracion"));
     result_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     right->addWidget(result_);
-    auto *rw = new QWidget;
-    rw->setLayout(right);
-    rw->setMinimumWidth(380);
-    rw->setMaximumWidth(520);
-    root->addWidget(rw, 2);
 
     // --- Conexiones ----------------------------------------------------------
-    connect(sim_, &MachineLink::positionChanged, this, [this] {
-        const QVector3D p = sim_->workPosition();
-        pos_->setText(QStringLiteral("X %1  Y %2  Z %3%4")
-                          .arg(num(p.x()), num(p.y()), num(p.z()))
-                          .arg(sim_->inAlarm() ? QStringLiteral("   ALARMA") : QString()));
-        view_->update();
-    });
     connect(side_, &QComboBox::currentIndexChanged, this, [this] {
         resetSimulatedBoard();
         refresh();
@@ -652,6 +369,164 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, QWidget
     probe_->setCurrentIndex(machine_.activeProbe);
     resetSimulatedBoard();
     refresh();
+}
+
+// ---------------------------------------------------------------------------
+void CalibrationPage::paintOverlay(QPainter &p, const std::function<bool(double, double, QPointF &)> &map, double s) const
+{
+    auto pt = [&](double x, double y, QPointF &q) { return map(x, y, q); };
+    auto poly = [&](const std::vector<geo::Point> &v, QPolygonF &out) {
+        out.clear();
+        for (const auto &a : v) {
+            QPointF q;
+            if (!pt(a.x, a.y, q))
+                return false;
+            out << q;
+        }
+        return true;
+    };
+    const double W = model_->board().stockWidth, H = model_->board().stockHeight;
+    const std::vector<geo::Point> nominalRect = {geo::Point(0.0, 0.0), geo::Point(W, 0.0), geo::Point(W, H), geo::Point(0.0, H)};
+    QPolygonF q;
+    // Placa real (solo en la simulación): contorno y agujeros
+    if (sim_) {
+        const auto &c = sim_->cnc();
+        const auto &w = c.world();
+        auto toWork = [&](double u, double v) {
+            double x, y;
+            c.boardToMachine(u, v, x, y);
+            return geo::Point(x - c.wcoX(), y - c.wcoY());
+        };
+        if (poly({toWork(0, 0), toWork(w.width, 0), toWork(w.width, w.height), toWork(0, w.height)}, q)) {
+            p.setPen(QPen(QColor(255, 170, 60), 1.4));
+            p.setBrush(Qt::NoBrush);
+            p.drawPolygon(q);
+        }
+        p.setBrush(QColor(20, 20, 24, 200));
+        p.setPen(QPen(QColor(255, 170, 60), 1));
+        for (const auto &h : w.holes) {
+            const geo::Point c0 = toWork(h.u, h.v);
+            QPointF a;
+            if (pt(c0.x, c0.y, a))
+                p.drawEllipse(a, std::max(1.5, h.diameter / 2 * s), std::max(1.5, h.diameter / 2 * s));
+        }
+    }
+    // Placa estimada con el ajuste vigente
+    const auto &cal = model_->calibration();
+    const calib::Rigid2D *fit = cal.settings.align == calib::AlignMethod::Edges && cache_.edges.measured ? &cache_.edges.t
+                                : cache_.fiducialFit.ok                                                  ? &cache_.fiducialFit.t
+                                : cache_.edges.measured                                                  ? &cache_.edges.t
+                                                                                                         : nullptr;
+    if (fit) {
+        std::vector<geo::Point> r;
+        for (const auto &v : nominalRect)
+            r.push_back(fit->apply(v));
+        if (poly(r, q)) {
+            p.setPen(QPen(QColor(90, 230, 120), 1.6));
+            p.setBrush(Qt::NoBrush);
+            p.drawPolygon(q);
+        }
+    }
+    // Mapa de alturas: malla interpolada (bilineal) con color por altura
+    const auto &h = cache_.heightMap;
+    if (h.measured()) {
+        const double lo = h.minZ(), hi = h.maxZ(), ref = h.interpolate(h.refX, h.refY);
+        auto color = [&](double z, int alpha) {
+            const double t = hi - lo > 1e-9 ? (z - lo) / (hi - lo) : 0.5;
+            QColor c = QColor::fromHsvF((1 - t) * 0.66, 0.8, 0.95);
+            c.setAlpha(alpha);
+            return c;
+        };
+        const int sub = 4;   // subdivisiones por celda medida
+        const int mx = (h.nx - 1) * sub, my = (h.ny - 1) * sub;
+        p.setPen(Qt::NoPen);
+        for (int j = 0; j < my; ++j)
+            for (int i = 0; i < mx; ++i) {
+                const double x0 = h.x0 + h.dx * i / sub, x1 = h.x0 + h.dx * (i + 1) / sub;
+                const double y0 = h.y0 + h.dy * j / sub, y1 = h.y0 + h.dy * (j + 1) / sub;
+                if (!poly({geo::Point(x0, y0), geo::Point(x1, y0), geo::Point(x1, y1), geo::Point(x0, y1)}, q))
+                    continue;
+                p.setBrush(color(h.interpolate((x0 + x1) / 2, (y0 + y1) / 2), 95));
+                p.drawPolygon(q);
+            }
+        // Líneas de la malla de interpolación
+        p.setPen(QPen(QColor(255, 255, 255, 55), 0.8));
+        p.setBrush(Qt::NoBrush);
+        for (int i = 0; i <= mx; ++i) {
+            QPointF a, b;
+            const double x = h.x0 + h.dx * i / sub;
+            if (pt(x, h.y0, a) && pt(x, h.y1(), b))
+                p.drawLine(a, b);
+        }
+        for (int j = 0; j <= my; ++j) {
+            QPointF a, b;
+            const double y = h.y0 + h.dy * j / sub;
+            if (pt(h.x0, y, a) && pt(h.x1(), y, b))
+                p.drawLine(a, b);
+        }
+        // Puntos medidos
+        for (int j = 0; j < h.ny; ++j)
+            for (int i = 0; i < h.nx; ++i) {
+                QPointF a;
+                if (!pt(h.x0 + i * h.dx, h.y0 + j * h.dy, a))
+                    continue;
+                const bool ok = h.valid.empty() || h.valid[static_cast<size_t>(j) * h.nx + i];
+                p.setPen(QPen(Qt::black, 0.8));
+                p.setBrush(ok ? color(h.at(i, j), 255) : QColor(90, 90, 90));
+                p.drawEllipse(a, 4, 4);
+                if (s > 6) {
+                    p.setPen(QColor(235, 235, 235));
+                    p.drawText(a + QPointF(6, -6), num(h.at(i, j) - ref, 3));
+                }
+            }
+        QPointF a;
+        if (pt(h.refX, h.refY, a)) {
+            p.setPen(QPen(Qt::white, 2));
+            p.setBrush(Qt::NoBrush);
+            p.drawEllipse(a, 8, 8);
+        }
+    }
+    // Fiduciales: nominal (discontinuo), medido (cruz verde), predicción (cian)
+    const auto nominal = nominalFiducials();
+    const double fd = cal.fiducials.diameter;
+    for (size_t i = 0; i < nominal.size(); ++i) {
+        QPointF a;
+        if (!pt(nominal[i].x, nominal[i].y, a))
+            continue;
+        const double r = std::max(3.0, fd / 2 * s);
+        p.setPen(QPen(static_cast<int>(i) == selectedFiducial_ ? QColor(255, 235, 90) : QColor(230, 200, 90), 1.2, Qt::DashLine));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(a, r, r);
+        p.setPen(QColor(255, 235, 140));
+        p.drawText(a + QPointF(r + 3, -r - 2), QString::number(i + 1));
+        if (i < cache_.fiducials.size() && cache_.fiducials[i].measured) {
+            QPointF m;
+            if (pt(cache_.fiducials[i].x, cache_.fiducials[i].y, m)) {
+                p.setPen(QPen(QColor(90, 230, 120), 2));
+                p.drawLine(m + QPointF(-6, 0), m + QPointF(6, 0));
+                p.drawLine(m + QPointF(0, -6), m + QPointF(0, 6));
+            }
+        }
+    }
+    if (hasPrediction_) {
+        QPointF a;
+        if (pt(prediction_.x, prediction_.y, a)) {
+            p.setPen(QPen(QColor(80, 220, 255), 1.2));
+            p.setBrush(Qt::NoBrush);
+            p.drawEllipse(a, 5, 5);
+        }
+    }
+    // Bordes medidos
+    if (cache_.edges.measured) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(255, 90, 220));
+        for (const auto *v : {&cache_.edges.top, &cache_.edges.right})
+            for (const auto &e : *v) {
+                QPointF a;
+                if (pt(e.x, e.y, a))
+                    p.drawEllipse(a, 3.5, 3.5);
+            }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -715,7 +590,7 @@ bool CalibrationPage::send(const std::string &line)
 {
     LinkGrblIO io(sim_);
     const calib::GrblReply r = io.send(line);
-    log_->appendPlainText(QStringLiteral("> %1\n< %2").arg(QString::fromStdString(line), QString::fromStdString(r.text)));
+    emit logText(QStringLiteral("> %1\n< %2").arg(QString::fromStdString(line), QString::fromStdString(r.text)));
     if (!r.ok)
         result_->setText(QStringLiteral("<span style='color:#c0392b'>%1</span>").arg(QString::fromStdString(r.text).toHtmlEscaped()));
     return r.ok;
@@ -764,8 +639,6 @@ void CalibrationPage::mountSelectedProbe()
 {
     if (const auto *p = probe()) {
         sim_->mountProbe(*p);
-        if (p->type == machine::ProbeType::Mechanical3D)
-            view_->toolRadius = p->tipDiameter / 2;
         result_->setText(QStringLiteral("Sonda montada: %1.").arg(QString::fromStdString(p->name)));
     }
 }
@@ -773,7 +646,6 @@ void CalibrationPage::mountSelectedProbe()
 void CalibrationPage::mountTool()
 {
     sim_->mountTool();
-    view_->toolRadius = 0.5;
     result_->setText(QStringLiteral("Herramienta de corte montada: vuelva a fijar el cero Z (en el punto de referencia del "
                                     "mapa, si lo hay)."));
 }
@@ -828,8 +700,8 @@ void CalibrationPage::report(const calib::RoutineResult &r, const QString &title
     const int from = std::max(0, static_cast<int>(r.log.size()) - 400);
     for (size_t i = static_cast<size_t>(from); i < r.log.size(); ++i)
         lines << QString::fromStdString(r.log[i]);
-    log_->setPlainText(lines.join(QLatin1Char('\n')));
-    log_->moveCursor(QTextCursor::End);
+    log_ = lines;
+    emit logText(lines.join(QLatin1Char('\n')));
     QStringList rows;
     for (const auto &d : r.diagnostics) {
         const QString c = d.severity == Severity::Error ? "#c0392b" : d.severity == Severity::Warning ? "#b9770e" : "#555";
@@ -1013,7 +885,7 @@ void CalibrationPage::goToFiducial(int index)
     const geo::Point p = calib::predictFiducial(nominal, sideData().fiducials, static_cast<size_t>(index));
     goTo(p.x, p.y);
     if (model_->calibration().fiducials.kind == board::FiducialKind::Fine) {
-        zoomTool_->setChecked(true);
+        emit zoomToToolRequested(true);
         result_->setText(QStringLiteral("Mueva la herramienta hasta que quede centrada sobre el agujero (vista ampliada) "
                                         "y pulse «Asignar nueva coordenada»."));
     }
@@ -1046,7 +918,6 @@ bool CalibrationPage::probeFiducial(int index)
     if (!confirmStart(QStringLiteral("Fiducial %1").arg(index + 1), true))
         return false;
     sim_->mountProbe(*probe());
-    view_->toolRadius = probe()->tipDiameter / 2;
     auto sc = sideData();
     geo::Point start = calib::predictFiducial(nominal, sc.fiducials, static_cast<size_t>(index));
     // Si el operador ya acercó la sonda al agujero, se parte de ahí
@@ -1095,7 +966,6 @@ bool CalibrationPage::measureEdges()
     if (!confirmStart(QStringLiteral("Bordes de la placa"), true))
         return false;
     sim_->mountProbe(*probe());
-    view_->toolRadius = probe()->tipDiameter / 2;
     calib::EdgeSettings s;
     s.cornerX = eX_->value();
     s.cornerY = eY_->value();
@@ -1159,18 +1029,6 @@ void CalibrationPage::refresh()
     cache_ = sideData();
     const auto &cal = model_->calibration();
     const auto &f = cal.fiducials;
-    // Vista
-    view_->nominalW = model_->board().stockWidth;
-    view_->nominalH = model_->board().stockHeight;
-    view_->heightMap = cache_.heightMap.measured() ? &cache_.heightMap : nullptr;
-    view_->fiducialNominal = nominalFiducials();
-    view_->fiducialMeasured = cache_.fiducials;
-    view_->fiducialDiameter = f.diameter;
-    view_->edges = cache_.edges.measured ? &cache_.edges : nullptr;
-    view_->fit = cal.settings.align == calib::AlignMethod::Edges && cache_.edges.measured ? &cache_.edges.t
-                 : cache_.fiducialFit.ok                                                  ? &cache_.fiducialFit.t
-                 : cache_.edges.measured                                                  ? &cache_.edges.t
-                                                                                          : nullptr;
     // Mapa
     if (cache_.heightMap.measured()) {
         const auto &h = cache_.heightMap;
@@ -1182,8 +1040,8 @@ void CalibrationPage::refresh()
                             .arg(num(h.maxZ() - h.minZ()))
                             .arg(h.invalidCount() ? QStringLiteral(" (%1 sin contacto, rellenados)").arg(h.invalidCount()) : QString())
                             .arg(num(h.refX, 2), num(h.refY, 2))
-                            .arg(cal.settings.heightMap ? QStringLiteral("<span style='color:#1e8449'>Activado en la pestaña CNC.</span>")
-                                                        : QStringLiteral("<span style='color:#c0392b'>No está activado en la pestaña CNC.</span>")));
+                            .arg(cal.settings.heightMap ? QStringLiteral("<span style='color:#1e8449'>Activado en Correcciones.</span>")
+                                                        : QStringLiteral("<span style='color:#c0392b'>No está activado en Correcciones.</span>")));
     } else {
         hInfo_->setText(QStringLiteral("<span style='color:#b9770e'>Sin medir en esta cara.</span>"));
     }
@@ -1204,7 +1062,7 @@ void CalibrationPage::refresh()
         eInfo_->setText(QStringLiteral("<span style='color:#b9770e'>Sin medir en esta cara.</span>"));
     }
     updating_ = false;
-    view_->update();
+    emit overlayChanged();
 }
 
 void CalibrationPage::refreshFiducialTables()
@@ -1264,7 +1122,7 @@ void CalibrationPage::refreshFiducialTables()
 
 QString CalibrationPage::lastLog() const
 {
-    return log_->toPlainText();
+    return log_.join(QLatin1Char('\n'));
 }
 
 QString CalibrationPage::lastResult() const

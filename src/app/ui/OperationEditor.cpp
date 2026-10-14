@@ -316,7 +316,7 @@ void OperationEditor::updateWidthInfo()
             break;
         case OperationType::Fiducials: {
             const auto &f = model_->calibration().fiducials;
-            txt = QStringLiteral("%1 fiducial(es) %2 de Ø %3 mm (se definen en Calibración)")
+            txt = QStringLiteral("%1 fiducial(es) %2 de Ø %3 mm (se definen en Control CNC → Calibración)")
                       .arg(f.positions.size())
                       .arg(f.kind == board::FiducialKind::Fine ? QStringLiteral("finos") : QStringLiteral("anchos"))
                       .arg(f.diameter, 0, 'f', 2);

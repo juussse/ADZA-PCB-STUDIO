@@ -91,7 +91,8 @@ SimulationView::SimulationView(QWidget *parent) : QWidget(parent)
 
 int SimulationView::currentSide() const
 {
-    return current_ >= 0 && current_ < static_cast<int>(files_.size()) ? idx(files_[static_cast<size_t>(current_)].side) : 0;
+    return current_ >= 0 && current_ < static_cast<int>(files_.size()) ? idx(files_[static_cast<size_t>(current_)].side)
+                                                                      : idx(defaultSide_);
 }
 
 const gcode::Program *SimulationView::prog() const
@@ -281,7 +282,7 @@ void SimulationView::rebuildBase()
     detail_ = Detail{};
     scheduleDetail();
     // La cara que se mecaniza se pinta ya; la otra, solo si llega a verse
-    const int cs = current_ >= 0 && current_ < static_cast<int>(files_.size()) ? idx(files_[static_cast<size_t>(current_)].side) : 0;
+    const int cs = currentSide();
     for (int s = 0; s < 2; ++s)
         tex_[s] = QImage();
     updateTexture(cs);
@@ -956,8 +957,44 @@ void SimulationView::drawToolPlan(QPainter &p, const cam::Point3 &pos, bool on)
     p.drawText(c + QPointF(12, -10), toolShortName(t));
 }
 
+void SimulationView::setLive(bool on)
+{
+    if (live_ == on)
+        return;
+    live_ = on;
+    if (on && removal_)
+        setMaterialRemoval(false);
+    invalidateLines();
+}
+
+void SimulationView::setLivePosition(const cam::Point3 &p, size_t completedMoves, bool spindleOn)
+{
+    livePos_ = p;
+    if (completedMoves != liveCompleted_ && completedMoves < liveCompleted_)
+        doneCount_ = 0, done_.fill(Qt::transparent);
+    liveCompleted_ = completedMoves;
+    liveOn_ = spindleOn;
+    if (camMode_ == CameraMode::FollowTool || toolZoom_ > 0)
+        invalidateLines();
+    else
+        update();
+}
+
+void SimulationView::setToolZoom(double pxPerMm)
+{
+    toolZoom_ = std::max(0.0, pxPerMm);
+    if (toolZoom_ <= 0 && camMode_ == CameraMode::Standard)
+        fit();
+    invalidateLines();
+}
+
 void SimulationView::updateFollow(const cam::Point3 &pos)
 {
+    if (toolZoom_ > 0 && mode_ == Mode::Plan) {
+        scale_ = toolZoom_;
+        origin_ = QPointF(width() / 2.0 - pos.x * scale_, height() / 2.0 + pos.y * scale_);
+        return;
+    }
     if (camMode_ != CameraMode::FollowTool)
         return;
     if (mode_ == Mode::ThreeD) {
@@ -974,10 +1011,15 @@ void SimulationView::paintEvent(QPaintEvent *)
     const auto *pr = prog();
     size_t cur = 0;
     cam::Point3 pos{0, 0, 0};
-    if (pr && !pr->moves.empty())
+    if (live_) {
+        pos = livePos_;
+        cur = liveCompleted_;
+    } else if (pr && !pr->moves.empty()) {
         pos = pr->positionAt(t_, &cur);
+    }
     updateFollow(pos);
-    advanceMaterial();
+    if (!live_)
+        advanceMaterial();
 
     // Detalle fino: se rehace poco después de que la vista deje de cambiar
     if (drag_ == Drag::None && !detailTimer_->isActive()) {
@@ -1023,6 +1065,35 @@ void SimulationView::paintEvent(QPaintEvent *)
         }
     }
 
+    // Capa de calibración (mapa, fiduciales, bordes…)
+    auto drawOverlay = [&] {
+        if (!overlay_)
+            return;
+        QPointF a, b;
+        double ppm = scale_;
+        if (mode_ == Mode::ThreeD && map({pos.x, pos.y, 0}, a) && map({pos.x + 1, pos.y, 0}, b))
+            ppm = std::hypot(b.x() - a.x(), b.y() - a.y());
+        p.save();
+        p.setRenderHint(QPainter::Antialiasing, true);
+        overlay_(p, [this](double x, double y, QPointF &out) { return map({x, y, 0}, out); }, ppm);
+        p.restore();
+    };
+    if (live_ && (!pr || pr->moves.empty())) {
+        drawOverlay();
+        if (mode_ == Mode::ThreeD) {
+            drawTool3D(p, pos, liveOn_);
+            viewcube::paint(p, cam_, viewcube::area());
+        } else {
+            drawToolPlan(p, pos, liveOn_);
+        }
+        p.setPen(QColor(210, 210, 210));
+        p.drawText(QRectF(8, height() - 22, width() - 16, 18), Qt::AlignLeft | Qt::AlignVCenter,
+                   QStringLiteral("X %1  Y %2  Z %3 mm · sin programa cargado")
+                       .arg(pos.x, 0, 'f', 3)
+                       .arg(pos.y, 0, 'f', 3)
+                       .arg(pos.z, 0, 'f', 3));
+        return;
+    }
     if (!pr || pr->moves.empty()) {
         p.setPen(QColor(200, 200, 200));
         p.drawText(rect(), Qt::AlignCenter,
@@ -1032,7 +1103,7 @@ void SimulationView::paintEvent(QPaintEvent *)
         return;
     }
     size_t completed = cur;
-    if (cur < pr->moves.size() && t_ >= pr->moves[cur].t1)
+    if (!live_ && cur < pr->moves.size() && t_ >= pr->moves[cur].t1)
         completed = cur + 1;
 
     // Trayectorias
@@ -1073,12 +1144,15 @@ void SimulationView::paintEvent(QPaintEvent *)
         }
     }
 
+    drawOverlay();
+
     // Herramienta
     const auto &m = pr->moves[std::min(cur, pr->moves.size() - 1)];
+    const bool on = live_ ? liveOn_ : (m.spindleDir != 0 && m.spindle > 0);
     if (mode_ == Mode::ThreeD)
-        drawTool3D(p, pos, m.spindleDir != 0 && m.spindle > 0);
+        drawTool3D(p, pos, on);
     else
-        drawToolPlan(p, pos, m.spindleDir != 0 && m.spindle > 0);
+        drawToolPlan(p, pos, on);
 
     if (mode_ == Mode::ThreeD)
         viewcube::paint(p, cam_, viewcube::area());

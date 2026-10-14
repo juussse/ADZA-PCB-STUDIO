@@ -82,7 +82,7 @@ Diagnostics validate(const BoardSetup &b, const geo::BBox &design, const machine
     }
     if (b.sides == Sides::Double)
         d.push_back({Severity::Info, 0,
-                     "Doble cara: el registro entre caras (fiduciales) se configurará en Calibración (Etapas F y H)"});
+                     "Doble cara: el registro entre caras (fiduciales) se configura en Control CNC → Calibración (Etapas F y H)"});
     return d;
 }
 

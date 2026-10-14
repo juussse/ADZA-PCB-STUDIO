@@ -1,44 +1,138 @@
 // SPDX-License-Identifier: MIT
-// Pestaña Control CNC. La conexión con GRBL llega en la Etapa G; desde la
-// Etapa F aquí se ACTIVAN las correcciones de calibración que se aplican al
-// G-code final (mapa de alturas y alineación por fiduciales o por bordes),
-// con sus advertencias.
+// Pestaña Control CNC, al estilo de Candle:
+//
+//   * izquierda: visualizador (el mismo de la simulación, en modo «en vivo»)
+//     con el programa cargado y la herramienta en la posición que le ha
+//     mandado el envío; debajo, el programa línea a línea con su estado y la
+//     respuesta de GRBL, y los botones Cargar / Abrir / Enviar / Pausa / Detener;
+//   * derecha: estado y coordenadas, mover ejes y ceros, y pestañas Consola,
+//     Calibración (mapa de alturas, fiduciales, bordes) y Correcciones.
+//
+// Hasta la Etapa G la máquina es SIMULADA (sim::VirtualCnc): todo funciona
+// igual, pero nada se mueve de verdad. El enlace es único: la calibración, el
+// envío, la consola y los cambios de herramienta usan el mismo.
 #pragma once
 
 #include "calib/Calibration.h"
+#include "machine/MachineProfile.h"
 
+#include <QAbstractTableModel>
 #include <QWidget>
 
+#include <functional>
+
 class QCheckBox;
+class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
+class QLineEdit;
 class QListWidget;
+class QPlainTextEdit;
+class QPushButton;
 class QRadioButton;
+class QTabWidget;
+class QTableView;
+
+namespace adza::cam {
+struct GcodeFile;
+}
 
 namespace adza::app {
 
 class ProjectModel;
+class CalibrationPage;
+class JobSender;
+class SimulatedMachineLink;
+class SimulationView;
+class ToolChangeDialog;
+
+/// Filas del programa para la tabla (vista perezosa: miles de líneas).
+class SenderTableModel : public QAbstractTableModel {
+    Q_OBJECT
+public:
+    explicit SenderTableModel(JobSender *s, QObject *parent = nullptr);
+    int rowCount(const QModelIndex &) const override;
+    int columnCount(const QModelIndex &) const override { return 4; }
+    QVariant data(const QModelIndex &i, int role) const override;
+    QVariant headerData(int section, Qt::Orientation o, int role) const override;
+
+private:
+    JobSender *s_;
+};
 
 class CncPage : public QWidget {
     Q_OBJECT
 public:
-    explicit CncPage(ProjectModel *model, QWidget *parent = nullptr);
+    using MachineFn = std::function<machine::MachineProfile()>;
+    CncPage(ProjectModel *model, MachineFn machine, QWidget *parent = nullptr);
 
+    CalibrationPage *calibration() const { return calib_; }
+    SimulatedMachineLink *machineLink() const { return link_; }
+    JobSender *sender() const { return sender_; }
+    SimulationView *visualizer() const { return view_; }
+
+    // Correcciones
     void setHeightMapEnabled(bool on);
     void setAlignMethod(calib::AlignMethod m);
     /// Avisos con la configuración actual (sin conocer aún la zona de corte).
     std::vector<calib::Notice> currentNotices() const;
+
+    // Envío
+    /// Genera el trabajo de la secuencia (con las correcciones activas) y lo carga.
+    bool loadProjectJob();
+    void loadFiles(const std::vector<cam::GcodeFile> &files, const QString &source);
+    /// Empieza a enviar (avisos de calibración y lista de seguridad antes).
+    bool startJob();
+    void pauseOrResume();
+    void stopJob();
+    /// Factor de velocidad del ensayo con la máquina simulada.
+    void setSimulationSpeed(double f);
+    /// Orden manual desde la consola.
+    void sendConsole(const QString &line);
+    QString consoleText() const;
+    /// Pruebas sin operador: qué hacer en la ventana de cambio de herramienta.
+    void setToolChangeHandler(std::function<bool(ToolChangeDialog &)> h) { toolChangeHandler_ = std::move(h); }
 
 signals:
     /// «Exportar G-code con correcciones…»
     void exportRequested();
 
 private:
-    void refresh();
-    void store();
+    QWidget *buildCorrections();
+    void refreshCorrections();
+    void storeCorrections();
+    void updateLive();
+    void updateState();
+    void pushJobToView();
+    void onFileFinished(int index);
+    bool confirmFile(int index);
+    void appendConsole(const QString &t);
 
     ProjectModel *model_;
+    MachineFn machineFn_;
+    SimulatedMachineLink *link_;
+    JobSender *sender_;
+    SimulationView *view_;
+    CalibrationPage *calib_;
+    SenderTableModel *table_;
+    std::function<bool(ToolChangeDialog &)> toolChangeHandler_;
     bool updating_ = false;
+    bool projectJob_ = false;
+
+    // Visualizador y programa
+    QComboBox *viewMode_, *speed_, *fileCombo_;
+    QCheckBox *follow_, *zoomTool_;
+    QTableView *program_;
+    QLabel *programInfo_, *progress_;
+    QPushButton *btnSend_, *btnPause_, *btnStop_;
+    // Estado y control
+    QLabel *state_, *work_, *machinePos_;
+    QDoubleSpinBox *step_;
+    // Consola
+    QPlainTextEdit *console_;
+    QLineEdit *consoleIn_;
+    QCheckBox *consoleProgram_;
+    // Correcciones
     QCheckBox *heightMap_;
     QRadioButton *none_, *fid_, *edges_;
     QDoubleSpinBox *segment_;

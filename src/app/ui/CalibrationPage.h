@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
-// Pestaña Calibración (Etapa F): mapa de alturas, agujeros fiduciales y
-// bordes de la placa, medidos con las sondas sobre la placa real.
+// Panel de calibración (Etapa F) dentro de la pestaña Control CNC: mapa de
+// alturas, agujeros fiduciales y bordes de la placa, medidos con las sondas
+// sobre la placa real. Usa el enlace con la máquina y el visualizador de la
+// pestaña CNC; dibuja sus mediciones como una capa del visualizador.
 //
 // Hasta la Etapa G la máquina es SIMULADA: una placa «real» desplazada,
 // girada, inclinada y ondulada, con los fiduciales taladrados. Sirve para
@@ -12,6 +14,8 @@
 #include "calib/ProbeRoutines.h"
 #include "machine/MachineProfile.h"
 
+#include <QPointF>
+#include <QStringList>
 #include <QWidget>
 
 #include <functional>
@@ -20,7 +24,7 @@ class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
-class QPlainTextEdit;
+class QPainter;
 class QPushButton;
 class QSpinBox;
 class QTableWidget;
@@ -31,53 +35,16 @@ class ProjectModel;
 class SimulatedMachineLink;
 class MachineLink;
 
-/// Vista en planta de la máquina (coordenadas de trabajo): placa nominal,
-/// placa real (en la simulación), herramienta, mapa de alturas, fiduciales y bordes.
-class MachineView : public QWidget {
-    Q_OBJECT
-public:
-    explicit MachineView(QWidget *parent = nullptr);
-
-    MachineLink *link = nullptr;
-    double nominalW = 100, nominalH = 70;
-    const calib::HeightGrid *heightMap = nullptr;
-    std::vector<geo::Point> fiducialNominal;
-    std::vector<calib::FiducialMeasurement> fiducialMeasured;
-    double fiducialDiameter = 3;
-    int selectedFiducial = -1;
-    geo::Point prediction;
-    bool hasPrediction = false;
-    const calib::EdgeResult *edges = nullptr;
-    const calib::Rigid2D *fit = nullptr;          ///< placa estimada (ajuste vigente)
-    double toolRadius = 0.5;
-
-    /// Acerca la vista a la herramienta (para alinear a ojo).
-    void setZoomToTool(bool on);
-    bool zoomToTool() const { return zoomTool_; }
-
-protected:
-    void paintEvent(QPaintEvent *) override;
-    void wheelEvent(QWheelEvent *) override;
-    void mousePressEvent(QMouseEvent *) override;
-    void mouseMoveEvent(QMouseEvent *) override;
-
-private:
-    QPointF map(double x, double y) const;
-    double scale() const;
-    bool zoomTool_ = false;
-    double zoom_ = 1.0;
-    QPointF pan_;
-    QPoint last_;
-};
-
 class CalibrationPage : public QWidget {
     Q_OBJECT
 public:
     using MachineFn = std::function<machine::MachineProfile()>;
-    CalibrationPage(ProjectModel *model, MachineFn machine, QWidget *parent = nullptr);
+    CalibrationPage(ProjectModel *model, MachineFn machine, SimulatedMachineLink *link, QWidget *parent = nullptr);
 
     SimulatedMachineLink *simulatedMachine() const { return sim_; }
-    MachineView *view() const { return view_; }
+    /// Dibuja las mediciones (placa real simulada, malla del mapa de alturas,
+    /// fiduciales, bordes, placa estimada) sobre el visualizador.
+    void paintOverlay(QPainter &p, const std::function<bool(double, double, QPointF &)> &map, double pxPerMm) const;
     board::MachiningSide side() const;
     void setSide(board::MachiningSide s);
     /// Índice de la sonda del perfil que se usa (-1 = ninguna).
@@ -110,6 +77,14 @@ public:
     QString lastLog() const;
     QString lastResult() const;
 
+signals:
+    /// Órdenes y respuestas de la última rutina (para la consola).
+    void logText(const QString &text);
+    /// Cambiaron las mediciones o la selección: hay que redibujar la capa.
+    void overlayChanged();
+    /// Alineación a ojo: ampliar la vista en la herramienta.
+    void zoomToToolRequested(bool on);
+
 private:
     void refresh();
     void refreshFiducialTables();
@@ -128,14 +103,15 @@ private:
     MachineFn machineFn_;
     machine::MachineProfile machine_;
     SimulatedMachineLink *sim_;
-    MachineView *view_;
     bool updating_ = false;
+    int selectedFiducial_ = -1;
+    geo::Point prediction_{0.0, 0.0};
+    bool hasPrediction_ = false;
+    QStringList log_;
     calib::SideCalibration cache_;   ///< copia para la vista
 
     QComboBox *side_, *probe_;
-    QLabel *pos_, *machineInfo_, *result_;
-    QDoubleSpinBox *step_, *gotoX_, *gotoY_;
-    QPlainTextEdit *log_;
+    QLabel *machineInfo_, *result_;
     // Mapa de alturas
     QDoubleSpinBox *hx0_, *hy0_, *hx1_, *hy1_, *hClear_, *hBelow_;
     QSpinBox *hnx_, *hny_;
@@ -150,7 +126,6 @@ private:
     QDoubleSpinBox *eX_, *eY_, *eW_, *eH_, *eStep_;
     QSpinBox *ePts_;
     QLabel *eInfo_;
-    QCheckBox *zoomTool_;
 };
 
 } // namespace adza::app

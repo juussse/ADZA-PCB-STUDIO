@@ -24,6 +24,7 @@ struct VirtualCnc::Words {
     bool hasX = false, hasY = false, hasZ = false, hasF = false, hasL = false, hasP = false;
     double x = 0, y = 0, z = 0, f = 0, l = 0, p = 0;
     bool hasM = false;
+    std::vector<double> m;
     bool hasG(double v) const
     {
         return std::any_of(g.begin(), g.end(), [v](double a) { return std::fabs(a - v) < 1e-6; });
@@ -118,6 +119,10 @@ double VirtualCnc::clearance(double x, double y, double z, bool forProbe) const
 
 bool VirtualCnc::travel(double x, double y, double z, bool forProbe)
 {
+    if (!forProbe && spindle_ && probe_ == VirtualProbe::Tool) {
+        mx_ = x, my_ = y, mz_ = z;   // cortando
+        return false;
+    }
     const double sx = mx_, sy = my_, sz = mz_;
     const double L = std::sqrt((x - sx) * (x - sx) + (y - sy) * (y - sy) + (z - sz) * (z - sz));
     if (L < 1e-12)
@@ -252,7 +257,7 @@ std::string VirtualCnc::execute(const std::string &raw, bool &ok)
         case 'F': w.hasF = true, w.f = v; break;
         case 'L': w.hasL = true, w.l = v; break;
         case 'P': w.hasP = true, w.p = v; break;
-        case 'M': w.hasM = true; break;
+        case 'M': w.hasM = true, w.m.push_back(v); break;
         default: break;
         }
         i = j;
@@ -329,6 +334,13 @@ std::string VirtualCnc::execute(const std::string &raw, bool &ok)
             return "ALARM:5 (la sonda no tocó nada en el recorrido)";
         }
         return prb + "\nok";
+    }
+    for (double mv : w.m) {
+        const long mc = std::lround(mv);
+        if (mc == 3 || mc == 4)
+            spindle_ = true;
+        if (mc == 5 || mc == 2 || mc == 30)
+            spindle_ = false;
     }
     if (w.hasG(0))
         motion_ = 0;

@@ -4,15 +4,15 @@
 // Uso:  Adza_pcb_studio [archivos o ZIP a importar...]
 // Opciones de prueba (sin interfaz interactiva, para verificación automática):
 //   --captura <archivo.png>   guarda una captura de la ventana tras importar y sale
-//   --pestana <n>             pestaña a mostrar en la captura (0-5; 8 = herramientas; 9 = máquinas;
+//   --pestana <n>             pestaña a mostrar en la captura (0-4; 8 = herramientas; 9 = máquinas;
 //                             10 = ventana de cambio de herramienta; 11 = lista de seguridad)
 //   --vista <s>               superior | inferior | 3d (previsualización)
 //   --demo-operaciones <tipos> crea y genera una secuencia antes de la captura,
 //                             p. ej. "aislamiento,perforacion,contorno" (también vaciado, laser, pausa)
 //   --exportar <carpeta>      con --demo-operaciones: guarda el G-code generado en la carpeta
-//   --momento <0..1>          con --pestana 4: instante de la simulación para la captura
-//   --archivo <n>             con --pestana 4: archivo del trabajo (0 = primero)
-//   --seguir                  con --pestana 4: cámara siguiendo la herramienta
+//   --momento <0..1>          con --pestana 3: instante de la simulación para la captura
+//   --archivo <n>             con --pestana 3: archivo del trabajo (0 = primero)
+//   --seguir                  con --pestana 3: cámara siguiendo la herramienta
 #include "ui/MainWindow.h"
 #include "ui/PcbViewer.h"
 #include "services/ProjectModel.h"

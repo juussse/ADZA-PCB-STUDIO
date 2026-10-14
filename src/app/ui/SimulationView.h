@@ -30,6 +30,7 @@
 class QTimer;
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -76,6 +77,33 @@ public:
         interactive_ = on;
         update();
     }
+    /// Modo «en vivo» (pestaña Control CNC): la herramienta está donde la dejó
+    /// el envío del G-code (o los movimientos manuales), no en un instante de
+    /// la simulación. Sin arranque de material; lo ya enviado se resalta.
+    void setLive(bool on);
+    /// Cara que se dibuja cuando no hay programa cargado.
+    void setDefaultSide(board::MachiningSide s)
+    {
+        if (defaultSide_ != s) {
+            defaultSide_ = s;
+            rebuildBase();
+            update();
+        }
+    }
+    board::MachiningSide defaultSide() const { return defaultSide_; }
+    bool isLive() const { return live_; }
+    void setLivePosition(const cam::Point3 &p, size_t completedMoves, bool spindleOn);
+    const cam::Point3 &livePosition() const { return livePos_; }
+    /// Capa extra (calibración): `map` pasa de X Y de trabajo (Z = 0) a píxeles.
+    using Overlay = std::function<void(QPainter &, const std::function<bool(double, double, QPointF &)> &map, double pxPerMm)>;
+    void setOverlay(Overlay o)
+    {
+        overlay_ = std::move(o);
+        update();
+    }
+    /// Planta centrada en la herramienta a esta escala (px/mm); 0 = vista normal.
+    void setToolZoom(double pxPerMm);
+    double toolZoom() const { return toolZoom_; }
     /// Factor de detalle de la zona a la vista (1 = resolución normal; 2 o 4 = celdas más finas).
     int detailFactor() const { return detail_.valid ? detail_.k : 1; }
     bool materialRemoval() const { return removal_; }
@@ -187,6 +215,15 @@ private:
     QImage lines_, done_;
     size_t doneCount_ = 0;
     bool linesDirty_ = true;
+
+    // En vivo
+    bool live_ = false;
+    board::MachiningSide defaultSide_ = board::MachiningSide::Top;
+    cam::Point3 livePos_{};
+    size_t liveCompleted_ = 0;
+    bool liveOn_ = false;
+    Overlay overlay_;
+    double toolZoom_ = 0;
 
     enum class Drag { None, Pan, Orbit } drag_ = Drag::None;
     QPoint last_;

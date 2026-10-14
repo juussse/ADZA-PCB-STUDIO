@@ -37,7 +37,7 @@ class ProjectModel;
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
-    enum Tab { TabProject = 0, TabPreview, TabOperations, TabCalibration, TabSimulation, TabCnc };
+    enum Tab { TabProject = 0, TabPreview, TabOperations, TabSimulation, TabCnc };
 
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override;
@@ -59,7 +59,7 @@ public:
     ProjectModel *model() const { return model_; }
     OperationsPage *operationsPage() const { return opsPage_; }
     SimulationPage *simulationPage() const { return simPage_; }
-    CalibrationPage *calibrationPage() const { return calibPage_; }
+    CalibrationPage *calibrationPage() const;
     CncPage *cncPage() const { return cncPage_; }
 
 signals:
@@ -74,7 +74,6 @@ private:
     QWidget *buildProjectPage();
     QWidget *buildPreviewPage();
     QWidget *buildPlaceholder(const QString &title, const QString &stage, const QString &body);
-    QWidget *buildCalibrationPage();
     QWidget *buildOperationsPage();
     void refreshToolSummary();
     void openToolLibrary();
@@ -106,7 +105,6 @@ private:
     QTreeWidget *toolSummary_ = nullptr;
     OperationsPage *opsPage_ = nullptr;
     SimulationPage *simPage_ = nullptr;
-    CalibrationPage *calibPage_ = nullptr;
     CncPage *cncPage_ = nullptr;
     DesignTransformPanel *transformPanel_ = nullptr;
     QAction *actViewTop_ = nullptr;

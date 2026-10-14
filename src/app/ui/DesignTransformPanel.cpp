@@ -108,7 +108,7 @@ DesignTransformPanel::DesignTransformPanel(ProjectModel *model, QWidget *parent)
     lock_->setObjectName(QStringLiteral("bloquearColocacion"));
     lock_->setToolTip(QStringLiteral(
         "Una vez mecanizada la primera operación, el diseño no debe moverse: cualquier corrección\n"
-        "posterior se hace en Calibración, midiendo la placa real con la sonda (registro)."));
+        "posterior se hace en Control CNC → Calibración, midiendo la placa real con la sonda (registro)."));
     v->addWidget(lock_);
     state_ = new QLabel;
     state_->setWordWrap(true);

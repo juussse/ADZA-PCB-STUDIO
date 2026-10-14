@@ -10,6 +10,7 @@ add_library(adza_app_services STATIC
     services/ToolpathGraphics.h     services/ToolpathGraphics.cpp
     services/GcodeExport.h          services/GcodeExport.cpp
     services/MachineLink.h          services/MachineLink.cpp
+    services/JobSender.h            services/JobSender.cpp
 )
 target_include_directories(adza_app_services PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(adza_app_services PUBLIC adza_core miniz Qt6::Core Qt6::Gui)

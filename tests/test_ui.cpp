@@ -17,6 +17,7 @@
 #include "ui/ViewCube.h"
 #include "ui/CalibrationPage.h"
 #include "ui/CncPage.h"
+#include "services/JobSender.h"
 #include "ui/Render3D.h"
 #include "services/MachineLink.h"
 #include "gcode/GcodeProgram.h"
@@ -645,8 +646,10 @@ TEST_CASE("Etapa F: calibración en la máquina simulada y correcciones del G-co
     REQUIRE(cal);
     REQUIRE(cnc);
     auto *tabs = w.findChild<QTabWidget *>();
-    CHECK(tabs->widget(MainWindow::TabCalibration) == cal);
+    // La calibración está dentro de la pestaña Control CNC (como Candle: una sola vista de la máquina)
     CHECK(tabs->widget(MainWindow::TabCnc) == cnc);
+    CHECK(cnc->isAncestorOf(cal));
+    CHECK(tabs->count() == 5);
     cal->setSide(board::MachiningSide::Bottom);
 
     // Fiduciales anchos sugeridos y su operación, al principio de la secuencia
@@ -697,7 +700,7 @@ TEST_CASE("Etapa F: calibración en la máquina simulada y correcciones del G-co
     CHECK(w.findChild<QCheckBox *>("ampliarHerramienta")->isChecked());
     REQUIRE(cal->assignFiducial(0));
     CHECK(m->calibration().side(board::MachiningSide::Bottom).fiducialFit.maxResidual < 0.05);
-    cal->view()->grab();
+    cnc->visualizer()->grab();
     // De vuelta a los anchos: la operación de taladrado queda desactualizada y se regenera
     cal->setFiducialKind(board::FiducialKind::Wide);
     CHECK(m->operation(0).status == OpStatus::Stale);
@@ -750,6 +753,57 @@ TEST_CASE("Etapa F: calibración en la máquina simulada y correcciones del G-co
     popup::setCriticalAutoAnswer(false);
     cnc->setHeightMapEnabled(true);
     w.grab();
+
+    // Envío del trabajo (corregido) a la máquina simulada, línea a línea
+    REQUIRE(cnc->loadProjectJob());
+    auto *sender = cnc->sender();
+    REQUIRE(sender->fileCount() == 2);                    // fiduciales (fresa) + aislamiento (fresa en V)
+    CHECK(sender->file(0).text.find("ADZA CORRECCIONES APLICADAS") != std::string::npos);
+    CHECK(sender->rows().size() > 20);
+    int changes = 0;
+    cnc->setToolChangeHandler([&](ToolChangeDialog &d) {
+        ++changes;
+        d.raiseToToolChange();
+        d.jog(6, 6, 0);                                    // al punto de referencia del mapa (sobre el cobre)
+        auto *link = cnc->machineLink();
+        d.setJogStep(1.0);
+        while (link->tipGap() > 4.0)
+            d.jog(0, 0, -d.jogStep());
+        CHECK(d.probeZ());
+        return d.tryContinue();
+    });
+    cnc->setSimulationSpeed(1000);
+    REQUIRE(cnc->startJob());
+    CHECK(sender->busy());
+    for (int k = 0; k < 600 && sender->state() != JobSender::State::Finished && sender->state() != JobSender::State::Error; ++k) {
+        QEventLoop run;
+        QTimer::singleShot(20, &run, &QEventLoop::quit);
+        run.exec();
+    }
+    INFO(sender->lastError().toStdString());
+    REQUIRE(sender->state() == JobSender::State::Finished);
+    CHECK(changes == 1);
+    CHECK(sender->currentFile() == 1);
+    for (const auto &r : sender->rows())
+        CHECK(r.state == SenderRow::Done);
+    // El visualizador muestra la herramienta donde terminó el programa
+    const auto end = sender->position();
+    CHECK(cnc->visualizer()->livePosition().x == doctest::Approx(end.x));
+    CHECK(cnc->visualizer()->isLive());
+    cnc->visualizer()->grab();
+    // Consola: una orden manual y su respuesta
+    cnc->sendConsole("$#");
+    CHECK(cnc->consoleText().contains("[G54:"));
+    // Pausa y detención a mitad de un archivo
+    sender->showFile(0);
+    cnc->setSimulationSpeed(1);
+    REQUIRE(cnc->startJob());
+    cnc->pauseOrResume();
+    CHECK(sender->state() == JobSender::State::Paused);
+    cnc->pauseOrResume();
+    CHECK(sender->state() == JobSender::State::Running);
+    cnc->stopJob();
+    CHECK(sender->state() == JobSender::State::Stopped);
 
     // El proyecto guarda la calibración
     const QString path = tmp.path() + "/calib.adza";

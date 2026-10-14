@@ -73,6 +73,9 @@ public:
     VirtualProbe probeKind() const { return probe_; }
     double ballRadius() const { return radius_; }
     void setContactPlate(double t) { plate_ = t; }
+    /// Husillo (o láser) encendido con la herramienta de corte: los movimientos
+    /// atraviesan el material (se corta; no se simula el arranque).
+    bool spindleOn() const { return spindle_; }
 
     /// Z de máquina del cobre en (x, y) de máquina (sin mirar agujeros ni bordes).
     double copperZ(double x, double y) const;
@@ -106,6 +109,7 @@ private:
     double extra_ = 0, radius_ = 0, plate_ = 0;
     VirtualProbe probe_ = VirtualProbe::Tool;
     bool relative_ = false, alarm_ = false;
+    bool spindle_ = false;   ///< husillo en marcha: la herramienta corta (sin choques)
     int motion_ = 0;    ///< 0 = G0, 1 = G1
 };
 
