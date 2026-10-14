@@ -79,41 +79,79 @@ void paint(QPainter &p, const OrbitCamera &cam, const QRectF &a)
     basis(cam, r, u, f);
     p.save();
     p.setRenderHint(QPainter::Antialiasing, true);
-    // Caras visibles (normal hacia la cámara), de atrás adelante
-    std::vector<int> order;
+    p.setRenderHint(QPainter::TextAntialiasing, true);
+
+    // Primitivas ordenadas por profundidad (de la más lejana a la más cercana):
+    // caras visibles y los ejes troceados, para que el cubo tape lo que queda
+    // detrás de él y los ejes que pasan por delante se vean encima.
+    struct Prim {
+        double depth;       // mayor = más lejos
+        int face = -1;      // índice de cara, o -1 = trozo de eje
+        V a{}, b{};
+        QColor color;
+    };
+    std::vector<Prim> prims;
     for (int k = 0; k < 6; ++k)
         if (dot(kFaces[k].n, f) < -0.02)
-            order.push_back(k);
-    std::sort(order.begin(), order.end(), [&](int x, int y) { return dot(kFaces[x].n, f) > dot(kFaces[y].n, f); });
-    QFont font = p.font();
-    font.setPixelSize(10);
-    font.setBold(true);
-    p.setFont(font);
-    for (int k : order) {
-        QPolygonF poly;
-        for (int i : kFaces[k].idx)
-            poly << proj(kVerts[i], r, u, a);
-        const double light = 0.55 + 0.45 * -dot(kFaces[k].n, f);
-        const QColor c = QColor::fromRgbF(0.80 * light, 0.84 * light, 0.90 * light, 0.92);
-        p.setPen(QPen(QColor(60, 66, 76), 1));
-        p.setBrush(c);
-        p.drawPolygon(poly);
-        if (-dot(kFaces[k].n, f) > 0.35) {
-            p.setPen(QColor(30, 34, 40));
-            p.drawText(poly.boundingRect(), Qt::AlignCenter, QString::fromUtf8(kFaces[k].label));
+            prims.push_back({dot(kFaces[k].n, f) * 1.0, k, {}, {}, {}});   // centro de la cara = normal
+    const V o{-1.0, -1.0, -1.0};
+    const struct {
+        V d;
+        QColor c;
+    } axes[] = {{{1, 0, 0}, QColor(230, 70, 70)}, {{0, 1, 0}, QColor(70, 200, 90)}, {{0, 0, 1}, QColor(80, 140, 255)}};
+    const int pieces = 10;
+    const double len = 2.6;   // los ejes salen del vértice (−1,−1,−1) y recorren la arista
+    for (const auto &ax : axes)
+        for (int k = 0; k < pieces; ++k) {
+            const double t0 = len * k / pieces, t1 = len * (k + 1) / pieces;
+            const V pa{o.x + ax.d.x * t0, o.y + ax.d.y * t0, o.z + ax.d.z * t0};
+            const V pb{o.x + ax.d.x * t1, o.y + ax.d.y * t1, o.z + ax.d.z * t1};
+            const V mid{(pa.x + pb.x) / 2, (pa.y + pb.y) / 2, (pa.z + pb.z) / 2};
+            // Las aristas del cubo coinciden con las caras: un poco hacia delante
+            prims.push_back({dot(mid, f) - 0.02, -1, pa, pb, ax.c});
         }
+    std::sort(prims.begin(), prims.end(), [](const Prim &x, const Prim &y) { return x.depth > y.depth; });
+
+    QFont font = p.font();
+    font.setPixelSize(22);
+    font.setBold(true);
+    for (const Prim &pr : prims) {
+        if (pr.face < 0) {
+            p.setPen(QPen(pr.color, 2.2, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(proj(pr.a, r, u, a), proj(pr.b, r, u, a));
+            continue;
+        }
+        const Face &fc = kFaces[pr.face];
+        QPolygonF poly;
+        for (int i : fc.idx)
+            poly << proj(kVerts[i], r, u, a);
+        const double facing = -dot(fc.n, f);
+        const double light = 0.55 + 0.45 * facing;
+        p.setPen(QPen(QColor(60, 66, 76), 1));
+        p.setBrush(QColor::fromRgbF(0.80 * light, 0.84 * light, 0.90 * light, 0.95));
+        p.drawPolygon(poly);
+        if (facing < 0.12)
+            continue;
+        // Texto «pegado» a la cara: se dibuja en un cuadrado de 100×100 y se
+        // proyecta sobre el cuadrilátero de la cara (sigue su perspectiva).
+        QPolygonF square;
+        square << QPointF(0, 0) << QPointF(100, 0) << QPointF(100, 100) << QPointF(0, 100);
+        // Orden de los vértices para que el texto quede derecho: arriba-izquierda,
+        // arriba-derecha, abajo-derecha, abajo-izquierda vistos desde fuera.
+        QPolygonF q;
+        q << poly[3] << poly[2] << poly[1] << poly[0];
+        QTransform tr;
+        if (!QTransform::quadToQuad(square, q, tr))
+            continue;
+        p.save();
+        p.setTransform(tr, true);
+        p.setFont(font);
+        QColor tc(30, 34, 40);
+        tc.setAlphaF(std::clamp((facing - 0.12) * 3, 0.0, 1.0));
+        p.setPen(tc);
+        p.drawText(QRectF(0, 0, 100, 100), Qt::AlignCenter, QString::fromUtf8(fc.label));
+        p.restore();
     }
-    // Ejes
-    const QPointF o = proj({-1.25, -1.25, -1.25}, r, u, a);
-    auto axis = [&](V d, QColor c, const char *t) {
-        const QPointF e = proj({-1.25 + d.x * 0.9, -1.25 + d.y * 0.9, -1.25 + d.z * 0.9}, r, u, a);
-        p.setPen(QPen(c, 2));
-        p.drawLine(o, e);
-        p.drawText(e + QPointF(2, -2), QString::fromLatin1(t));
-    };
-    axis({1, 0, 0}, QColor(230, 70, 70), "X");
-    axis({0, 1, 0}, QColor(70, 200, 90), "Y");
-    axis({0, 0, 1}, QColor(80, 140, 255), "Z");
     p.restore();
 }
 

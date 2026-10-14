@@ -306,3 +306,13 @@ En la placa Ruthie salen 7 archivos (aislamiento, 5 de perforación y contorno) 
 | `adza_core_tests` | 80 | ✅ (2 nuevos: ancho de la ranura en V, fresa recta, broca que atraviesa, láser, movimientos en el aire) |
 | `adza_app_tests` | 12 | ✅ |
 | `adza_ui_tests` | 6 | ✅ (clic en la casilla; material mecanizado y restaurado al volver atrás; 3D con cámara que sigue; cubo de orientación) |
+
+### Correcciones E.2.1
+
+* **Cubo de orientación:** los rótulos se dibujan sobre cada cara, con su perspectiva. Los ejes se trocean y se ordenan por profundidad junto con las caras, así que el cubo tapa lo que queda detrás.
+* **Herramienta tapada por la placa:**
+  * cada tramo de la herramienta se divide en los planos de la placa;
+  * si la placa queda entre la cámara y ese tramo (prueba de intersección del rayo con la caja de la placa), se recorta por la silueta de la placa;
+  * así, la parte de la broca o de la fresa dentro del material ya no se ve, y desde abajo la placa tapa la herramienta.
+* Sin costuras entre los mosaicos de la textura con la cámara cercana.
+* **Limitación:** QPainter no tiene búfer de profundidad. La ocultación es por piezas (correcta en los casos normales), no por píxel; la solución completa es el dibujo por GPU (ver la propuesta en la conversación).

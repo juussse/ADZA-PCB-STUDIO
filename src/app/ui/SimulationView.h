@@ -68,6 +68,14 @@ public:
     /// Mapa de alturas de una cara (pruebas y diagnóstico).
     const sim::HeightMap &heightMap(board::MachiningSide s) const { return cur_[idx(s)]; }
     const OrbitCamera &camera() const { return cam_; }
+    /// Orienta la cámara 3D (giro y elevación en grados).
+    void setCameraAngles(double yawDeg, double pitchDeg)
+    {
+        cam_.yawDeg = yawDeg;
+        cam_.pitchDeg = pitchDeg;
+        userMoved_ = true;
+        invalidateLines();
+    }
 
 public slots:
     void fit();
