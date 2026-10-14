@@ -16,6 +16,20 @@ bool g_auto = false;
 bool g_criticalAuto = false;
 }
 void setCriticalAutoAnswer(bool proceed) { g_criticalAuto = proceed; }
+int choice(QWidget *parent, const QString &title, const QString &text, const QStringList &options, int autoAnswer)
+{
+    lastMessages() << title + QStringLiteral(": ") + text;
+    if (g_auto)
+        return autoAnswer;
+    QMessageBox box(QMessageBox::Warning, title, text, QMessageBox::NoButton, parent);
+    QList<QAbstractButton *> buttons;
+    for (int i = 0; i < options.size(); ++i)
+        buttons << box.addButton(options[i], i + 1 == options.size() ? QMessageBox::RejectRole : QMessageBox::AcceptRole);
+    if (!buttons.isEmpty())
+        box.setDefaultButton(qobject_cast<QPushButton *>(buttons.first()));
+    box.exec();
+    return static_cast<int>(buttons.indexOf(box.clickedButton()));
+}
 bool critical(QWidget *parent, const QString &title, const QString &text, int autoAnswer)
 {
     lastMessages() << QStringLiteral("CRÍTICO ") + title + QStringLiteral(": ") + text;

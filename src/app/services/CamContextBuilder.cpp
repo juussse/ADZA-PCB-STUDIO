@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "CamContextBuilder.h"
 
+#include <cmath>
+
 namespace adza::app {
 
 using layers::LayerFunction;
@@ -22,6 +24,41 @@ geo::Paths outlineRegionFrom(const gerber::GerberLayer &g, int *openChains)
     if (strokes.empty() && !g.darkArea.empty())
         return g.darkArea;
     return {};
+}
+
+std::vector<cam::Hole> placedHoles(const ProjectModel &model)
+{
+    std::vector<cam::Hole> out;
+    const auto T = model.placement().transform();
+    const bool identity = model.placement().isIdentity();
+    for (int i = 0; i < model.count(); ++i) {
+        const auto &l = model.at(i);
+        if (!model.isFabricated(i) || !l.source.drill)
+            continue;
+        if (l.function != LayerFunction::Drill && l.function != LayerFunction::DrillPlated
+            && l.function != LayerFunction::DrillNonPlated)
+            continue;
+        const auto &d = *l.source.drill;
+        auto dia = [&](int tool) {
+            auto it = d.tools.find(tool);
+            return it == d.tools.end() ? 0.0 : it->second.diameter;
+        };
+        for (const auto &h : d.hits)
+            out.push_back({identity ? h.position : T.apply(h.position), dia(h.tool), 0});
+        for (const auto &s : d.slotPaths) {
+            const double w = dia(s.tool);
+            const auto path = identity ? s.path : T.apply(s.path);
+            for (size_t k = 0; k + 1 < path.size(); ++k) {
+                const double len = std::hypot(path[k + 1].x - path[k].x, path[k + 1].y - path[k].y);
+                const int n = std::max(1, static_cast<int>(std::ceil(len / std::max(0.2, w / 2))));
+                for (int q = 0; q <= n; ++q)
+                    out.push_back({geo::Point(path[k].x + (path[k + 1].x - path[k].x) * q / n,
+                                              path[k].y + (path[k + 1].y - path[k].y) * q / n),
+                                   w, 0});
+            }
+        }
+    }
+    return out;
 }
 
 CamInputs buildCamContext(const ProjectModel &model, const machine::MachineProfile &machine,

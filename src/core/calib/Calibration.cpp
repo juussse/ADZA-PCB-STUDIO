@@ -118,6 +118,70 @@ bool HeightGrid::covers(double minX, double minY, double maxX, double maxY, doub
 }
 
 // ---------------------------------------------------------------------------
+std::vector<int> gridHoleConflicts(const GridSpec &g, const std::vector<HoleMark> &holes, double clearance)
+{
+    std::vector<int> out;
+    for (int j = 0; j < g.ny; ++j)
+        for (int i = 0; i < g.nx; ++i) {
+            const double x = g.px(i), y = g.py(j);
+            for (const auto &h : holes)
+                if (std::hypot(x - h.x, y - h.y) < h.r + clearance) {
+                    out.push_back(j * g.nx + i);
+                    break;
+                }
+        }
+    return out;
+}
+
+bool adjustGridAvoidingHoles(GridSpec &g, const std::vector<HoleMark> &holes, double clearance, const geo::BBox &limit,
+                             double maxStretch)
+{
+    if (gridHoleConflicts(g, holes, clearance).empty())
+        return true;
+    // Variantes de cada eje por separado (más puntos, bordes movidos), de menor
+    // a mayor cambio; después se combinan en ese orden.
+    struct Axis {
+        double a, b;
+        int n;
+        double cost;
+    };
+    auto variants = [&](double a, double b, int n, double lo, double hi) {
+        std::vector<Axis> v;
+        const double step = 0.25;
+        const int k = static_cast<int>(std::round(maxStretch / step));
+        for (int dn = 0; dn <= 6; ++dn)
+            for (int da = -k; da <= k; ++da)
+                for (int db = -k; db <= k; ++db) {
+                    const double na = a + da * step, nb = b + db * step;
+                    if (na < lo - 1e-9 || nb > hi + 1e-9 || nb - na < 1)
+                        continue;
+                    v.push_back({na, nb, n + dn, dn * 1.0 + (std::fabs(da) + std::fabs(db)) * step * 0.6});
+                }
+        std::stable_sort(v.begin(), v.end(), [](const Axis &p, const Axis &q) { return p.cost < q.cost; });
+        return v;
+    };
+    const auto vx = variants(g.x0, g.x1, g.nx, limit.valid ? limit.minX : -1e9, limit.valid ? limit.maxX : 1e9);
+    const auto vy = variants(g.y0, g.y1, g.ny, limit.valid ? limit.minY : -1e9, limit.valid ? limit.maxY : 1e9);
+    long checks = 0;
+    const size_t maxSum = vx.size() + vy.size();
+    for (size_t sum = 0; sum < maxSum && checks < 400000; ++sum)
+        for (size_t i = 0; i <= sum && i < vx.size(); ++i) {
+            const size_t j = sum - i;
+            if (j >= vy.size())
+                continue;
+            GridSpec c = g;
+            c.x0 = vx[i].a, c.x1 = vx[i].b, c.nx = vx[i].n;
+            c.y0 = vy[j].a, c.y1 = vy[j].b, c.ny = vy[j].n;
+            ++checks;
+            if (gridHoleConflicts(c, holes, clearance).empty()) {
+                g = c;
+                return true;
+            }
+        }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
 RigidFit fitRigid(const std::vector<geo::Point> &nominal, const std::vector<geo::Point> &real)
 {
     RigidFit f;

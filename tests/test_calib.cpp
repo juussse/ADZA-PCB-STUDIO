@@ -447,3 +447,31 @@ TEST_CASE("Rutina: fiduciales con la predicción casi en la pared (retroceso lim
         meas[i] = {true, r.cx, r.cy, true, r.diameter};
     }
 }
+
+TEST_CASE("Mapa de alturas: puntos sobre taladros y reajuste automático")
+{
+    calib::GridSpec g;
+    g.x0 = 1, g.y0 = 1, g.x1 = 41, g.y1 = 31;
+    g.nx = 5, g.ny = 4;                                     // puntos cada 10 mm en X
+    // Un taladro justo en el punto (2, 1) y otro en (4, 3)
+    std::vector<calib::HoleMark> holes = {{g.px(2), g.py(1), 0.4}, {g.px(4), g.py(3), 0.5}, {7.3, 22.0, 0.4}};
+    auto c = calib::gridHoleConflicts(g, holes, 0.3);
+    REQUIRE(c.size() == 2);
+    CHECK(c[0] == 1 * 5 + 2);
+    CHECK(c[1] == 3 * 5 + 4);
+    geo::BBox lim;
+    lim.extend(geo::Point(1.0, 1.0));
+    lim.extend(geo::Point(41.0, 31.0));
+    calib::GridSpec a = g;
+    REQUIRE(calib::adjustGridAvoidingHoles(a, holes, 0.3, lim));
+    CHECK(calib::gridHoleConflicts(a, holes, 0.3).empty());
+    CHECK(a.x0 >= 1 - 1e-9);
+    CHECK(a.x1 <= 41 + 1e-9);
+    CHECK(a.nx >= g.nx);
+    CHECK(a.ny >= g.ny);
+    // Sin agujeros no cambia nada
+    calib::GridSpec b = g;
+    REQUIRE(calib::adjustGridAvoidingHoles(b, {}, 0.3, lim));
+    CHECK(b.nx == g.nx);
+    CHECK(b.x1 == g.x1);
+}

@@ -287,3 +287,49 @@ Prueba de interfaz nueva («Etapa F»), todo en la máquina simulada:
   * la consola responde a `$#`;
   * pausa, reanudación y detención a mitad de archivo.
 * Resultado: núcleo 90 casos, servicios 12, interfaz 8, todos ✅ (versiones optimizada y de depuración).
+
+## 10. Actualización F.2 (v0.6.2): vista del mapa, ajuste a la placa y taladros
+
+### Vista del mapa de alturas
+
+* **«Vista del mapa»** (en Calibración → Mapa de alturas):
+  * **Colores:** la malla interpolada coloreada por altura.
+  * **Relieve:** malla de alambre de la superficie interpolada con las alturas **exageradas**, para ver crestas y
+    valles. Las líneas son más claras en las crestas. En 3D cada punto medido tiene una varilla hasta el cobre; en
+    planta se ve en perspectiva oblicua.
+  * **Solo los puntos.**
+* **Exageración:** automática (el desnivel medido se ve de unos 3 mm, entre ×20 y ×3000) o la que se indique.
+* **Puntos medidos:** finos y de un solo color (rojo). Los que no tocaron el cobre se ven huecos; el punto de
+  referencia, con un anillo. El valor de cada punto solo aparece al acercarse.
+* **Rejilla prevista** antes de medir: puntos grises pequeños.
+
+### Ajustar a la placa
+
+* **«Ajustar a la placa»** pone la zona del mapa sobre la **placa completa**, 1 mm dentro del borde, para que el mapa
+  abarque todo el G-code.
+* Si la placa ya está alineada (fiduciales o bordes), usa su **posición real** y recorta lo que sobresale por el giro.
+* Mantiene la separación entre puntos.
+
+### Puntos sobre taladros
+
+* Antes de medir se comprueba si algún punto cae sobre un **taladro** (Excellon, incluidas las ranuras) o un
+  **fiducial**:
+  * en la posición real si la placa está alineada;
+  * margen: 0,3 mm con la sonda de continuidad, o el radio de la bola + 0,2 mm con la 3D.
+* Esos puntos se marcan con **✕ naranja** en la vista mientras se ajusta la rejilla.
+* Al pulsar «Medir» con puntos sobre agujeros aparece un aviso con tres opciones:
+  * **Reajustar los puntos:** busca la rejilla más parecida sin conflictos, con hasta 6 puntos más por eje y/o los
+    bordes movidos hasta 3 mm (más ancha o más estrecha), sin salir de la placa.
+  * **Ignorar:** por ejemplo, si los taladros aún no están hechos.
+  * **Cancelar.**
+* Es útil en doble cara: se taladra, se metalizan los agujeros, se vuelve a montar la placa y se repite el mapa.
+
+### Pruebas
+
+* **Núcleo:** detección de los puntos sobre agujeros y reajuste (sin conflictos, dentro del límite, sin cambios si no
+  hay agujeros).
+* **Interfaz:**
+  * «Ajustar a la placa» da la zona de 1 mm a W−1 / H−1;
+  * una rejilla con tres puntos sobre los fiduciales avisa, se reajusta sola y se mide;
+  * las tres vistas se dibujan en planta y en 3D.
+* Resultado: núcleo 91 casos, servicios 12, interfaz 8, todos ✅.

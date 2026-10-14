@@ -156,8 +156,8 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         view_->setObjectName(QStringLiteral("visualizadorCnc"));
         view_->setLive(true);
         view_->setShowPaths(true);
-        view_->setOverlay([this](QPainter &p, const std::function<bool(double, double, QPointF &)> &map, double ppm) {
-            calib_->paintOverlay(p, map, ppm);
+        view_->setOverlay([this](QPainter &p, const SimulationView::MapFn &map, double ppm, bool threeD) {
+            calib_->paintOverlay(p, map, ppm, threeD);
         });
         v->addWidget(view_, 1);
         leftSplit->addWidget(w);

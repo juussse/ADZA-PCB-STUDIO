@@ -46,6 +46,9 @@ void warning(QWidget *parent, const QString &title, const QString &text);
 /// Pregunta Sí/No. `defaultYes` es el botón por defecto; `autoAnswer` la
 /// respuesta en modo automático (-1 = la del botón por defecto).
 bool question(QWidget *parent, const QString &title, const QString &text, bool defaultYes = false, int autoAnswer = -1);
+/// Pregunta con varias opciones (botones); devuelve el índice elegido o -1 si
+/// se cierra. En modo automático devuelve `autoAnswer`.
+int choice(QWidget *parent, const QString &title, const QString &text, const QStringList &options, int autoAnswer = 0);
 /// Advertencia crítica: «Continuar de todos modos» o «Cancelar» (por defecto).
 /// En modo automático responde `autoAnswer` (-1 = cancelar).
 bool critical(QWidget *parent, const QString &title, const QString &text, int autoAnswer = -1);

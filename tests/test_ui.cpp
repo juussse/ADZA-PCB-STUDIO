@@ -671,7 +671,36 @@ TEST_CASE("Etapa F: calibración en la máquina simulada y correcciones del G-co
 
     // 1) Mapa de alturas con la sonda de continuidad
     cal->selectProbe(0);
+    // «Ajustar a la placa»: la zona cubre la placa completa (1 mm dentro del borde)
+    cal->fitHeightMapToBoard();
+    {
+        const auto g = cal->heightMapGrid();
+        CHECK(g.x0 == doctest::Approx(1));
+        CHECK(g.y0 == doctest::Approx(1));
+        CHECK(g.x1 == doctest::Approx(m->board().stockWidth - 1));
+        CHECK(g.y1 == doctest::Approx(m->board().stockHeight - 1));
+    }
+    // Rejilla con tres esquinas sobre los fiduciales: aviso y reajuste automático
+    {
+        calib::GridSpec g;
+        g.x0 = 3, g.y0 = 3, g.x1 = m->board().stockWidth - 3, g.y1 = m->board().stockHeight - 3;
+        g.nx = 5, g.ny = 4;
+        cal->setHeightMapGrid(g);
+        CHECK(cal->heightMapHoleConflicts().size() == 3);
+    }
+    popup::lastMessages().clear();
     REQUIRE(cal->measureHeightMap());
+    CHECK(popup::lastMessages().join("\n").contains("Puntos sobre taladros"));
+    CHECK(cal->heightMapHoleConflicts().empty());
+    // Vistas del mapa: colores, relieve exagerado (planta y 3D) y solo puntos
+    cal->setHeightMapView(CalibrationPage::HeightView::Relief);
+    cnc->visualizer()->grab();
+    cnc->visualizer()->setMode(SimulationView::Mode::ThreeD);
+    cnc->visualizer()->grab();
+    cnc->visualizer()->setMode(SimulationView::Mode::Plan);
+    cal->setHeightMapView(CalibrationPage::HeightView::Points);
+    cnc->visualizer()->grab();
+    cal->setHeightMapView(CalibrationPage::HeightView::Colors);
     const auto &hm = m->calibration().side(board::MachiningSide::Bottom).heightMap;
     REQUIRE(hm.measured());
     CHECK(hm.maxZ() - hm.minZ() > 0.01);          // la placa simulada no es plana

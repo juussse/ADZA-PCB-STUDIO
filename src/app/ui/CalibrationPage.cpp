@@ -5,6 +5,7 @@
 #include "board/Placement.h"
 #include "gcode/GcodeProgram.h"
 #include "machine/GrblCommands.h"
+#include "services/CamContextBuilder.h"
 #include "services/MachineLink.h"
 #include "services/ProjectModel.h"
 
@@ -150,7 +151,32 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Simulat
         hBelow_ = spin(0.2, 1.3, 1.0, 2);
         f->addRow(QStringLiteral("Altura entre puntos:"), hClear_);
         f->addRow(QStringLiteral("Buscar hasta (bajo la ref.):"), hBelow_);
+        hView_ = new QComboBox;
+        hView_->setObjectName(QStringLiteral("vistaMapa"));
+        hView_->addItems({QStringLiteral("Colores"), QStringLiteral("Relieve (alturas exageradas)"), QStringLiteral("Solo los puntos")});
+        hExag_ = spin(0, 5000, 0, 0, QString());
+        hExag_->setObjectName(QStringLiteral("exageracionMapa"));
+        hExag_->setPrefix(QStringLiteral("×"));
+        hExag_->setSpecialValueText(QStringLiteral("automática"));
+        hExag_->setSingleStep(50);
+        auto *rv = new QHBoxLayout;
+        rv->addWidget(hView_, 1);
+        rv->addWidget(new QLabel(QStringLiteral("Exageración:")));
+        rv->addWidget(hExag_);
+        f->addRow(QStringLiteral("Vista del mapa:"), rv);
         v->addLayout(f);
+        auto *bBoard = new QPushButton(QStringLiteral("Ajustar a la placa"));
+        bBoard->setObjectName(QStringLiteral("ajustarMapaPlaca"));
+        bBoard->setToolTip(QStringLiteral("La zona cubre la placa completa (1 mm dentro del borde), en su posición real si ya "
+                                          "se alineó: así el mapa abarca todo el G-code"));
+        connect(bBoard, &QPushButton::clicked, this, &CalibrationPage::fitHeightMapToBoard);
+        v->addWidget(bBoard);
+        for (auto *sp : {hx0_, hy0_, hx1_, hy1_})
+            connect(sp, &QDoubleSpinBox::valueChanged, this, [this] { updatePlan(); });
+        for (auto *sp : {hnx_, hny_})
+            connect(sp, &QSpinBox::valueChanged, this, [this] { updatePlan(); });
+        connect(hView_, &QComboBox::currentIndexChanged, this, [this] { emit overlayChanged(); });
+        connect(hExag_, &QDoubleSpinBox::valueChanged, this, [this] { emit overlayChanged(); });
         auto *bArea = new QPushButton(QStringLiteral("Zona de las trayectorias de esta cara"));
         connect(bArea, &QPushButton::clicked, this, [this] {
             const auto T = board::machiningTransform(model_->board(), side());
@@ -322,6 +348,9 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Simulat
         resetSimulatedBoard();
         refresh();
     });
+    connect(probe_, &QComboBox::currentIndexChanged, this, [this] { updatePlan(); });
+    connect(model_, &ProjectModel::layersReset, this, [this] { updatePlan(); });
+    connect(model_, &ProjectModel::placementChanged, this, [this] { updatePlan(); });
     connect(model_, &ProjectModel::calibrationChanged, this, [this] {
         if (!updating_)
             refresh();
@@ -372,9 +401,10 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Simulat
 }
 
 // ---------------------------------------------------------------------------
-void CalibrationPage::paintOverlay(QPainter &p, const std::function<bool(double, double, QPointF &)> &map, double s) const
+void CalibrationPage::paintOverlay(QPainter &p, const std::function<bool(double, double, double, QPointF &)> &map3, double s,
+                                   bool threeD) const
 {
-    auto pt = [&](double x, double y, QPointF &q) { return map(x, y, q); };
+    auto pt = [&](double x, double y, QPointF &q) { return map3(x, y, 0.0, q); };
     auto poly = [&](const std::vector<geo::Point> &v, QPolygonF &out) {
         out.clear();
         for (const auto &a : v) {
@@ -413,10 +443,7 @@ void CalibrationPage::paintOverlay(QPainter &p, const std::function<bool(double,
     }
     // Placa estimada con el ajuste vigente
     const auto &cal = model_->calibration();
-    const calib::Rigid2D *fit = cal.settings.align == calib::AlignMethod::Edges && cache_.edges.measured ? &cache_.edges.t
-                                : cache_.fiducialFit.ok                                                  ? &cache_.fiducialFit.t
-                                : cache_.edges.measured                                                  ? &cache_.edges.t
-                                                                                                         : nullptr;
+    const calib::Rigid2D *fit = currentFit();
     if (fit) {
         std::vector<geo::Point> r;
         for (const auto &v : nominalRect)
@@ -427,63 +454,130 @@ void CalibrationPage::paintOverlay(QPainter &p, const std::function<bool(double,
             p.drawPolygon(q);
         }
     }
-    // Mapa de alturas: malla interpolada (bilineal) con color por altura
+    // Mapa de alturas
     const auto &h = cache_.heightMap;
+    const QColor red(225, 25, 25);
     if (h.measured()) {
+        const HeightView mode = heightMapView();
         const double lo = h.minZ(), hi = h.maxZ(), ref = h.interpolate(h.refX, h.refY);
-        auto color = [&](double z, int alpha) {
-            const double t = hi - lo > 1e-9 ? (z - lo) / (hi - lo) : 0.5;
-            QColor c = QColor::fromHsvF((1 - t) * 0.66, 0.8, 0.95);
-            c.setAlpha(alpha);
-            return c;
+        const double range = std::max(1e-4, hi - lo);
+        // Relieve: el desnivel se exagera hasta verse (unos 3 mm, o lo indicado)
+        const double k = reliefExaggeration() > 0 ? reliefExaggeration() : std::clamp(3.0 / range, 20.0, 3000.0);
+        const double base = 0.3;   // un poco por encima del cobre
+        auto rp = [&](double x, double y, double z, QPointF &q) {
+            const double e = base + (z - lo) * k;
+            if (!map3(x, y, threeD ? e : 0.0, q))
+                return false;
+            if (!threeD)
+                q.ry() -= (e - base) * s * 0.6;   // planta: perspectiva oblicua
+            return true;
         };
-        const int sub = 4;   // subdivisiones por celda medida
+        const int sub = mode == HeightView::Relief ? 6 : 4;   // subdivisiones de cada celda medida
         const int mx = (h.nx - 1) * sub, my = (h.ny - 1) * sub;
-        p.setPen(Qt::NoPen);
-        for (int j = 0; j < my; ++j)
-            for (int i = 0; i < mx; ++i) {
-                const double x0 = h.x0 + h.dx * i / sub, x1 = h.x0 + h.dx * (i + 1) / sub;
-                const double y0 = h.y0 + h.dy * j / sub, y1 = h.y0 + h.dy * (j + 1) / sub;
-                if (!poly({geo::Point(x0, y0), geo::Point(x1, y0), geo::Point(x1, y1), geo::Point(x0, y1)}, q))
-                    continue;
-                p.setBrush(color(h.interpolate((x0 + x1) / 2, (y0 + y1) / 2), 95));
-                p.drawPolygon(q);
+        if (mode == HeightView::Colors) {
+            auto color = [&](double z) {
+                QColor c = QColor::fromHsvF((1 - (z - lo) / range) * 0.66, 0.8, 0.95);
+                c.setAlpha(95);
+                return c;
+            };
+            p.setPen(Qt::NoPen);
+            for (int j = 0; j < my; ++j)
+                for (int i = 0; i < mx; ++i) {
+                    const double x0 = h.x0 + h.dx * i / sub, x1 = h.x0 + h.dx * (i + 1) / sub;
+                    const double y0 = h.y0 + h.dy * j / sub, y1 = h.y0 + h.dy * (j + 1) / sub;
+                    if (!poly({geo::Point(x0, y0), geo::Point(x1, y0), geo::Point(x1, y1), geo::Point(x0, y1)}, q))
+                        continue;
+                    p.setBrush(color(h.interpolate((x0 + x1) / 2, (y0 + y1) / 2)));
+                    p.drawPolygon(q);
+                }
+            p.setPen(QPen(QColor(255, 255, 255, 50), 0.7));
+            p.setBrush(Qt::NoBrush);
+            for (int i = 0; i <= mx; ++i) {
+                QPointF a, b;
+                const double x = h.x0 + h.dx * i / sub;
+                if (pt(x, h.y0, a) && pt(x, h.y1(), b))
+                    p.drawLine(a, b);
             }
-        // Líneas de la malla de interpolación
-        p.setPen(QPen(QColor(255, 255, 255, 55), 0.8));
-        p.setBrush(Qt::NoBrush);
-        for (int i = 0; i <= mx; ++i) {
-            QPointF a, b;
-            const double x = h.x0 + h.dx * i / sub;
-            if (pt(x, h.y0, a) && pt(x, h.y1(), b))
-                p.drawLine(a, b);
+            for (int j = 0; j <= my; ++j) {
+                QPointF a, b;
+                const double y = h.y0 + h.dy * j / sub;
+                if (pt(h.x0, y, a) && pt(h.x1(), y, b))
+                    p.drawLine(a, b);
+            }
+        } else if (mode == HeightView::Relief) {
+            // Malla de alambre de la superficie interpolada: crestas y valles
+            auto line = [&](double xa, double ya, double xb, double yb) {
+                QPointF a, b;
+                if (rp(xa, ya, h.interpolate(xa, ya), a) && rp(xb, yb, h.interpolate(xb, yb), b)) {
+                    // Más claro en las crestas, más oscuro en los valles
+                    const double t = (h.interpolate((xa + xb) / 2, (ya + yb) / 2) - lo) / range;
+                    p.setPen(QPen(QColor::fromRgbF(0.45 + 0.5 * t, 0.65 + 0.3 * t, 0.85 + 0.15 * t, 0.85), 0.9));
+                    p.drawLine(a, b);
+                }
+            };
+            for (int j = 0; j <= my; ++j)
+                for (int i = 0; i < mx; ++i) {
+                    const double y = h.y0 + h.dy * j / sub;
+                    line(h.x0 + h.dx * i / sub, y, h.x0 + h.dx * (i + 1) / sub, y);
+                }
+            for (int i = 0; i <= mx; ++i)
+                for (int j = 0; j < my; ++j) {
+                    const double x = h.x0 + h.dx * i / sub;
+                    line(x, h.y0 + h.dy * j / sub, x, h.y0 + h.dy * (j + 1) / sub);
+                }
+            // Varillas hasta la superficie en los puntos medidos (3D)
+            if (threeD) {
+                p.setPen(QPen(QColor(255, 255, 255, 70), 0.8));
+                for (int j = 0; j < h.ny; ++j)
+                    for (int i = 0; i < h.nx; ++i) {
+                        QPointF a, b;
+                        const double x = h.x0 + i * h.dx, y = h.y0 + j * h.dy;
+                        if (pt(x, y, a) && rp(x, y, h.at(i, j), b))
+                            p.drawLine(a, b);
+                    }
+            }
         }
-        for (int j = 0; j <= my; ++j) {
-            QPointF a, b;
-            const double y = h.y0 + h.dy * j / sub;
-            if (pt(h.x0, y, a) && pt(h.x1(), y, b))
-                p.drawLine(a, b);
-        }
-        // Puntos medidos
+        // Puntos medidos: finos y de un solo color
         for (int j = 0; j < h.ny; ++j)
             for (int i = 0; i < h.nx; ++i) {
                 QPointF a;
-                if (!pt(h.x0 + i * h.dx, h.y0 + j * h.dy, a))
+                const double x = h.x0 + i * h.dx, y = h.y0 + j * h.dy;
+                if (!(mode == HeightView::Relief ? rp(x, y, h.at(i, j), a) : pt(x, y, a)))
                     continue;
                 const bool ok = h.valid.empty() || h.valid[static_cast<size_t>(j) * h.nx + i];
-                p.setPen(QPen(Qt::black, 0.8));
-                p.setBrush(ok ? color(h.at(i, j), 255) : QColor(90, 90, 90));
-                p.drawEllipse(a, 4, 4);
-                if (s > 6) {
-                    p.setPen(QColor(235, 235, 235));
-                    p.drawText(a + QPointF(6, -6), num(h.at(i, j) - ref, 3));
+                p.setPen(ok ? Qt::NoPen : QPen(red, 1.2));
+                p.setBrush(ok ? QBrush(red) : QBrush(Qt::NoBrush));
+                p.drawEllipse(a, 2.2, 2.2);
+                if (s > 8) {
+                    p.setPen(QColor(220, 220, 220));
+                    p.drawText(a + QPointF(5, -4), num(h.at(i, j) - ref, 3));
                 }
             }
         QPointF a;
-        if (pt(h.refX, h.refY, a)) {
-            p.setPen(QPen(Qt::white, 2));
+        if (mode == HeightView::Relief ? rp(h.refX, h.refY, ref, a) : pt(h.refX, h.refY, a)) {
+            p.setPen(QPen(red, 1.2));
             p.setBrush(Qt::NoBrush);
-            p.drawEllipse(a, 8, 8);
+            p.drawEllipse(a, 5.5, 5.5);
+        }
+    }
+    // Rejilla prevista (antes de medir) y puntos que caen sobre un taladro
+    if (!h.measured() || std::fabs(plan_.x0 - h.x0) > 1e-6 || plan_.nx != h.nx || plan_.ny != h.ny
+        || std::fabs(plan_.x1 - h.x1()) > 1e-6 || std::fabs(plan_.y1 - h.y1()) > 1e-6) {
+        p.setPen(QPen(QColor(200, 200, 200, 150), 1));
+        p.setBrush(Qt::NoBrush);
+        for (int j = 0; j < plan_.ny; ++j)
+            for (int i = 0; i < plan_.nx; ++i) {
+                QPointF a;
+                if (pt(plan_.px(i), plan_.py(j), a))
+                    p.drawEllipse(a, 1.8, 1.8);
+            }
+    }
+    p.setPen(QPen(QColor(255, 150, 0), 1.6));
+    for (int c : planConflicts_) {
+        QPointF a;
+        if (pt(plan_.px(c % plan_.nx), plan_.py(c / plan_.nx), a)) {
+            p.drawLine(a + QPointF(-5, -5), a + QPointF(5, 5));
+            p.drawLine(a + QPointF(-5, 5), a + QPointF(5, -5));
         }
     }
     // Fiduciales: nominal (discontinuo), medido (cruz verde), predicción (cian)
@@ -527,6 +621,148 @@ void CalibrationPage::paintOverlay(QPainter &p, const std::function<bool(double,
                     p.drawEllipse(a, 3.5, 3.5);
             }
     }
+}
+
+// ---------------------------------------------------------------------------
+const calib::Rigid2D *CalibrationPage::currentFit() const
+{
+    const auto &cal = model_->calibration();
+    if (cal.settings.align == calib::AlignMethod::Edges && cache_.edges.measured)
+        return &cache_.edges.t;
+    if (cache_.fiducialFit.ok)
+        return &cache_.fiducialFit.t;
+    if (cache_.edges.measured)
+        return &cache_.edges.t;
+    return nullptr;
+}
+
+void CalibrationPage::setHeightMapView(HeightView v)
+{
+    hView_->setCurrentIndex(static_cast<int>(v));
+}
+
+CalibrationPage::HeightView CalibrationPage::heightMapView() const
+{
+    return static_cast<HeightView>(std::clamp(hView_->currentIndex(), 0, 2));
+}
+
+void CalibrationPage::setReliefExaggeration(double k)
+{
+    hExag_->setValue(k);
+}
+
+double CalibrationPage::reliefExaggeration() const
+{
+    return hExag_->value();
+}
+
+calib::GridSpec CalibrationPage::heightMapGrid() const
+{
+    calib::GridSpec g;
+    g.x0 = std::min(hx0_->value(), hx1_->value());
+    g.x1 = std::max(hx0_->value(), hx1_->value());
+    g.y0 = std::min(hy0_->value(), hy1_->value());
+    g.y1 = std::max(hy0_->value(), hy1_->value());
+    g.nx = hnx_->value();
+    g.ny = hny_->value();
+    return g;
+}
+
+void CalibrationPage::setHeightMapGrid(const calib::GridSpec &g)
+{
+    const bool u = updating_;
+    updating_ = true;
+    hx0_->setValue(g.x0);
+    hy0_->setValue(g.y0);
+    hx1_->setValue(g.x1);
+    hy1_->setValue(g.y1);
+    hnx_->setValue(g.nx);
+    hny_->setValue(g.ny);
+    updating_ = u;
+    updatePlan();
+}
+
+double CalibrationPage::probeClearance() const
+{
+    // Continuidad: la punta (y un margen); 3D: la bola entera no debe rozar el agujero
+    const auto *p = probe();
+    if (p && p->type == machine::ProbeType::Mechanical3D)
+        return p->tipDiameter / 2 + 0.2;
+    return 0.3;
+}
+
+std::vector<calib::HoleMark> CalibrationPage::holesForSide() const
+{
+    std::vector<calib::HoleMark> out;
+    const auto T = board::machiningTransform(model_->board(), side());
+    const calib::Rigid2D *fit = currentFit();
+    auto add = [&](const geo::Point &placed, double d) {
+        geo::Point w = T.apply(placed);
+        if (fit)
+            w = fit->apply(w);   // posición real si la placa ya está alineada
+        out.push_back({w.x, w.y, d / 2});
+    };
+    for (const auto &h : placedHoles(*model_))
+        add(h.pos, h.diameter);
+    const auto &f = model_->calibration().fiducials;
+    for (const auto &p : f.positions)
+        add(p, f.diameter);
+    return out;
+}
+
+std::vector<int> CalibrationPage::heightMapHoleConflicts() const
+{
+    return calib::gridHoleConflicts(heightMapGrid(), holesForSide(), probeClearance());
+}
+
+void CalibrationPage::updatePlan()
+{
+    if (updating_)
+        return;
+    plan_ = heightMapGrid();
+    planConflicts_ = calib::gridHoleConflicts(plan_, holesForSide(), probeClearance());
+    emit overlayChanged();
+}
+
+geo::BBox CalibrationPage::boardArea() const
+{
+    const auto &b = model_->board();
+    const calib::Rigid2D *fit = currentFit();
+    geo::BBox bb;
+    for (const auto &c : {geo::Point(0.0, 0.0), geo::Point(b.stockWidth, 0.0), geo::Point(b.stockWidth, b.stockHeight),
+                          geo::Point(0.0, b.stockHeight)})
+        bb.extend(fit ? fit->apply(c) : c);
+    // 1 mm dentro del borde: la sonda no debe resbalar por el canto. Con la placa
+    // girada, la caja que la contiene se recorta lo que sobresale.
+    const double rot = fit ? std::fabs(std::sin(fit->angleRad)) * std::max(b.stockWidth, b.stockHeight) : 0.0;
+    const double inset = 1.0 + rot;
+    geo::BBox r;
+    r.extend(geo::Point(bb.minX + inset, bb.minY + inset));
+    r.extend(geo::Point(bb.maxX - inset, bb.maxY - inset));
+    return r;
+}
+
+void CalibrationPage::fitHeightMapToBoard()
+{
+    const calib::Rigid2D *fit = currentFit();
+    const geo::BBox area = boardArea();
+    const calib::GridSpec old = heightMapGrid();
+    const double sx = old.nx > 1 ? (old.x1 - old.x0) / (old.nx - 1) : 15, sy = old.ny > 1 ? (old.y1 - old.y0) / (old.ny - 1) : 15;
+    calib::GridSpec g;
+    g.x0 = area.minX, g.x1 = area.maxX;
+    g.y0 = area.minY, g.y1 = area.maxY;
+    g.nx = std::clamp(static_cast<int>(std::round((g.x1 - g.x0) / std::max(2.0, sx))) + 1, 2, 40);
+    g.ny = std::clamp(static_cast<int>(std::round((g.y1 - g.y0) / std::max(2.0, sy))) + 1, 2, 40);
+    setHeightMapGrid(g);
+    result_->setText(QStringLiteral("Zona del mapa ajustada a la placa%1: X %2 a %3, Y %4 a %5 mm (%6 × %7 puntos).%8")
+                         .arg(fit ? QStringLiteral(" (posición real)") : QString())
+                         .arg(num(g.x0, 2), num(g.x1, 2), num(g.y0, 2), num(g.y1, 2))
+                         .arg(g.nx)
+                         .arg(g.ny)
+                         .arg(planConflicts_.empty() ? QString()
+                                                     : QStringLiteral(" <span style='color:#d35400'>%1 punto(s) sobre un "
+                                                                      "taladro.</span>")
+                                                           .arg(planConflicts_.size())));
 }
 
 // ---------------------------------------------------------------------------
@@ -725,16 +961,55 @@ void CalibrationPage::report(const calib::RoutineResult &r, const QString &title
 bool CalibrationPage::measureHeightMap()
 {
     machine_ = machineFn_();
+    if (!probe()) {
+        popup::warning(this, QStringLiteral("Mapa de alturas"), QStringLiteral("Elija una sonda del perfil de máquina."));
+        return false;
+    }
+    // ¿Algún punto cae sobre un taladro? (doble cara: agujeros ya metalizados)
+    {
+        const auto holes = holesForSide();
+        const auto conflicts = calib::gridHoleConflicts(heightMapGrid(), holes, probeClearance());
+        if (!conflicts.empty()) {
+            const int c = popup::choice(
+                this, QStringLiteral("Puntos sobre taladros"),
+                QStringLiteral("%1 punto(s) del mapa coinciden con un taladro o fiducial (marcados con ✕ en la vista). Si el "
+                               "agujero ya está hecho, la sonda no tocará el cobre o medirá mal.\n\n"
+                               "• Reajustar: se busca la rejilla más parecida sin puntos sobre agujeros (un punto más en "
+                               "un eje o la zona un poco más ancha o estrecha).\n"
+                               "• Ignorar: si los taladros aún no están hechos, no afecta.")
+                    .arg(conflicts.size()),
+                {QStringLiteral("Reajustar los puntos"), QStringLiteral("Ignorar"), QStringLiteral("Cancelar")}, 0);
+            if (c == 0) {
+                // Sin salir de la placa (1 mm dentro del borde real) ni de la zona pedida si es mayor
+                calib::GridSpec g = heightMapGrid();
+                const geo::BBox area = boardArea();
+                geo::BBox lim;
+                lim.extend(geo::Point(std::min(g.x0, area.minX), std::min(g.y0, area.minY)));
+                lim.extend(geo::Point(std::max(g.x1, area.maxX), std::max(g.y1, area.maxY)));
+                if (!calib::adjustGridAvoidingHoles(g, holes, probeClearance(), lim)) {
+                    popup::warning(this, QStringLiteral("Puntos sobre taladros"),
+                                   QStringLiteral("No se encontró una rejilla parecida que evite todos los agujeros: cambie "
+                                                  "la zona o el número de puntos a mano, o elija «Ignorar»."));
+                    return false;
+                }
+                setHeightMapGrid(g);
+                result_->setText(QStringLiteral("Rejilla reajustada para no tocar taladros: X %1 a %2, Y %3 a %4 mm, %5 × %6 "
+                                                "puntos.")
+                                     .arg(num(g.x0, 2), num(g.x1, 2), num(g.y0, 2), num(g.y1, 2))
+                                     .arg(g.nx)
+                                     .arg(g.ny));
+            } else if (c != 1) {
+                return false;
+            }
+        }
+    }
     if (!confirmStart(QStringLiteral("Mapa de alturas"), false))
         return false;
     sim_->mountProbe(*probe());
     calib::HeightMapParams p;
-    p.x0 = std::min(hx0_->value(), hx1_->value());
-    p.x1 = std::max(hx0_->value(), hx1_->value());
-    p.y0 = std::min(hy0_->value(), hy1_->value());
-    p.y1 = std::max(hy0_->value(), hy1_->value());
-    p.nx = hnx_->value();
-    p.ny = hny_->value();
+    const calib::GridSpec g = heightMapGrid();
+    p.x0 = g.x0, p.x1 = g.x1, p.y0 = g.y0, p.y1 = g.y1;
+    p.nx = g.nx, p.ny = g.ny;
     p.clearance = hClear_->value();
     p.searchBelow = hBelow_->value();
     LinkGrblIO io(sim_);
@@ -1062,7 +1337,7 @@ void CalibrationPage::refresh()
         eInfo_->setText(QStringLiteral("<span style='color:#b9770e'>Sin medir en esta cara.</span>"));
     }
     updating_ = false;
-    emit overlayChanged();
+    updatePlan();
 }
 
 void CalibrationPage::refreshFiducialTables()

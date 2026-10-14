@@ -63,6 +63,29 @@ struct HeightGrid {
     bool covers(double minX, double minY, double maxX, double maxY, double tol = 0.5) const;
 };
 
+/// Rejilla de puntos del mapa de alturas (antes de medir).
+struct GridSpec {
+    double x0 = 0, y0 = 0, x1 = 100, y1 = 70;
+    int nx = 5, ny = 4;
+    double px(int i) const { return nx > 1 ? x0 + (x1 - x0) * i / (nx - 1) : x0; }
+    double py(int j) const { return ny > 1 ? y0 + (y1 - y0) * j / (ny - 1) : y0; }
+};
+
+/// Agujero (taladro, fiducial, tramo de ranura) en coordenadas de trabajo.
+struct HoleMark {
+    double x = 0, y = 0, r = 0;
+};
+
+/// Puntos de la rejilla (índice j·nx + i) que caen sobre un agujero: a menos
+/// de su radio + `clearance` (la punta o la bola de la sonda y un margen).
+std::vector<int> gridHoleConflicts(const GridSpec &g, const std::vector<HoleMark> &holes, double clearance);
+
+/// Busca la rejilla más parecida sin puntos sobre agujeros: más puntos en un
+/// eje (hasta +6) y/o los límites movidos un poco (hasta `maxStretch` mm,
+/// ensanchando o estrechando) sin salir de `limit`. Devuelve false si no la hay.
+bool adjustGridAvoidingHoles(GridSpec &g, const std::vector<HoleMark> &holes, double clearance, const geo::BBox &limit,
+                             double maxStretch = 3.0);
+
 // ---------------------------------------------------------------------------
 // Ajustes
 // ---------------------------------------------------------------------------

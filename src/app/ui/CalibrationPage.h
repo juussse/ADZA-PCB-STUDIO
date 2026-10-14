@@ -44,7 +44,23 @@ public:
     SimulatedMachineLink *simulatedMachine() const { return sim_; }
     /// Dibuja las mediciones (placa real simulada, malla del mapa de alturas,
     /// fiduciales, bordes, placa estimada) sobre el visualizador.
-    void paintOverlay(QPainter &p, const std::function<bool(double, double, QPointF &)> &map, double pxPerMm) const;
+    void paintOverlay(QPainter &p, const std::function<bool(double, double, double, QPointF &)> &map, double pxPerMm,
+                      bool threeD) const;
+
+    /// Cómo se dibuja el mapa de alturas: colores, relieve exagerado o solo los puntos.
+    enum class HeightView { Colors, Relief, Points };
+    void setHeightMapView(HeightView v);
+    HeightView heightMapView() const;
+    /// Exageración del relieve (0 = automática: el desnivel se ve de unos 3 mm).
+    void setReliefExaggeration(double k);
+    double reliefExaggeration() const;
+    /// Ajusta la zona del mapa a la placa completa (su posición real si ya se
+    /// alineó), 1 mm dentro del borde, con la misma separación entre puntos.
+    void fitHeightMapToBoard();
+    calib::GridSpec heightMapGrid() const;
+    void setHeightMapGrid(const calib::GridSpec &g);
+    /// Puntos de la rejilla que caen sobre un taladro o fiducial (índices j·nx + i).
+    std::vector<int> heightMapHoleConflicts() const;
     board::MachiningSide side() const;
     void setSide(board::MachiningSide s);
     /// Índice de la sonda del perfil que se usa (-1 = ninguna).
@@ -97,6 +113,12 @@ private:
     bool confirmStart(const QString &what, bool needs3D);
     void report(const calib::RoutineResult &r, const QString &title, bool popupOnSuccess = true);
     calib::RoutineContext context();
+    std::vector<calib::HoleMark> holesForSide() const;
+    double probeClearance() const;
+    const calib::Rigid2D *currentFit() const;
+    /// Zona útil de la placa para el mapa (1 mm dentro del borde, en su posición real si se alineó).
+    geo::BBox boardArea() const;
+    void updatePlan();
     bool send(const std::string &line);
 
     ProjectModel *model_;
@@ -115,6 +137,10 @@ private:
     // Mapa de alturas
     QDoubleSpinBox *hx0_, *hy0_, *hx1_, *hy1_, *hClear_, *hBelow_;
     QSpinBox *hnx_, *hny_;
+    QComboBox *hView_;
+    QDoubleSpinBox *hExag_;
+    calib::GridSpec plan_;
+    std::vector<int> planConflicts_;
     QLabel *hInfo_;
     // Fiduciales
     QComboBox *fKind_;

@@ -94,8 +94,10 @@ public:
     bool isLive() const { return live_; }
     void setLivePosition(const cam::Point3 &p, size_t completedMoves, bool spindleOn);
     const cam::Point3 &livePosition() const { return livePos_; }
-    /// Capa extra (calibración): `map` pasa de X Y de trabajo (Z = 0) a píxeles.
-    using Overlay = std::function<void(QPainter &, const std::function<bool(double, double, QPointF &)> &map, double pxPerMm)>;
+    /// Capa extra (calibración): `map` pasa de X Y Z de trabajo a píxeles (en
+    /// planta se ignora Z); `threeD` indica la vista 3D.
+    using MapFn = std::function<bool(double, double, double, QPointF &)>;
+    using Overlay = std::function<void(QPainter &, const MapFn &map, double pxPerMm, bool threeD)>;
     void setOverlay(Overlay o)
     {
         overlay_ = std::move(o);

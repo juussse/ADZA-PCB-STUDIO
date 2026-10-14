@@ -1075,7 +1075,8 @@ void SimulationView::paintEvent(QPaintEvent *)
             ppm = std::hypot(b.x() - a.x(), b.y() - a.y());
         p.save();
         p.setRenderHint(QPainter::Antialiasing, true);
-        overlay_(p, [this](double x, double y, QPointF &out) { return map({x, y, 0}, out); }, ppm);
+        overlay_(p, [this](double x, double y, double z, QPointF &out) { return map({x, y, z}, out); }, ppm,
+                 mode_ == Mode::ThreeD);
         p.restore();
     };
     if (live_ && (!pr || pr->moves.empty())) {
