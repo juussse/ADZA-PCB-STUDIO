@@ -36,7 +36,7 @@ QColor track();          ///< fondo de barras de progreso y líneas de tiempo
 
 /// Papel de un botón en la hoja de estilos.
 enum class Role { Normal, Primary, TopBar, Danger };
-void setRole(QPushButton *b, Role r);
+void setRole(QWidget *b, Role r);
 
 /// Marca un elemento como «solo en modo experto».
 void markExpert(QWidget *w);

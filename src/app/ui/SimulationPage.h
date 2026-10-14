@@ -18,6 +18,7 @@
 
 #include <functional>
 #include <memory>
+#include <vector>
 
 class QComboBox;
 class QLabel;
@@ -30,6 +31,7 @@ class QCheckBox;
 
 namespace adza::app {
 
+class FloatingPanel;
 class JobTimeline;
 class SimulationView;
 class SimulatedMachineLink;
@@ -120,6 +122,8 @@ private:
     QDoubleSpinBox *zScale_;
     QComboBox *camera_;
     QCheckBox *removal_, *paths_;
+    FloatingPanel *codePanel_;
+    std::vector<QLabel *> lineInfo_;
 };
 
 } // namespace adza::app

@@ -4,7 +4,7 @@ Aplicación de escritorio para preparar, simular y fabricar PCB por fresado con
 CNC cartesianas (objetivo: reunir FlatCAM + Candle con una experiencia tipo
 laminador moderno). Licencia MIT.
 
-## Estado actual (v0.7.0)
+## Estado actual (v0.7.1)
 
 | Área | Estado |
 |---|---|
@@ -18,7 +18,8 @@ laminador moderno). Licencia MIT.
 | Placa de una o doble cara, espesor, cobre, material bruto y origen de trabajo | **Funcional** |
 | Biblioteca de herramientas: fresa en V, fresa recta, broca, láser | **Funcional** |
 | Proyecto `.adza` autocontenido (guardar/abrir) | **Funcional** |
-| Interfaz al estilo de Bambu Studio: pestañas de flujo (Preparar, Operaciones, Simular, Dispositivo), tema azul marino claro u oscuro, modo simple o experto, sin logos ni símbolos (ver `docs/INTERFAZ.md`) | **Funcional** (primera versión, para ir ajustando) |
+| Interfaz al estilo de Bambu Studio: pestañas de flujo (Preparar, Operaciones, Simular, Dispositivo), tema azul marino claro u oscuro, modo simple o experto, sin logos (ver `docs/INTERFAZ.md`) | **Funcional** (primera versión, para ir ajustando) |
+| Interfaz 0.7.1: iconos minimalistas, menú «Vista», panel lateral contraíble en riel con ventanas flotantes, «Añadir» con descripción y panel de parámetros con buscador, simulación a pantalla completa con ventana del G-code desacoplable y línea de tiempo por operación, columna de máquinas y ceros X0/Y0/XY0/Z0 | **Funcional** (máquina simulada) |
 | Asistente rápido (una cara, doble cara, solo taladrar; calidad rápida/normal/fina), resumen del trabajo, línea de tiempo de la simulación, diálogo «Enviar a la CNC» | **Funcional** |
 | Transformaciones del diseño (rotar, desplazar, centrar, bloquear), en Preparar | **Funcional** |
 | Operaciones: aislamiento, vaciado, perforación, contorneado con pestañas, exposición láser | **Funcional y probada** |

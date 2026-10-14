@@ -14,6 +14,9 @@ class QAction;
 class QComboBox;
 class QLabel;
 class QPushButton;
+class QSplitter;
+class QToolButton;
+class QVBoxLayout;
 class QTabWidget;
 class QTableWidget;
 class QStackedWidget;
@@ -25,6 +28,7 @@ class BoardSetupPanel;
 class CalibrationPage;
 class CncPage;
 class DesignTransformPanel;
+class FloatingPanel;
 class OperationsPage;
 class SimulationPage;
 class LayerPanel;
@@ -56,6 +60,14 @@ public:
     void setThemeMode(bool dark);
     /// «Enviar a la CNC…»: prepara el trabajo y abre el diálogo de envío.
     void openSendDialog();
+    /// Preparar: panel lateral contraído en un riel de iconos; cada sección se
+    /// abre entonces en una ventana flotante sobre el visor.
+    void setSidebarCollapsed(bool collapsed);
+    bool isSidebarCollapsed() const;
+    /// Abre (o cierra, si ya estaba abierta) la sección `key` en la ventana
+    /// flotante: maquina, placa, capas, colocacion, archivos.
+    void toggleFloatingSection(const QString &key);
+    QString floatingSection() const;
     bool isImporting() const;
     PcbViewer *viewer() const { return viewer_; }
     /// Captura del diálogo de perfiles de máquina (verificación automática).
@@ -85,6 +97,9 @@ private:
     QWidget *buildTopBar();
     QWidget *buildPreparePage();
     QWidget *buildViewerPane();
+    QWidget *buildRail();
+    void returnFloatingSection();
+    void updateViewMenuText();
     QWidget *buildPlaceholder(const QString &title, const QString &stage, const QString &body);
     QWidget *buildOperationsPage();
     void refreshToolSummary();
@@ -113,6 +128,21 @@ private:
     QLabel *projectLabel_ = nullptr;
     QPushButton *btnSimple_ = nullptr, *btnExpert_ = nullptr;
     QAction *actDark_ = nullptr;
+    // Preparar: panel lateral, riel y ventana flotante
+    struct SideSection {
+        QString key, title, icon;
+        QWidget *widget = nullptr;
+        QToolButton *railButton = nullptr;
+    };
+    QList<SideSection> sections_;
+    QVBoxLayout *sideLayout_ = nullptr;
+    QStackedWidget *sideStack_ = nullptr;
+    QSplitter *prepSplit_ = nullptr;
+    FloatingPanel *floatPanel_ = nullptr;
+    QWidget *viewArea_ = nullptr;
+    int floating_ = -1;
+    QToolButton *viewMenuButton_ = nullptr;
+    QLabel *toolbarCoords_ = nullptr;
     bool expert_ = true;
     PcbViewer *viewer_;
     PcbViewer3D *viewer3d_;

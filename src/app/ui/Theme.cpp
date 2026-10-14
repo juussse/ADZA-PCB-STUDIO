@@ -134,6 +134,32 @@ QLabel#tituloTarjeta { color: @muted; font-weight: 700; font-size: 8pt; letter-s
 QFrame#tarjetaEje { background: @track; border: none; border-radius: 8px; }
 QFrame#pieDialogo { background: @header; border: none; border-top: 1px solid @border; }
 QLabel#textoSecundario { color: @muted; }
+QFrame#ventanaFlotante { background: @panel; border: 1px solid @border; border-radius: 12px; }
+QWidget#cabeceraFlotante { background: @header; border: none; border-bottom: 1px solid @border;
+    border-top-left-radius: 12px; border-top-right-radius: 12px; }
+QLabel#tituloFlotante { font-weight: 700; }
+QFrame#ventanaFlotante QScrollArea > QWidget > QWidget { background: @panel; }
+QWidget#rielLateral { background: #16274A; }
+QToolButton[riel="true"] { color: @topMuted; border: none; border-radius: 8px; padding: 7px 2px; font-size: 8pt;
+    font-weight: 600; min-width: 62px; }
+QToolButton[riel="true"]:hover { background: @topHover; color: @topText; }
+QToolButton[riel="true"]:checked { background: @sel; color: #FFFFFF; }
+QWidget#barraHerramientas { background: @panel; border-bottom: 1px solid @border; }
+QToolButton[menuVista="true"] { border: 1px solid @border2; padding: 4px 10px; }
+QToolButton::menu-indicator { image: none; width: 0; }
+QToolButton#cabeceraSeccion, QToolButton#cabeceraSeccion:checked, QToolButton#cabeceraSeccion:hover {
+    background: transparent; color: @text; font-weight: 700; border: none; border-bottom: 1px solid @border;
+    border-radius: 0; padding: 7px 2px; text-align: left; }
+QWidget#cuerpoFlotante { background: @panel; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }
+QWidget#columnaMaquinas { background: @panel; border-right: 1px solid @border; }
+QFrame#tarjetaMaquina { background: @ground; border: 1px solid @border; border-radius: 10px; }
+QFrame#tarjetaMaquina[activa="true"] { border: 2px solid @sel; }
+QPlainTextEdit#consola { background: #0B1424; color: #CFE3FF; border: 1px solid #1C2E4F; border-radius: 8px;
+    selection-background-color: #3A64A8; }
+QLineEdit#ordenConsola { background: #0B1424; color: #E6EEF9; border: 1px solid #1C2E4F; border-radius: 6px;
+    padding: 5px 8px; }
+QFrame#pildoraVisor { background: @panel; border: 1px solid @border; border-radius: 10px; }
+QWidget#panelOperacion { background: @panel; border-left: 1px solid @border; }
 QLabel#valorGrande { font-size: 13pt; font-weight: 600; }
 QLabel#etiquetaEstado { border-radius: 9px; padding: 2px 10px; font-weight: 700; }
 
@@ -167,6 +193,8 @@ QToolBar { background: @panel; border: none; border-bottom: 1px solid @border; s
 QToolButton { border: 1px solid transparent; border-radius: 5px; padding: 4px 10px; color: @text; background: transparent; }
 QToolButton:hover { background: @selLight; }
 QToolButton:checked { background: @selLight; border-color: @sel; color: @primaryText; font-weight: 600; }
+QToolButton[rol="primario"] { background: @primary; border: 1px solid @primary; color: #FFFFFF; font-weight: 600; padding: 5px 12px; }
+QToolButton[rol="primario"]:hover { background: @primaryHover; border-color: @primaryHover; }
 QStatusBar { background: @panel; border-top: 1px solid @border; color: @muted; }
 QStatusBar QLabel { color: @muted; }
 QDockWidget { color: @text; }
@@ -259,7 +287,7 @@ QColor panel() { return QColor(colors().panel); }
 QColor border() { return QColor(colors().border); }
 QColor track() { return QColor(colors().track); }
 
-void setRole(QPushButton *b, Role r)
+void setRole(QWidget *b, Role r)
 {
     const char *v = r == Role::Primary ? "primario" : r == Role::TopBar ? "barra" : r == Role::Danger ? "peligro" : "";
     b->setProperty("rol", QString::fromLatin1(v));

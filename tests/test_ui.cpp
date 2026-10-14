@@ -21,6 +21,8 @@
 #include "ui/SendJobDialog.h"
 #include "ui/Theme.h"
 #include "ui/PcbViewer.h"
+#include "ui/OperationEditor.h"
+#include "ui/BoardSetupPanel.h"
 #include "services/JobSender.h"
 #include "ui/Render3D.h"
 #include "services/MachineLink.h"
@@ -50,6 +52,8 @@
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QToolButton>
+#include <QWidgetAction>
 #include <QWheelEvent>
 
 using namespace adza;
@@ -1047,6 +1051,104 @@ TEST_CASE("Interfaz 0.7: barra superior, tema azul marino, modo simple, asistent
     CHECK(steps->state(2) == StepIndicator::State::Current);
     w.showTab(MainWindow::TabCnc);
     w.grab();
+
+    // --- 0.7.1 Dispositivo: cero de trabajo por eje, máquinas y «Conectar» -----------
+    cal->jog(3, 4, 0);
+    REQUIRE(cnc->findChild<QPushButton *>("ceroX"));
+    cnc->findChild<QPushButton *>("ceroX")->click();
+    CHECK(link->workPosition().x() == doctest::Approx(0.0));
+    CHECK(link->workPosition().y() != doctest::Approx(0.0));
+    cal->jog(2, 0, 0);
+    cnc->findChild<QPushButton *>("ceroXY")->click();
+    CHECK(link->workPosition().x() == doctest::Approx(0.0));
+    CHECK(link->workPosition().y() == doctest::Approx(0.0));
+    CHECK(cnc->consoleText().contains("G10 L20 P1 X0 Y0"));
+    cal->jog(0, 0, 1);
+    cnc->findChild<QPushButton *>("ceroZ")->click();
+    CHECK(link->workPosition().z() == doctest::Approx(0.0));
+    CHECK(cnc->findChild<QLabel *>("maquinaReal")->text().contains(QString::fromUtf8("Sin conexión")));
+    CHECK(cnc->findChild<QLabel *>("maquinaSimulada")->text().contains("Conectada"));
+    REQUIRE(cnc->findChild<QPushButton *>("conectarMaquina"));
+    cnc->findChild<QPushButton *>("conectarMaquina")->click();   // aviso: llega en la Etapa G
+    CHECK(cnc->findChild<QLabel *>("resumenCorrecciones")->text().contains("Mapa de alturas"));
+
+    // --- 0.7.1 Simular: datos de la línea en la ventana del G-code y colores --------
+    w.showTab(MainWindow::TabSimulation);
+    sim->seek(sim->totalTime() * 0.5);
+    auto *lineNo = sim->findChild<QLabel *>("dato_0");
+    REQUIRE(lineNo);
+    CHECK(lineNo->text().toInt() > 0);
+    CHECK_FALSE(sim->findChild<QLabel *>("dato_6")->text().isEmpty());
+    REQUIRE(tl->segments().size() >= 2);
+    CHECK(tl->segments().front().color.isValid());
+    CHECK(tl->segments().front().color != tl->segments().back().color);   // aislamiento ≠ contorno
+    auto *codeBtn = sim->findChild<QToolButton *>("mostrarGcode");
+    REQUIRE(codeBtn);
+    auto *codePanel = sim->findChild<FloatingPanel *>();
+    REQUIRE(codePanel);
+    CHECK_FALSE(codePanel->isHidden());
+    codeBtn->click();
+    CHECK(codePanel->isHidden());
+    codeBtn->click();
+    CHECK_FALSE(codePanel->isHidden());
+    codePanel->setDetached(true);
+    CHECK(codePanel->isDetached());
+    codePanel->setDetached(false);
+    CHECK_FALSE(codePanel->isDetached());
+
+    // --- 0.7.1 Operaciones: menú «Añadir», panel derecho con búsqueda y herramientas --
+    w.setExpertMode(true);
+    w.showTab(MainWindow::TabOperations);
+    page->selectOperation(iso);
+    auto *editor = page->findChild<OperationEditor *>();
+    REQUIRE(editor);
+    CHECK(editor->visibleSections().contains("Corte"));
+    CHECK(editor->visibleSections().contains("Avances"));
+    CHECK_FALSE(editor->visibleSections().contains("Pausa"));
+    editor->setFilter("pasadas");
+    CHECK(editor->visibleSections() == QStringList({"Corte", "Resultado"}));
+    editor->setFilter(QString());
+    CHECK(editor->visibleSections().contains("General"));
+    auto *toolCombo = page->findChild<QComboBox *>("herramientaOperacion");
+    REQUIRE(toolCombo);
+    int groups = 0;
+    for (int i = 0; i < toolCombo->count(); ++i)
+        groups += toolCombo->itemData(i).toString() == "__grupo__";
+    CHECK(groups >= 1);
+    CHECK(toolCombo->currentData().toString() != "__grupo__");
+    CHECK(toolCombo->currentData().toString() == QString::fromStdString(m->operation(iso).spec.tool.id));
+    const int before = m->operationCount();
+    auto *addContour = page->findChild<QWidgetAction *>(
+        QStringLiteral("anadirOp_%1").arg(static_cast<int>(cam::OperationType::Contour)));
+    REQUIRE(addContour);
+    addContour->trigger();
+    CHECK(m->operationCount() >= before + 1);
+    CHECK(page->findChild<QLabel *>("cabeceraOperacion")->text().contains("Paso"));
+
+    // --- 0.7.1 Preparar: panel lateral contraído en riel y secciones flotantes ------
+    w.showTab(MainWindow::TabPrepare);
+    auto *boardPanel = w.findChild<BoardSetupPanel *>();
+    REQUIRE(boardPanel);
+    auto inFloating = [](QWidget *wd) {
+        for (QWidget *p = wd->parentWidget(); p; p = p->parentWidget())
+            if (qobject_cast<FloatingPanel *>(p))
+                return true;
+        return false;
+    };
+    w.setSidebarCollapsed(true);
+    CHECK(w.isSidebarCollapsed());
+    w.toggleFloatingSection("placa");
+    CHECK(w.floatingSection() == "placa");
+    CHECK(inFloating(boardPanel));
+    CHECK(boardPanel->title().isEmpty());          // el título va en la cabecera de la ventana
+    w.toggleFloatingSection("capas");               // cambia de sección: la anterior vuelve a su sitio
+    CHECK(w.floatingSection() == "capas");
+    CHECK_FALSE(inFloating(boardPanel));
+    CHECK_FALSE(boardPanel->title().isEmpty());
+    w.setSidebarCollapsed(false);                   // al desplegar, todo vuelve al panel
+    CHECK_FALSE(w.isSidebarCollapsed());
+    CHECK(w.floatingSection().isEmpty());
+
     w.setExpertMode(true);
     m->setModified(false);
     popup::setAutomaticAnswers(false);

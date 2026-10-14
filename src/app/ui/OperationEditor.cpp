@@ -10,8 +10,15 @@
 #include <QFormLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QStandardItemModel>
+#include <QToolButton>
+#include "Icons.h"
+#include "Theme.h"
 #include <QSpinBox>
 #include <QVBoxLayout>
+#include <QHash>
+
+#include <algorithm>
 
 namespace adza::app {
 
@@ -19,6 +26,17 @@ using cam::OperationType;
 
 namespace {
 const char *kSnapshot = "__copia__";
+const char *kGroup = "__grupo__";
+
+QString plain(QString t)
+{
+    t = t.normalized(QString::NormalizationForm_D);
+    QString out;
+    for (const QChar c : t)
+        if (c.category() != QChar::Mark_NonSpacing)
+            out += c.toLower();
+    return out;
+}
 
 QDoubleSpinBox *spin(double min, double max, int dec, const QString &suffix, const QString &tip = {})
 {
@@ -38,8 +56,17 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
 {
     auto *v = new QVBoxLayout(this);
     v->setContentsMargins(0, 0, 0, 0);
-    form_ = new QFormLayout;
-    v->addLayout(form_);
+    v->setSpacing(6);
+    search_ = new QLineEdit;
+    search_->setObjectName(QStringLiteral("buscarParametro"));
+    search_->setPlaceholderText(QStringLiteral("Buscar parámetro…"));
+    search_->setClearButtonEnabled(true);
+    search_->addAction(icons::icon(QStringLiteral("search")), QLineEdit::LeadingPosition);
+    v->addWidget(search_);
+    sectionsLayout_ = new QVBoxLayout;
+    sectionsLayout_->setSpacing(4);
+    v->addLayout(sectionsLayout_);
+    connect(search_, &QLineEdit::textChanged, this, &OperationEditor::setFilter);
 
     type_ = new QLabel;
     name_ = new QLineEdit;
@@ -105,32 +132,53 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
         "Con otros programas de envío, GRBL no permite mover los ejes durante un M0: exporte un archivo\n"
         "por tramo o use fresas con anillo de tope."));
 
-    form_->addRow(QStringLiteral("Tipo:"), type_);
-    form_->addRow(QStringLiteral("Nombre:"), name_);
-    form_->addRow(QStringLiteral("Cara:"), side_);
-    form_->addRow(QStringLiteral("Herramienta:"), tool_);
-    form_->addRow(QString(), widthInfo_);
-    form_->addRow(QStringLiteral("Profundidad:"), depth_);
-    form_->addRow(QStringLiteral("Solapamiento:"), overlap_);
-    form_->addRow(QStringLiteral("Pasadas:"), passes_);
-    form_->addRow(QStringLiteral("Distancia al cobre:"), clearance_);
-    form_->addRow(QStringLiteral("Límite:"), boundary_);
-    form_->addRow(QStringLiteral("Tolerancia de broca:"), drillTol_);
-    form_->addRow(QStringLiteral("Exceso bajo la placa:"), breakthrough_);
-    form_->addRow(QStringLiteral("Incluir:"), plated_);
-    form_->addRow(QString(), nonPlated_);
-    form_->addRow(QStringLiteral("Lado del corte:"), contourSide_);
-    form_->addRow(QStringLiteral("Pestañas:"), tabCount_);
-    form_->addRow(QStringLiteral("Ancho de pestaña:"), tabWidth_);
-    form_->addRow(QStringLiteral("Alto de pestaña:"), tabHeight_);
-    form_->addRow(QStringLiteral("Modo:"), laserMode_);
-    form_->addRow(QStringLiteral("Anillos:"), rings_);
-    form_->addRow(QStringLiteral("Ángulo de relleno:"), hatch_);
-    form_->addRow(QString(), invert_);
-    form_->addRow(QStringLiteral("Mensaje:"), pauseMsg_);
-    form_->addRow(QString(), automatic_);
-    form_->addRow(QString(), recal_);
-    form_->addRow(QString(), pauseInfo_);
+    feedXY_ = new QLabel;
+    feedZ_ = new QLabel;
+    stepDown_ = new QLabel;
+    spindle_ = new QLabel;
+    auto *feedNote = new QLabel(QStringLiteral("Los avances son los de la herramienta: se cambian en la biblioteca "
+                                               "(Herramientas → Biblioteca)."));
+    feedNote->setWordWrap(true);
+    feedNote->setObjectName(QStringLiteral("textoSecundario"));
+
+    const int sGen = section(QStringLiteral("General"));
+    addRow(sGen, QStringLiteral("Tipo"), type_);
+    addRow(sGen, QStringLiteral("Nombre"), name_);
+    addRow(sGen, QStringLiteral("Cara"), side_);
+    const int sTool = section(QStringLiteral("Herramienta"));
+    addRow(sTool, QStringLiteral("Herramienta"), tool_);
+    addRow(sTool, QString(), widthInfo_);
+    const int sCut = section(QStringLiteral("Corte"));
+    addRow(sCut, QStringLiteral("Profundidad"), depth_);
+    addRow(sCut, QStringLiteral("Solapamiento"), overlap_);
+    addRow(sCut, QStringLiteral("Pasadas"), passes_);
+    addRow(sCut, QStringLiteral("Distancia al cobre"), clearance_);
+    addRow(sCut, QStringLiteral("Límite"), boundary_);
+    addRow(sCut, QStringLiteral("Tolerancia de broca"), drillTol_);
+    addRow(sCut, QStringLiteral("Exceso bajo la placa"), breakthrough_);
+    addRow(sCut, QStringLiteral("Incluir"), plated_);
+    addRow(sCut, QStringLiteral("No metalizados"), nonPlated_);
+    addRow(sCut, QStringLiteral("Lado del corte"), contourSide_);
+    const int sTabs = section(QStringLiteral("Pestañas de sujeción"));
+    addRow(sTabs, QStringLiteral("Pestañas"), tabCount_);
+    addRow(sTabs, QStringLiteral("Ancho de pestaña"), tabWidth_);
+    addRow(sTabs, QStringLiteral("Alto de pestaña"), tabHeight_);
+    const int sLaser = section(QStringLiteral("Láser"));
+    addRow(sLaser, QStringLiteral("Modo"), laserMode_);
+    addRow(sLaser, QStringLiteral("Anillos"), rings_);
+    addRow(sLaser, QStringLiteral("Ángulo de relleno"), hatch_);
+    addRow(sLaser, QStringLiteral("Polaridad inversa"), invert_);
+    const int sFeed = section(QStringLiteral("Avances"), false);
+    addRow(sFeed, QStringLiteral("Avance XY"), feedXY_);
+    addRow(sFeed, QStringLiteral("Avance Z"), feedZ_);
+    addRow(sFeed, QStringLiteral("Por pasada"), stepDown_);
+    addRow(sFeed, QStringLiteral("Husillo"), spindle_);
+    addRow(sFeed, QString(), feedNote);
+    const int sPause = section(QStringLiteral("Pausa"));
+    addRow(sPause, QStringLiteral("Mensaje"), pauseMsg_);
+    addRow(sPause, QStringLiteral("Automática"), automatic_);
+    addRow(sPause, QStringLiteral("Recalibrar Z"), recal_);
+    addRow(sPause, QString(), pauseInfo_);
 
     auto changed = [this] {
         if (!loading_)
@@ -195,12 +243,33 @@ void OperationEditor::populate()
     if (gen && !gen->requiresTool())
         tool_->addItem(QStringLiteral("(ninguna: solo brocas de la biblioteca)"), QString());
     bool found = false;
-    for (const auto &t : library_()) {
+    auto lib = library_();
+    std::stable_sort(lib.begin(), lib.end(), [](const tools::Tool &a, const tools::Tool &b) {
+        return static_cast<int>(a.type) < static_cast<int>(b.type);
+    });
+    int lastType = -1;
+    auto *model = qobject_cast<QStandardItemModel *>(tool_->model());
+    for (const auto &t : lib) {
         if (!cam::isCompatible(s.type, t.type))
             continue;
-        tool_->addItem(QStringLiteral("%1 · %2").arg(QString::fromUtf8(tools::toolTypeName(t.type)),
-                                                     QString::fromStdString(t.name)),
-                       QString::fromStdString(t.id));
+        if (static_cast<int>(t.type) != lastType) {
+            // Encabezado de grupo (no seleccionable)
+            lastType = static_cast<int>(t.type);
+            tool_->addItem(QString::fromUtf8(tools::toolTypeName(t.type)).toUpper(), QString::fromLatin1(kGroup));
+            if (model) {
+                auto *it = model->item(tool_->count() - 1);
+                it->setFlags(it->flags() & ~(Qt::ItemIsSelectable | Qt::ItemIsEnabled));
+                QFont f = it->font();
+                f.setBold(true);
+                f.setPointSizeF(f.pointSizeF() * 0.85);
+                it->setFont(f);
+            }
+        }
+        tool_->addItem(QStringLiteral("   %1").arg(QString::fromStdString(t.name)), QString::fromStdString(t.id));
+        tool_->setItemData(tool_->count() - 1,
+                           QStringLiteral("%1 · %2").arg(QString::fromUtf8(tools::toolTypeName(t.type)),
+                                                         QString::fromStdString(t.name)),
+                           Qt::ToolTipRole);
         if (s.hasTool && t.id == s.tool.id)
             found = true;
     }
@@ -212,6 +281,8 @@ void OperationEditor::populate()
                                      : tool_->findData(QString::fromLatin1(kSnapshot)));
     else
         tool_->setCurrentIndex(0);
+    if (tool_->currentData().toString() == QLatin1String(kGroup))
+        tool_->setCurrentIndex(std::min(tool_->count() - 1, tool_->currentIndex() + 1));
 
     depth_->setValue(s.depth);
     overlap_->setValue(s.overlap * 100);
@@ -253,30 +324,149 @@ void OperationEditor::updateRows()
     const bool iso = s.type == OperationType::Isolation, clr = s.type == OperationType::Clearing,
                drl = s.type == OperationType::Drilling, cnt = s.type == OperationType::Contour,
                las = s.type == OperationType::LaserExpose, pau = s.isPause(), fid = s.type == OperationType::Fiducials;
-    form_->setRowVisible(side_, !pau);
-    form_->setRowVisible(tool_, !pau);
-    form_->setRowVisible(widthInfo_, !pau);
-    form_->setRowVisible(pauseMsg_, pau);
-    form_->setRowVisible(automatic_, pau);
-    form_->setRowVisible(recal_, pau);
-    form_->setRowVisible(pauseInfo_, pau);
-    form_->setRowVisible(depth_, iso || clr);
-    form_->setRowVisible(overlap_, iso || clr || las);
-    form_->setRowVisible(passes_, iso);
-    form_->setRowVisible(clearance_, clr);
-    form_->setRowVisible(boundary_, clr);
-    form_->setRowVisible(drillTol_, drl || fid);
-    form_->setRowVisible(breakthrough_, drl || cnt || fid);
-    form_->setRowVisible(plated_, drl);
-    form_->setRowVisible(nonPlated_, drl);
-    form_->setRowVisible(contourSide_, cnt);
-    form_->setRowVisible(tabCount_, cnt);
-    form_->setRowVisible(tabWidth_, cnt);
-    form_->setRowVisible(tabHeight_, cnt);
-    form_->setRowVisible(laserMode_, las);
-    form_->setRowVisible(rings_, las && s.laserMode == cam::LaserMode::Rings);
-    form_->setRowVisible(hatch_, las && s.laserMode == cam::LaserMode::Fill);
-    form_->setRowVisible(invert_, las && s.laserMode == cam::LaserMode::Fill);
+    const QHash<QWidget *, bool> vis = {
+        {side_, !pau},
+        {tool_, !pau},
+        {widthInfo_, !pau},
+        {pauseMsg_, pau},
+        {automatic_, pau},
+        {recal_, pau},
+        {pauseInfo_, pau},
+        {depth_, iso || clr},
+        {overlap_, iso || clr || las},
+        {passes_, iso},
+        {clearance_, clr},
+        {boundary_, clr},
+        {drillTol_, drl || fid},
+        {breakthrough_, drl || cnt || fid},
+        {plated_, drl},
+        {nonPlated_, drl},
+        {contourSide_, cnt},
+        {tabCount_, cnt},
+        {tabWidth_, cnt},
+        {tabHeight_, cnt},
+        {laserMode_, las},
+        {rings_, las && s.laserMode == cam::LaserMode::Rings},
+        {hatch_, las && s.laserMode == cam::LaserMode::Fill},
+        {invert_, las && s.laserMode == cam::LaserMode::Fill},
+        {feedXY_, !pau && s.hasTool},
+        {feedZ_, !pau && s.hasTool && !las},
+        {stepDown_, !pau && s.hasTool && !las},
+        {spindle_, !pau && s.hasTool},
+    };
+    for (auto &r : rows_) {
+        if (vis.contains(r.field))
+            r.typeVisible = vis.value(r.field);
+        else if (sections_[r.sec].title == QLatin1String("Avances"))
+            r.typeVisible = !pau && s.hasTool;   // la nota acompaña a los avances
+    }
+    if (s.hasTool) {
+        const auto &t = s.tool;
+        feedXY_->setText(QStringLiteral("%1 mm/min").arg(t.feedXY, 0, 'f', 0));
+        feedZ_->setText(QStringLiteral("%1 mm/min").arg(t.feedZ, 0, 'f', 0));
+        stepDown_->setText(QStringLiteral("%1 mm").arg(t.stepDown, 0, 'f', 3));
+        spindle_->setText(t.isMechanical() ? QStringLiteral("%1 RPM").arg(t.spindleRpm, 0, 'f', 0)
+                                           : QStringLiteral("Láser al %1 %").arg(t.laserPower, 0, 'f', 0));
+    }
+    applyVisibility();
+}
+
+int OperationEditor::section(const QString &title, bool expanded)
+{
+    auto *box = new QWidget;
+    box->setObjectName(QStringLiteral("seccionParametros"));
+    auto *bv = new QVBoxLayout(box);
+    bv->setContentsMargins(0, 0, 0, 0);
+    bv->setSpacing(2);
+    auto *hdr = new QToolButton;
+    hdr->setObjectName(QStringLiteral("cabeceraSeccion"));
+    hdr->setText(title);
+    hdr->setCheckable(true);
+    hdr->setChecked(expanded);
+    hdr->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    hdr->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    hdr->setIcon(icons::icon(expanded ? QStringLiteral("chev") : QStringLiteral("right")));
+    hdr->setIconSize(QSize(14, 14));
+    hdr->setCursor(Qt::PointingHandCursor);
+    auto *body = new QWidget;
+    auto *form = new QFormLayout(body);
+    form->setContentsMargins(8, 2, 4, 8);
+    form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    body->setVisible(expanded);
+    bv->addWidget(hdr);
+    bv->addWidget(body);
+    sectionsLayout_->addWidget(box);
+    connect(hdr, &QToolButton::toggled, this, [hdr, body](bool on) {
+        body->setVisible(on);
+        hdr->setIcon(icons::icon(on ? QStringLiteral("chev") : QStringLiteral("right")));
+    });
+    sections_.append({title, hdr, body, form});
+    return static_cast<int>(sections_.size()) - 1;
+}
+
+void OperationEditor::addRow(int sec, const QString &label, QWidget *field)
+{
+    if (label.isEmpty())
+        sections_[sec].form->addRow(field);
+    else
+        sections_[sec].form->addRow(label + QLatin1Char(':'), field);
+    rows_.append({sec, label, field});
+}
+
+void OperationEditor::addSection(const QString &title, QWidget *content, bool expanded)
+{
+    const int sec = section(title, expanded);
+    sections_[sec].custom = true;
+    sections_[sec].form->addRow(content);
+    rows_.append({sec, title, content});
+    applyVisibility();
+}
+
+bool OperationEditor::setSectionExpanded(const QString &title, bool expanded)
+{
+    for (auto &sec : sections_)
+        if (sec.title == title) {
+            sec.header->setChecked(expanded);
+            return true;
+        }
+    return false;
+}
+
+QStringList OperationEditor::visibleSections() const
+{
+    QStringList out;
+    for (const auto &sec : sections_)
+        if (!sec.header->parentWidget()->isHidden())
+            out << sec.title;
+    return out;
+}
+
+void OperationEditor::setFilter(const QString &text)
+{
+    filter_ = plain(text.trimmed());
+    if (search_->text() != text)
+        search_->setText(text);
+    applyVisibility();
+}
+
+void OperationEditor::applyVisibility()
+{
+    QList<int> shown(sections_.size(), 0);
+    for (const auto &r : rows_) {
+        const auto &sec = sections_[r.sec];
+        bool on = r.typeVisible;
+        if (on && !filter_.isEmpty() && !sec.custom)
+            on = plain(r.label).contains(filter_) || plain(sec.title).contains(filter_);
+        sec.form->setRowVisible(r.field, on);
+        if (on && (!r.label.isEmpty() || sec.custom || filter_.isEmpty()))
+            ++shown[r.sec];
+    }
+    for (int i = 0; i < sections_.size(); ++i) {
+        auto &sec = sections_[i];
+        sec.header->parentWidget()->setVisible(shown[i] > 0);
+        if (!filter_.isEmpty() && shown[i] > 0 && !sec.custom)
+            sec.header->setChecked(true);
+    }
 }
 
 void OperationEditor::updateWidthInfo()
@@ -355,7 +545,9 @@ void OperationEditor::collect()
     s.side = static_cast<board::MachiningSide>(side_->currentData().toInt());
     const QString id = tool_->currentData().toString();
     bool toolChanged = false;
-    if (id.isEmpty()) {
+    if (id == QLatin1String(kGroup)) {
+        // encabezado: no cambia la herramienta
+    } else if (id.isEmpty()) {
         s.hasTool = false;
     } else if (id != QLatin1String(kSnapshot)) {
         for (const auto &t : library_())

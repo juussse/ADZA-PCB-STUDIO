@@ -892,6 +892,29 @@ void CalibrationPage::setXYZeroHere()
     send(machine::grbl::setXYZero());
 }
 
+bool CalibrationPage::setAxesZeroHere(bool x, bool y, bool z)
+{
+    if (!x && !y && !z)
+        return false;
+    if (!send(machine::grbl::setAxesZero(x, y, z)))
+        return false;
+    QStringList axes;
+    if (x)
+        axes << QStringLiteral("X");
+    if (y)
+        axes << QStringLiteral("Y");
+    if (z)
+        axes << QStringLiteral("Z");
+    QString txt = QStringLiteral("Cero de trabajo %1 fijado en la posición actual.").arg(axes.join(QStringLiteral(", ")));
+    if (z) {
+        zZero_ = true;   // fijado a mano: vale como cero Z, pero sin la precisión de la sonda
+        txt += QStringLiteral(" Z se fijó a mano (sin sonda): compruebe que la punta toca justo el cobre.");
+        updateSteps();
+    }
+    result_->setText(txt);
+    return true;
+}
+
 bool CalibrationPage::zeroZWithContinuity()
 {
     const machine::ProbeConfig *pc = nullptr;

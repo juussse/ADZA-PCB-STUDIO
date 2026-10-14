@@ -549,6 +549,8 @@ PostResult postProcessGrbl(const std::vector<PostStep> &steps, const board::Boar
             f.tool = firstItem->tp->tool;
             f.hasTool = true;
             f.side = firstItem->spec->side;
+            f.operation = firstItem->spec->type;
+            f.hasOperation = true;
         }
         if (!opt.generatedAt.empty())
             h.comment("Generado: " + opt.generatedAt);

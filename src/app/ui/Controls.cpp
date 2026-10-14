@@ -7,6 +7,13 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
+#include <QGraphicsDropShadowEffect>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QScrollArea>
+#include <QToolButton>
+#include <QVBoxLayout>
+#include "Icons.h"
 
 #include <algorithm>
 #include <cmath>
@@ -222,14 +229,18 @@ void JobTimeline::paintEvent(QPaintEvent *)
     for (size_t i = 0; i < segs_.size(); ++i) {
         const double w = b.width() * std::max(0.0, segs_[i].seconds) / total;
         const QRectF r(x, b.top(), w, b.height());
-        QColor c = shades[i % 4];
+        const bool opColor = segs_[i].color.isValid();
+        QColor c = opColor ? segs_[i].color : shades[i % 4];
         const bool done = static_cast<int>(i) < file_;
         const bool cur = static_cast<int>(i) == file_;
         if (!done && !cur)
-            c.setAlphaF(0.55);
+            c.setAlphaF(opColor ? 0.6 : 0.55);
         p.fillRect(r, c);
+        if (i > 0) {
+            p.fillRect(QRectF(r.left(), r.top(), 2, r.height()), theme::panel());
+        }
         if (w > 60) {
-            p.setPen(Qt::white);
+            p.setPen(opColor ? QColor(15, 27, 51) : QColor(Qt::white));
             p.drawText(r.adjusted(6, 0, -4, 0), Qt::AlignVCenter | Qt::AlignLeft,
                        p.fontMetrics().elidedText(QStringLiteral("%1. %2").arg(i + 1).arg(segs_[i].label), Qt::ElideRight,
                                                   static_cast<int>(w - 10)));
@@ -286,6 +297,208 @@ void JobTimeline::mouseMoveEvent(QMouseEvent *e)
 {
     if (e->buttons() & Qt::LeftButton)
         seekTo(e->position().x());
+}
+
+// ===========================================================================
+// FloatingPanel
+// ===========================================================================
+FloatingPanel::FloatingPanel(const QString &title, const QString &iconName, bool detachable, QWidget *parent)
+    : QFrame(parent), home_(parent)
+{
+    setObjectName(QStringLiteral("ventanaFlotante"));
+    setAttribute(Qt::WA_StyledBackground, true);
+    auto *shadow = new QGraphicsDropShadowEffect(this);
+    shadow->setBlurRadius(36);
+    shadow->setOffset(0, 10);
+    shadow->setColor(QColor(0, 0, 0, 110));
+    setGraphicsEffect(shadow);
+    auto *v = new QVBoxLayout(this);
+    v->setContentsMargins(0, 0, 0, 0);
+    v->setSpacing(0);
+    header_ = new QWidget;
+    header_->setObjectName(QStringLiteral("cabeceraFlotante"));
+    header_->setAttribute(Qt::WA_StyledBackground, true);
+    header_->setCursor(Qt::SizeAllCursor);
+    header_->installEventFilter(this);
+    auto *h = new QHBoxLayout(header_);
+    h->setContentsMargins(10, 6, 6, 6);
+    h->setSpacing(6);
+    auto *grip = new QLabel;
+    grip->setPixmap(icons::pixmap(QStringLiteral("grip"), 16, theme::muted()));
+    icon_ = new QLabel;
+    title_ = new QLabel;
+    title_->setObjectName(QStringLiteral("tituloFlotante"));
+    h->addWidget(grip);
+    h->addWidget(icon_);
+    h->addWidget(title_, 1);
+    auto mk = [this, h](const QString &ic, const QString &tip) {
+        auto *b = new QToolButton;
+        b->setIcon(icons::icon(ic));
+        b->setToolTip(tip);
+        b->setAutoRaise(true);
+        b->setCursor(Qt::ArrowCursor);
+        h->addWidget(b);
+        return b;
+    };
+    pop_ = mk(QStringLiteral("pop"), QStringLiteral("Desacoplar en una ventana aparte"));
+    pop_->setVisible(detachable);
+    auto *close = mk(QStringLiteral("x"), QStringLiteral("Cerrar"));
+    close->setObjectName(QStringLiteral("cerrarFlotante"));
+    connect(pop_, &QToolButton::clicked, this, [this] { setDetached(!detached_); });
+    connect(close, &QToolButton::clicked, this, [this] {
+        hide();
+        emit closed();
+    });
+    v->addWidget(header_);
+    scroll_ = new QScrollArea;
+    scroll_->setWidgetResizable(true);
+    scroll_->setFrameShape(QFrame::NoFrame);
+    scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll_->viewport()->setObjectName(QStringLiteral("cuerpoFlotante"));
+    v->addWidget(scroll_, 1);
+    setTitle(title, iconName);
+    if (parent)
+        parent->installEventFilter(this);
+}
+
+void FloatingPanel::setTitle(const QString &title, const QString &iconName)
+{
+    title_->setText(title);
+    icon_->setVisible(!iconName.isEmpty());
+    if (!iconName.isEmpty())
+        icon_->setPixmap(icons::pixmap(iconName, 16));
+    setWindowTitle(title);
+}
+
+QWidget *FloatingPanel::setContent(QWidget *w)
+{
+    QWidget *old = takeContent();
+    content_ = w;
+    if (w) {
+        scroll_->setWidget(w);
+        w->show();
+    }
+    fitToParent();
+    return old;
+}
+
+QWidget *FloatingPanel::takeContent()
+{
+    QWidget *w = content_;
+    if (w) {
+        scroll_->takeWidget();
+        w->setParent(nullptr);
+    }
+    content_ = nullptr;
+    return w;
+}
+
+void FloatingPanel::fitToParent()
+{
+    if (detached_ || !parentWidget())
+        return;
+    const QSize avail = parentWidget()->size() - QSize(24, 24);
+    const int w = std::min(std::max(width(), 300), std::max(260, avail.width()));
+    int h = header_->sizeHint().height() + (content_ ? content_->sizeHint().height() + 14 : 120);
+    h = std::min(h, std::max(160, avail.height()));
+    resize(w, h);
+    if (anchored_) {
+        placeCorner();
+        return;
+    }
+    move(std::clamp(x(), 0, std::max(0, parentWidget()->width() - width())),
+         std::clamp(y(), 0, std::max(0, parentWidget()->height() - height())));
+}
+
+void FloatingPanel::placeCorner()
+{
+    const int x = anchor_ == Qt::TopLeftCorner || anchor_ == Qt::BottomLeftCorner
+                      ? margin_
+                      : parentWidget()->width() - width() - margin_;
+    const int y = anchor_ == Qt::TopLeftCorner || anchor_ == Qt::TopRightCorner
+                      ? margin_
+                      : parentWidget()->height() - height() - margin_;
+    move(std::max(0, x), std::max(0, y));
+}
+
+void FloatingPanel::placeAt(Qt::Corner corner, int margin)
+{
+    // Queda anclada a esa esquina hasta que el usuario la arrastre
+    anchor_ = corner;
+    margin_ = margin;
+    anchored_ = true;
+    fitToParent();
+}
+
+void FloatingPanel::setDetached(bool on)
+{
+    if (on == detached_ || !home_)
+        return;
+    detached_ = on;
+    const bool vis = isVisible();
+    if (on) {
+        const QPoint g = mapToGlobal(QPoint(0, 0));
+        setParent(home_->window(), Qt::Tool);
+        setGraphicsEffect(nullptr);
+        move(g);
+        pop_->setIcon(icons::icon(QStringLiteral("pin")));
+        pop_->setToolTip(QStringLiteral("Volver a acoplar en la vista"));
+    } else {
+        setParent(home_);
+        setWindowFlags(Qt::Widget);
+        auto *shadow = new QGraphicsDropShadowEffect(this);
+        shadow->setBlurRadius(36);
+        shadow->setOffset(0, 10);
+        shadow->setColor(QColor(0, 0, 0, 110));
+        setGraphicsEffect(shadow);
+        pop_->setIcon(icons::icon(QStringLiteral("pop")));
+        pop_->setToolTip(QStringLiteral("Desacoplar en una ventana aparte"));
+        placeAt(Qt::TopRightCorner);
+    }
+    if (vis)
+        show();
+    raise();
+}
+
+bool FloatingPanel::eventFilter(QObject *o, QEvent *e)
+{
+    if (o == parentWidget() && e->type() == QEvent::Resize && !detached_) {
+        fitToParent();
+        return false;
+    }
+    if (o != header_ || detached_)
+        return QFrame::eventFilter(o, e);
+    switch (e->type()) {
+    case QEvent::MouseButtonPress: {
+        auto *me = static_cast<QMouseEvent *>(e);
+        if (me->button() == Qt::LeftButton) {
+            dragging_ = true;
+            anchored_ = false;
+            dragStart_ = me->globalPosition().toPoint();
+            posStart_ = pos();
+            raise();
+            return true;
+        }
+        break;
+    }
+    case QEvent::MouseMove:
+        if (dragging_) {
+            auto *me = static_cast<QMouseEvent *>(e);
+            QPoint p = posStart_ + (me->globalPosition().toPoint() - dragStart_);
+            if (parentWidget())
+                p = QPoint(std::clamp(p.x(), 0, std::max(0, parentWidget()->width() - width())),
+                           std::clamp(p.y(), 0, std::max(0, parentWidget()->height() - 40)));
+            move(p);
+            return true;
+        }
+        break;
+    case QEvent::MouseButtonRelease:
+        dragging_ = false;
+        break;
+    default:
+        break;
+    }
+    return QFrame::eventFilter(o, e);
 }
 
 } // namespace adza::app

@@ -92,6 +92,7 @@ private:
     void processQueue();
     void onGenerated();
     void refreshSummary();
+    void refreshHeader(int index);
     QWidget *buildQuickAssistant();
     QWidget *buildSummary();
 
@@ -107,6 +108,7 @@ private:
     OperationEditor *editor_;
     QLabel *resultStats_;
     QLabel *resultDiag_;
+    QLabel *opHeader_ = nullptr;
     PcbViewer *viewer_;
     QWidget *quick_ = nullptr, *editorArea_ = nullptr;
     QButtonGroup *quickPlan_ = nullptr, *quickQuality_ = nullptr;

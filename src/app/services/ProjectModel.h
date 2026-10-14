@@ -58,6 +58,10 @@ QColor defaultColor(layers::LayerFunction f);
 int drawOrder(layers::LayerFunction f);
 /// Color con el que se dibujan las trayectorias de cada tipo de operación.
 QColor operationColor(cam::OperationType t);
+/// Color de la operación en la interfaz (leyendas, secuencia, línea de tiempo).
+QColor operationAccent(cam::OperationType t);
+/// Descripción corta de la operación (menú «Añadir»).
+QString operationDescription(cam::OperationType t);
 const char *statusName(OpStatus s);
 
 /// geo::Transform2D → QTransform (misma convención: x' = a·x + b·y + tx).

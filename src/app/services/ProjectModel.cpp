@@ -83,6 +83,34 @@ QColor operationColor(cam::OperationType t)
     return Qt::white;
 }
 
+QColor operationAccent(cam::OperationType t)
+{
+    switch (t) {
+    case cam::OperationType::Isolation: return QColor(0x3F, 0xB6, 0xC9);
+    case cam::OperationType::Clearing: return QColor(0x7F, 0xC9, 0x7F);
+    case cam::OperationType::Drilling: return QColor(0xE8, 0xC5, 0x47);
+    case cam::OperationType::Contour: return QColor(0xE0, 0x7A, 0x3A);
+    case cam::OperationType::LaserExpose: return QColor(0xD9, 0x6C, 0x9A);
+    case cam::OperationType::Pause: return QColor(0x8A, 0x94, 0xA6);
+    case cam::OperationType::Fiducials: return QColor(0x9C, 0x7B, 0xD6);
+    }
+    return QColor(0x8A, 0x94, 0xA6);
+}
+
+QString operationDescription(cam::OperationType t)
+{
+    switch (t) {
+    case cam::OperationType::Isolation: return QStringLiteral("Fresa alrededor de pistas y pads");
+    case cam::OperationType::Clearing: return QStringLiteral("Retira el cobre sobrante de una zona");
+    case cam::OperationType::Drilling: return QStringLiteral("Agujeros con las brocas de la biblioteca");
+    case cam::OperationType::Contour: return QStringLiteral("Recorta la placa, con pestañas de sujeción");
+    case cam::OperationType::LaserExpose: return QStringLiteral("Expone la resina para la corrosión");
+    case cam::OperationType::Pause: return QStringLiteral("Detiene el programa (M0) tras la seleccionada");
+    case cam::OperationType::Fiducials: return QStringLiteral("Marcas para alinear la segunda cara");
+    }
+    return {};
+}
+
 const char *statusName(OpStatus s)
 {
     switch (s) {

@@ -72,6 +72,8 @@ public:
     void jog(double dx, double dy, double dz);
     void goTo(double x, double y);
     void setXYZeroHere();
+    /// Cero de trabajo en los ejes elegidos, en la posición actual (Z: a ojo, sin sonda).
+    bool setAxesZeroHere(bool x, bool y, bool z);
     /// Cero Z con la sonda de continuidad en la posición actual.
     bool zeroZWithContinuity();
     void mountSelectedProbe();

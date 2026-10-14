@@ -14,6 +14,8 @@
 #include "PcbViewer3D.h"
 #include "SimulationPage.h"
 #include "Theme.h"
+#include "Icons.h"
+#include "Controls.h"
 #include "services/GcodeExport.h"
 #include "ToolLibraryDialog.h"
 #include "services/ProjectFile.h"
@@ -40,6 +42,7 @@
 #include <QMimeData>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QMenu>
 #include <QStyle>
 #include <QSettings>
 #include <QSplitter>
@@ -157,6 +160,8 @@ MainWindow::MainWindow(QWidget *parent)
     refreshToolSummary();
     updateTitle();
     setExpertMode(QSettings().value(QStringLiteral("interfaz/experto"), true).toBool());
+    if (QSettings().value(QStringLiteral("interfaz/panelContraido"), false).toBool())
+        setSidebarCollapsed(true);
 
     QSettings s;
     restoreGeometry(s.value(QStringLiteral("ventana/geometria")).toByteArray());
@@ -226,13 +231,13 @@ QWidget *MainWindow::buildTopBar()
     connect(btnSimple_, &QPushButton::clicked, this, [this] { setExpertMode(false); });
     connect(btnExpert_, &QPushButton::clicked, this, [this] { setExpertMode(true); });
 
-    auto *gen = new QPushButton(QStringLiteral("Generar trayectorias"));
+    auto *gen = new QPushButton(icons::icon(QStringLiteral("play"), Qt::white), QStringLiteral("Generar"));
     gen->setObjectName(QStringLiteral("generarBarra"));
-    gen->setToolTip(QStringLiteral("Genera todas las operaciones activas de la secuencia."));
+    gen->setToolTip(QStringLiteral("Generar trayectorias: genera todas las operaciones activas de la secuencia."));
     theme::setRole(gen, theme::Role::Primary);
-    auto *send = new QPushButton(QStringLiteral("Enviar a la CNC…"));
+    auto *send = new QPushButton(icons::icon(QStringLiteral("send"), Qt::white), QStringLiteral("Enviar"));
     send->setObjectName(QStringLiteral("enviarBarra"));
-    send->setToolTip(QStringLiteral("Prepara el trabajo con las correcciones y abre el diálogo de envío."));
+    send->setToolTip(QStringLiteral("Enviar a la CNC: prepara el trabajo con las correcciones y abre el diálogo de envío."));
     theme::setRole(send, theme::Role::TopBar);
     h->addWidget(gen);
     h->addWidget(send);
@@ -250,18 +255,38 @@ QWidget *MainWindow::buildTopBar()
 
 QWidget *MainWindow::buildPreparePage()
 {
-    auto *split = new QSplitter;
+    prepSplit_ = new QSplitter;
 
-    // --- Barra lateral: tarjetas de ajustes ------------------------------------
+    // --- Panel lateral desplegado: tarjetas de ajustes ---------------------------
+    auto *expanded = new QWidget;
+    auto *ev = new QVBoxLayout(expanded);
+    ev->setContentsMargins(0, 0, 0, 0);
+    ev->setSpacing(0);
+    auto *head = new QWidget;
+    head->setObjectName(QStringLiteral("barraLateral"));
+    auto *hh = new QHBoxLayout(head);
+    hh->setContentsMargins(14, 8, 6, 0);
+    auto *ht = new QLabel(QStringLiteral("PROYECTO"));
+    ht->setObjectName(QStringLiteral("tituloTarjeta"));
+    auto *collapse = new QToolButton;
+    collapse->setObjectName(QStringLiteral("contraerPanel"));
+    collapse->setIcon(icons::icon(QStringLiteral("collapse")));
+    collapse->setToolTip(QStringLiteral("Contraer el panel: las secciones se abren en ventanas flotantes"));
+    collapse->setAutoRaise(true);
+    hh->addWidget(ht, 1);
+    hh->addWidget(collapse);
+    ev->addWidget(head);
+    connect(collapse, &QToolButton::clicked, this, [this] { setSidebarCollapsed(true); });
+
     auto *scroll = new QScrollArea;
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
     scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     auto *side = new QWidget;
     side->setObjectName(QStringLiteral("barraLateral"));
-    auto *sv = new QVBoxLayout(side);
-    sv->setContentsMargins(10, 0, 10, 10);
-    sv->setSpacing(2);
+    sideLayout_ = new QVBoxLayout(side);
+    sideLayout_->setContentsMargins(10, 0, 10, 10);
+    sideLayout_->setSpacing(2);
 
     auto *gMachine = new QGroupBox(QStringLiteral("Máquina"));
     auto *ml = new QVBoxLayout(gMachine);
@@ -270,37 +295,31 @@ QWidget *MainWindow::buildPreparePage()
     machineSummary_ = new QLabel;
     machineSummary_->setWordWrap(true);
     machineSummary_->setTextFormat(Qt::RichText);
-    auto *bMachines = new QPushButton(QStringLiteral("Gestionar máquinas…"));
+    auto *bMachines = new QPushButton(icons::icon(QStringLiteral("cog")), QStringLiteral("Gestionar máquinas…"));
     ml->addWidget(machineCombo_);
     ml->addWidget(machineSummary_);
     ml->addWidget(bMachines);
-    sv->addWidget(gMachine);
     connect(bMachines, &QPushButton::clicked, this, &MainWindow::openMachineDialog);
     connect(machineCombo_, &QComboBox::activated, this,
             [this](int i) { setActiveMachine(machineCombo_->itemText(i)); });
-
-    sv->addWidget(boardPanel_);
 
     auto *gLayers = new QGroupBox(QStringLiteral("Capas del proyecto"));
     auto *ll = new QVBoxLayout(gLayers);
     ll->addWidget(layerPanel_);
     auto *ib = new QHBoxLayout;
-    auto *bImport = new QPushButton(QStringLiteral("Importar archivos…"));
+    auto *bImport = new QPushButton(icons::icon(QStringLiteral("plus"), Qt::white), QStringLiteral("Importar"));
     bImport->setObjectName(QStringLiteral("importarArchivos"));
+    bImport->setToolTip(QStringLiteral("Importar archivos Gerber y Excellon (también puede arrastrarlos a la ventana)"));
     theme::setRole(bImport, theme::Role::Primary);
-    auto *bZip = new QPushButton(QStringLiteral("Importar ZIP…"));
-    ib->addWidget(bImport, 1);
+    auto *bZip = new QPushButton(icons::icon(QStringLiteral("folder")), QStringLiteral("ZIP"));
+    bZip->setToolTip(QStringLiteral("Importar un ZIP de fabricación"));
+    ib->addWidget(bImport, 2);
     ib->addWidget(bZip, 1);
     ll->addLayout(ib);
-    ll->addWidget(note(QStringLiteral(
-        "Gerber y Excellon de KiCad, Eagle/Fusion, Proteus, EasyEDA u otros (sueltos o en un ZIP). También puede "
-        "arrastrarlos a la ventana.")));
-    sv->addWidget(gLayers);
     connect(bImport, &QPushButton::clicked, this, &MainWindow::chooseFiles);
     connect(bZip, &QPushButton::clicked, this, &MainWindow::chooseZip);
 
     theme::markExpert(transformPanel_);
-    sv->addWidget(transformPanel_);
 
     auto *gFiles = new QGroupBox(QStringLiteral("Archivos importados"));
     theme::markExpert(gFiles);
@@ -310,9 +329,9 @@ QWidget *MainWindow::buildPreparePage()
     fileTable_->setHorizontalHeaderLabels({QStringLiteral("Archivo"), QStringLiteral("Formato"),
                                            QStringLiteral("Función"), QStringLiteral("Detección"),
                                            QStringLiteral("Avisos"), QStringLiteral("Errores")});
-    auto *hh = fileTable_->horizontalHeader();
-    hh->setSectionResizeMode(QHeaderView::ResizeToContents);
-    hh->setSectionResizeMode(0, QHeaderView::Interactive);
+    auto *fh = fileTable_->horizontalHeader();
+    fh->setSectionResizeMode(QHeaderView::ResizeToContents);
+    fh->setSectionResizeMode(0, QHeaderView::Interactive);
     fileTable_->setColumnWidth(0, 170);
     fileTable_->setWordWrap(false);
     fileTable_->setMinimumHeight(150);
@@ -321,14 +340,13 @@ QWidget *MainWindow::buildPreparePage()
     fileTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     fl->addWidget(fileTable_, 1);
     auto *fb = new QHBoxLayout;
-    auto *bRemove = new QPushButton(QStringLiteral("Quitar seleccionado"));
-    auto *bClear = new QPushButton(QStringLiteral("Quitar todo"));
+    auto *bRemove = new QPushButton(icons::icon(QStringLiteral("x")), QStringLiteral("Quitar"));
+    bRemove->setToolTip(QStringLiteral("Quitar el archivo seleccionado"));
+    auto *bClear = new QPushButton(icons::icon(QStringLiteral("trash"), QColor(192, 57, 43)), QStringLiteral("Quitar todo"));
     theme::setRole(bClear, theme::Role::Danger);
     fb->addWidget(bRemove);
     fb->addWidget(bClear);
     fl->addLayout(fb);
-    sv->addWidget(gFiles);
-    sv->addStretch(1);
     connect(bRemove, &QPushButton::clicked, this, [this] {
         const int r = fileTable_->currentRow();
         if (r >= 0)
@@ -341,14 +359,74 @@ QWidget *MainWindow::buildPreparePage()
             model_->clear();
     });
 
+    sections_ = {
+        {QStringLiteral("maquina"), QStringLiteral("Máquina"), QStringLiteral("machine"), gMachine},
+        {QStringLiteral("placa"), QStringLiteral("Placa y material"), QStringLiteral("board"), boardPanel_},
+        {QStringLiteral("capas"), QStringLiteral("Capas del proyecto"), QStringLiteral("layers"), gLayers},
+        {QStringLiteral("colocacion"), QStringLiteral("Colocación del diseño"), QStringLiteral("move"), transformPanel_},
+        {QStringLiteral("archivos"), QStringLiteral("Archivos importados"), QStringLiteral("file"), gFiles},
+    };
+    for (const auto &sec : sections_)
+        sideLayout_->addWidget(sec.widget);
+    sideLayout_->addStretch(1);
     scroll->setWidget(side);
-    scroll->setMinimumWidth(420);
-    split->addWidget(scroll);
-    split->addWidget(buildViewerPane());
-    split->setStretchFactor(1, 1);
-    split->setCollapsible(0, false);
-    split->setSizes({430, 1000});
-    return split;
+    ev->addWidget(scroll, 1);
+
+    sideStack_ = new QStackedWidget;
+    sideStack_->setObjectName(QStringLiteral("panelLateral"));
+    sideStack_->addWidget(expanded);
+    sideStack_->addWidget(buildRail());
+    sideStack_->setMinimumWidth(420);
+
+    prepSplit_->addWidget(sideStack_);
+    prepSplit_->addWidget(buildViewerPane());
+    prepSplit_->setStretchFactor(1, 1);
+    prepSplit_->setCollapsible(0, false);
+    prepSplit_->setSizes({430, 1000});
+    return prepSplit_;
+}
+
+QWidget *MainWindow::buildRail()
+{
+    auto *rail = new QWidget;
+    rail->setObjectName(QStringLiteral("rielLateral"));
+    rail->setAttribute(Qt::WA_StyledBackground, true);
+    auto *v = new QVBoxLayout(rail);
+    v->setContentsMargins(6, 10, 6, 10);
+    v->setSpacing(4);
+    auto make = [rail, v](const QString &icon, const QString &text, const QString &name) {
+        auto *b = new QToolButton(rail);
+        b->setObjectName(name);
+        b->setProperty("riel", true);
+        b->setIcon(icons::icon(icon, QColor(0xD5, 0xDC, 0xE7)));
+        b->setIconSize(QSize(20, 20));
+        b->setText(text);
+        b->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+        b->setCursor(Qt::PointingHandCursor);
+        v->addWidget(b, 0, Qt::AlignHCenter);
+        return b;
+    };
+    auto *imp = make(QStringLiteral("plus"), QStringLiteral("Importar"), QStringLiteral("rielImportar"));
+    imp->setToolTip(QStringLiteral("Importar archivos de fabricación"));
+    connect(imp, &QToolButton::clicked, this, &MainWindow::chooseFiles);
+    const QStringList shortNames = {QStringLiteral("Máquina"), QStringLiteral("Placa"), QStringLiteral("Capas"),
+                                    QStringLiteral("Colocar"), QStringLiteral("Archivos")};
+    for (int i = 0; i < sections_.size(); ++i) {
+        auto &sec = sections_[i];
+        auto *b = make(sec.icon, shortNames.value(i), QStringLiteral("riel_%1").arg(sec.key));
+        b->setCheckable(true);
+        b->setToolTip(sec.title);
+        if (theme::isExpertOnly(sec.widget))
+            theme::markExpert(b);
+        const QString key = sec.key;
+        connect(b, &QToolButton::clicked, this, [this, key] { toggleFloatingSection(key); });
+        sec.railButton = b;
+    }
+    v->addStretch(1);
+    auto *expand = make(QStringLiteral("expand"), QStringLiteral("Panel"), QStringLiteral("desplegarPanel"));
+    expand->setToolTip(QStringLiteral("Desplegar el panel lateral"));
+    connect(expand, &QToolButton::clicked, this, [this] { setSidebarCollapsed(false); });
+    return rail;
 }
 
 QWidget *MainWindow::buildViewerPane()
@@ -357,52 +435,119 @@ QWidget *MainWindow::buildViewerPane()
     auto *vl = new QVBoxLayout(viewBox);
     vl->setContentsMargins(0, 0, 0, 0);
     vl->setSpacing(0);
-    auto *tb = new QToolBar;
-    tb->setIconSize(QSize(16, 16));
-    tb->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    auto *viewGrp = new QActionGroup(tb);
-    actViewTop_ = tb->addAction(QStringLiteral("Superior"));
-    actViewBottom_ = tb->addAction(QStringLiteral("Inferior"));
-    actView3D_ = tb->addAction(QStringLiteral("3D"));
+
+    // --- Barra de herramientas: Importar, menú de vista, herramientas e info -----
+    auto *bar = new QWidget;
+    bar->setObjectName(QStringLiteral("barraHerramientas"));
+    bar->setAttribute(Qt::WA_StyledBackground, true);
+    auto *bl = new QHBoxLayout(bar);
+    bl->setContentsMargins(8, 5, 12, 5);
+    bl->setSpacing(4);
+
+    auto *imp = new QToolButton;
+    imp->setObjectName(QStringLiteral("menuImportar"));
+    imp->setText(QStringLiteral("Importar  ▾"));
+    imp->setIcon(icons::icon(QStringLiteral("plus")));
+    imp->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    imp->setPopupMode(QToolButton::InstantPopup);
+    imp->setProperty("menuVista", true);
+    auto *impMenu = new QMenu(imp);
+    impMenu->addAction(icons::icon(QStringLiteral("file")), QStringLiteral("Archivos de fabricación…"), this,
+                       &MainWindow::chooseFiles);
+    impMenu->addAction(icons::icon(QStringLiteral("folder")), QStringLiteral("ZIP de fabricación…"), this,
+                       &MainWindow::chooseZip);
+    imp->setMenu(impMenu);
+    bl->addWidget(imp);
+    auto sep = [bl] {
+        auto *s = new QFrame;
+        s->setFrameShape(QFrame::VLine);
+        s->setStyleSheet(QStringLiteral("color: rgba(127,140,160,.35);"));
+        bl->addSpacing(4);
+        bl->addWidget(s);
+        bl->addSpacing(4);
+    };
+    sep();
+
+    auto *viewGrp = new QActionGroup(this);
+    actViewTop_ = new QAction(QStringLiteral("Superior"), this);
+    actViewBottom_ = new QAction(QStringLiteral("Inferior (espejada)"), this);
+    actView3D_ = new QAction(icons::icon(QStringLiteral("cube")), QStringLiteral("3D"), this);
     for (auto *a : {actViewTop_, actViewBottom_, actView3D_}) {
         a->setCheckable(true);
         viewGrp->addAction(a);
     }
     actViewTop_->setChecked(true);
-    actViewTop_->setToolTip(QStringLiteral("Vista superior (2D)."));
-    actViewBottom_->setToolTip(QStringLiteral("Vista inferior (2D), espejada como si se mirara la placa desde abajo."));
-    actView3D_->setToolTip(QStringLiteral("Vista previa 3D con el espesor de la placa y ambas caras."));
+    actViewTop_->setShortcut(QKeySequence(Qt::ALT | Qt::Key_1));
+    actViewBottom_->setShortcut(QKeySequence(Qt::ALT | Qt::Key_2));
+    actView3D_->setShortcut(QKeySequence(Qt::ALT | Qt::Key_3));
     connect(actViewTop_, &QAction::triggered, this, [this] { setView(View::Top); });
     connect(actViewBottom_, &QAction::triggered, this, [this] { setView(View::Bottom); });
     connect(actView3D_, &QAction::triggered, this, [this] { setView(View::ThreeD); });
-    tb->addSeparator();
-    auto *actFit = tb->addAction(QStringLiteral("Ajustar a la vista"));
-    actFit->setShortcut(QKeySequence(Qt::Key_F));
-    actFit->setToolTip(QStringLiteral("Ajustar a las capas visibles (F). También: doble clic con el botón central."));
-    tb->addSeparator();
-    auto *grp = new QActionGroup(tb);
-    auto *actPan = tb->addAction(QStringLiteral("Desplazar"));
-    auto *actMeasure = tb->addAction(QStringLiteral("Medir"));
-    for (auto *a : {actPan, actMeasure}) {
-        a->setCheckable(true);
-        grp->addAction(a);
-    }
-    actPan->setChecked(true);
-    actPan->setToolTip(QStringLiteral("Arrastrar con el botón izquierdo o central para desplazar; rueda para zoom."));
-    actMeasure->setToolTip(QStringLiteral("Clic en el punto inicial y clic en el final. Botón derecho o Esc para borrar."));
-    actMeasure->setShortcut(QKeySequence(Qt::Key_M));
-    tb->addSeparator();
-    auto *actGrid = tb->addAction(QStringLiteral("Rejilla"));
+    auto *actGrid = new QAction(icons::icon(QStringLiteral("grid")), QStringLiteral("Rejilla"), this);
     actGrid->setCheckable(true);
     actGrid->setChecked(true);
-    auto *actArea = tb->addAction(QStringLiteral("Área de máquina"));
+    auto *actArea = new QAction(icons::icon(QStringLiteral("machine")), QStringLiteral("Área de máquina"), this);
     actArea->setCheckable(true);
     actArea->setChecked(true);
-    vl->addWidget(tb);
+    viewMenuButton_ = new QToolButton;
+    viewMenuButton_->setObjectName(QStringLiteral("menuVista"));
+    viewMenuButton_->setProperty("menuVista", true);
+    viewMenuButton_->setPopupMode(QToolButton::InstantPopup);
+    viewMenuButton_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    viewMenuButton_->setIcon(icons::icon(QStringLiteral("eye")));
+    viewMenuButton_->setToolTip(QStringLiteral("Cara que se ve, 3D y capas de ayuda del visor"));
+    auto *vm = new QMenu(viewMenuButton_);
+    vm->addAction(actViewTop_);
+    vm->addAction(actViewBottom_);
+    vm->addAction(actView3D_);
+    vm->addSeparator();
+    vm->addAction(actGrid);
+    vm->addAction(actArea);
+    viewMenuButton_->setMenu(vm);
+    bl->addWidget(viewMenuButton_);
+    updateViewMenuText();
+
+    auto tool = [this, bl](const QString &icon, const QString &tip, bool checkable) {
+        auto *a = new QAction(icons::icon(icon), tip, this);
+        a->setCheckable(checkable);
+        auto *b = new QToolButton;
+        b->setDefaultAction(a);
+        b->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        b->setToolTip(tip);
+        bl->addWidget(b);
+        return a;
+    };
+    auto *actFit = tool(QStringLiteral("fit"), QStringLiteral("Ajustar a la vista (F)"), false);
+    actFit->setShortcut(QKeySequence(Qt::Key_F));
+    auto *grp = new QActionGroup(this);
+    auto *actPan = tool(QStringLiteral("hand"), QStringLiteral("Desplazar: arrastrar con el botón izquierdo o central; rueda para zoom"), true);
+    auto *actMeasure = tool(QStringLiteral("ruler"), QStringLiteral("Medir (M): clic en el inicio y en el final; Esc para borrar"), true);
+    actMeasure->setShortcut(QKeySequence(Qt::Key_M));
+    grp->addAction(actPan);
+    grp->addAction(actMeasure);
+    actPan->setChecked(true);
+    bl->addStretch(1);
+    toolbarCoords_ = new QLabel(QStringLiteral("X —  Y —"));
+    toolbarCoords_->setObjectName(QStringLiteral("textoSecundario"));
+    QFont mono(QStringLiteral("monospace"));
+    mono.setStyleHint(QFont::Monospace);
+    toolbarCoords_->setFont(mono);
+    bl->addWidget(toolbarCoords_);
+    vl->addWidget(bar);
+
+    // --- Visor, con sitio para la ventana flotante -----------------------------------
+    viewArea_ = new QWidget;
+    auto *al = new QVBoxLayout(viewArea_);
+    al->setContentsMargins(0, 0, 0, 0);
     viewStack_ = new QStackedWidget;
     viewStack_->addWidget(viewer_);
     viewStack_->addWidget(viewer3d_);
-    vl->addWidget(viewStack_, 1);
+    al->addWidget(viewStack_);
+    vl->addWidget(viewArea_, 1);
+    floatPanel_ = new FloatingPanel(QString(), QString(), false, viewArea_);
+    floatPanel_->resize(400, 420);
+    floatPanel_->hide();
+    connect(floatPanel_, &FloatingPanel::closed, this, &MainWindow::returnFloatingSection);
     actions2D_ = {actPan, actMeasure, actGrid, actArea};
 
     connect(actFit, &QAction::triggered, this, [this] {
@@ -415,7 +560,103 @@ QWidget *MainWindow::buildViewerPane()
     connect(actMeasure, &QAction::triggered, this, [this] { viewer_->setTool(PcbViewer::Tool::Measure); });
     connect(actGrid, &QAction::toggled, viewer_, &PcbViewer::setShowGrid);
     connect(actArea, &QAction::toggled, viewer_, &PcbViewer::setShowMachineArea);
+    connect(viewer_, &PcbViewer::cursorMoved, this, [this](const QPointF &w) {
+        toolbarCoords_->setText(QStringLiteral("X %1  Y %2").arg(w.x(), 0, 'f', 2).arg(w.y(), 0, 'f', 2));
+    });
     return viewBox;
+}
+
+void MainWindow::updateViewMenuText()
+{
+    if (!viewMenuButton_)
+        return;
+    const QString v = actView3D_->isChecked() ? QStringLiteral("3D")
+                      : actViewBottom_->isChecked() ? QStringLiteral("Inferior")
+                                                    : QStringLiteral("Superior");
+    viewMenuButton_->setText(QStringLiteral("Vista: %1  ▾").arg(v));
+}
+
+bool MainWindow::isSidebarCollapsed() const
+{
+    return sideStack_ && sideStack_->currentIndex() == 1;
+}
+
+void MainWindow::setSidebarCollapsed(bool collapsed)
+{
+    if (collapsed == isSidebarCollapsed())
+        return;
+    if (!collapsed)
+        returnFloatingSection();
+    sideStack_->setCurrentIndex(collapsed ? 1 : 0);
+    if (collapsed) {
+        sideStack_->setMinimumWidth(78);
+        sideStack_->setMaximumWidth(78);
+        prepSplit_->setSizes({78, std::max(400, prepSplit_->width() - 78)});
+    } else {
+        sideStack_->setMaximumWidth(QWIDGETSIZE_MAX);
+        sideStack_->setMinimumWidth(420);
+        prepSplit_->setSizes({430, std::max(400, prepSplit_->width() - 430)});
+    }
+    QSettings().setValue(QStringLiteral("interfaz/panelContraido"), collapsed);
+}
+
+QString MainWindow::floatingSection() const
+{
+    return floating_ >= 0 && floatPanel_->isVisible() ? sections_[floating_].key : QString();
+}
+
+void MainWindow::returnFloatingSection()
+{
+    if (floating_ < 0)
+        return;
+    auto &sec = sections_[floating_];
+    QWidget *w = floatPanel_->takeContent();
+    if (w) {
+        if (auto *g = qobject_cast<QGroupBox *>(w); g && g->property("tituloOriginal").isValid())
+            g->setTitle(g->property("tituloOriginal").toString());
+        sideLayout_->insertWidget(floating_, w);
+        if (theme::isExpertOnly(w))
+            w->setVisible(expert_);
+    }
+    if (sec.railButton)
+        sec.railButton->setChecked(false);
+    floating_ = -1;
+    floatPanel_->hide();
+}
+
+void MainWindow::toggleFloatingSection(const QString &key)
+{
+    int idx = -1;
+    for (int i = 0; i < sections_.size(); ++i)
+        if (sections_[i].key == key)
+            idx = i;
+    if (idx < 0)
+        return;
+    const bool same = idx == floating_;
+    returnFloatingSection();
+    if (same)
+        return;
+    if (!isSidebarCollapsed())
+        setSidebarCollapsed(true);
+    auto &sec = sections_[idx];
+    sideLayout_->removeWidget(sec.widget);
+    sec.widget->setVisible(true);
+    if (auto *g = qobject_cast<QGroupBox *>(sec.widget)) {
+        // El título ya está en la cabecera de la ventana
+        g->setProperty("tituloOriginal", g->title());
+        g->setTitle(QString());
+    }
+    floating_ = idx;
+    floatPanel_->setTitle(sec.title, sec.icon);
+    floatPanel_->setContent(sec.widget);
+    const int want = std::max(400, sec.widget->sizeHint().width() + 34);
+    const int wantH = sec.widget->sizeHint().height() + 70;
+    floatPanel_->resize(std::min(want, viewArea_->width() - 24), std::min(wantH, viewArea_->height() - 24));
+    floatPanel_->placeAt(Qt::TopLeftCorner);
+    floatPanel_->show();
+    floatPanel_->raise();
+    if (sec.railButton)
+        sec.railButton->setChecked(true);
 }
 
 QWidget *MainWindow::buildPlaceholder(const QString &title, const QString &stage, const QString &body)
@@ -797,6 +1038,7 @@ void MainWindow::setView(View v)
         viewStack_->setCurrentWidget(viewer_);
         (v == View::Top ? actViewTop_ : actViewBottom_)->setChecked(true);
     }
+    updateViewMenuText();
     for (auto *a : actions2D_)
         a->setEnabled(v != View::ThreeD);
 }

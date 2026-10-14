@@ -94,6 +94,8 @@ public:
     void stopJob();
     /// Factor de velocidad del ensayo con la máquina simulada.
     void setSimulationSpeed(double f);
+    /// Cero de trabajo en los ejes indicados (no mientras se envía un programa).
+    bool setWorkZero(bool x, bool y, bool z);
     /// Orden manual desde la consola.
     void sendConsole(const QString &line);
     QString consoleText() const;
@@ -106,6 +108,8 @@ signals:
 
 private:
     QWidget *buildCorrections();
+    QWidget *buildMachines();
+    void refreshMachines();
     void refreshCorrections();
     void storeCorrections();
     void updateLive();
@@ -152,6 +156,8 @@ private:
     QDoubleSpinBox *segment_;
     QLabel *hmState_, *alignState_;
     QListWidget *notices_;
+    QLabel *correctionsMini_ = nullptr;
+    QList<QWidget *> machineCards_;
 };
 
 } // namespace adza::app

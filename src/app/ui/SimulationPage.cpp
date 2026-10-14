@@ -4,9 +4,11 @@
 #include "SimulationView.h"
 #include "Controls.h"
 #include "Theme.h"
+#include "Icons.h"
 #include "SafetyDialogs.h"
 #include "ToolChangeDialog.h"
 #include "services/MachineLink.h"
+#include "services/ProjectModel.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -25,6 +27,13 @@
 #include <QSplitter>
 #include <QTextBlock>
 #include <QVBoxLayout>
+#include <QButtonGroup>
+#include <QFormLayout>
+#include <QFrame>
+#include <QGridLayout>
+#include <QSignalBlocker>
+#include <QTabWidget>
+#include <QToolButton>
 
 #include <algorithm>
 
@@ -58,33 +67,153 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
     : QWidget(parent), machine_(std::move(machine)), stock_(std::move(stock))
 {
     auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
 
-    // --- Barra superior -------------------------------------------------------
-    auto *top = new QHBoxLayout;
-    top->addWidget(new QLabel(QStringLiteral("Programa:")));
+    // --- Visor a pantalla completa, con controles superpuestos -----------------------
+    auto *area = new QWidget;
+    auto *al = new QVBoxLayout(area);
+    al->setContentsMargins(0, 0, 0, 0);
+    view_ = new SimulationView;
+    al->addWidget(view_);
+    root->addWidget(area, 1);
+
+    // Píldora del programa (arriba a la izquierda)
+    auto *pill = new QFrame(area);
+    pill->setObjectName(QStringLiteral("pildoraVisor"));
+    auto *pl = new QHBoxLayout(pill);
+    pl->setContentsMargins(8, 5, 6, 5);
+    pl->setSpacing(4);
+    auto *pIcon = new QLabel;
+    pIcon->setPixmap(icons::pixmap(QStringLiteral("file"), 16));
+    pl->addWidget(pIcon);
     fileCombo_ = new QComboBox;
-    fileCombo_->setMinimumWidth(320);
+    fileCombo_->setMinimumWidth(300);
     fileCombo_->setObjectName(QStringLiteral("archivoSimulacion"));
-    top->addWidget(fileCombo_);
-    auto *btnReload = new QPushButton(QStringLiteral("Generar desde la secuencia"));
-    btnReload->setToolTip(QStringLiteral("Vuelve a generar el G-code con la secuencia actual de la pestaña Operaciones."));
-    auto *btnOpen = new QPushButton(QStringLiteral("Abrir G-code…"));
-    btnOpen->setToolTip(QStringLiteral("Valida y simula un archivo de G-code cualquiera."));
-    top->addWidget(btnReload);
-    top->addWidget(btnOpen);
-    top->addSpacing(16);
-    auto *btnPlan = new QPushButton(QStringLiteral("Planta"));
-    auto *btn3D = new QPushButton(QStringLiteral("3D"));
-    btnPlan->setCheckable(true);
-    btn3D->setCheckable(true);
+    pl->addWidget(fileCombo_);
+    auto overlayBtn = [](const QString &icon, const QString &tip) {
+        auto *b = new QToolButton;
+        b->setIcon(icons::icon(icon));
+        b->setIconSize(QSize(18, 18));
+        b->setToolTip(tip);
+        return b;
+    };
+    auto *btnReload = overlayBtn(QStringLiteral("refresh"),
+                                 QStringLiteral("Generar desde la secuencia: vuelve a generar el G-code con la secuencia "
+                                                "actual de la pestaña Operaciones."));
+    btnReload->setObjectName(QStringLiteral("recargarSimulacion"));
+    auto *btnOpen = overlayBtn(QStringLiteral("folder"), QStringLiteral("Abrir G-code…: valida y simula un archivo cualquiera."));
+    pl->addWidget(btnReload);
+    pl->addWidget(btnOpen);
+    pill->adjustSize();
+    pill->move(12, 12);
+
+    // Barra vertical de vista (izquierda)
+    auto *vbar = new QFrame(area);
+    vbar->setObjectName(QStringLiteral("pildoraVisor"));
+    auto *vl = new QVBoxLayout(vbar);
+    vl->setContentsMargins(4, 6, 4, 6);
+    vl->setSpacing(2);
+    auto *btnPlan = overlayBtn(QStringLiteral("grid"), QStringLiteral("Vista en planta"));
+    auto *btn3D = overlayBtn(QStringLiteral("cube"), QStringLiteral("Vista 3D"));
+    auto *btnFollow = overlayBtn(QStringLiteral("follow"), QStringLiteral("Seguir la herramienta (3D)"));
+    auto *btnFit = overlayBtn(QStringLiteral("fit"), QStringLiteral("Ajustar a la vista"));
+    auto *btnCode = overlayBtn(QStringLiteral("code"), QStringLiteral("Mostrar u ocultar la ventana del G-code"));
+    btnCode->setObjectName(QStringLiteral("mostrarGcode"));
+    btnPlan->setObjectName(QStringLiteral("vistaPlanta"));
+    btn3D->setObjectName(QStringLiteral("vista3D"));
+    for (auto *b : {btnPlan, btn3D, btnFollow, btnCode})
+        b->setCheckable(true);
+    auto *viewGroup = new QButtonGroup(this);
+    viewGroup->addButton(btnPlan);
+    viewGroup->addButton(btn3D);
     btnPlan->setChecked(true);
-    btnPlan->setAutoExclusive(true);
-    btn3D->setAutoExclusive(true);
-    top->addWidget(btnPlan);
-    top->addWidget(btn3D);
-    auto *zLabel = new QLabel(QStringLiteral("Exagerar profundidad:"));
-    theme::markExpert(zLabel);
-    top->addWidget(zLabel);
+    btnCode->setChecked(true);
+    for (auto *b : {btnPlan, btn3D, btnFollow, btnFit, btnCode})
+        vl->addWidget(b);
+    vbar->adjustSize();
+    vbar->move(12, 12 + pill->height() + 10);
+
+    // --- Ventana flotante: G-code, datos de la línea, archivos y opciones --------------
+    codePanel_ = new FloatingPanel(QStringLiteral("G-code"), QStringLiteral("code"), true, area);
+    auto *panelBody = new QWidget;
+    auto *pb = new QVBoxLayout(panelBody);
+    pb->setContentsMargins(10, 8, 10, 10);
+    pb->setSpacing(8);
+    auto *grid = new QGridLayout;
+    grid->setHorizontalSpacing(10);
+    grid->setVerticalSpacing(2);
+    QFont mono(QStringLiteral("monospace"));
+    mono.setStyleHint(QFont::Monospace);
+    const QStringList keys = {QStringLiteral("Línea"), QStringLiteral("Movimiento"), QStringLiteral("X"),
+                              QStringLiteral("Y"), QStringLiteral("Z"), QStringLiteral("Avance"),
+                              QStringLiteral("Husillo"), QStringLiteral("Herramienta")};
+    for (int i = 0; i < keys.size(); ++i) {
+        auto *k = new QLabel(keys[i]);
+        k->setObjectName(QStringLiteral("textoSecundario"));
+        auto *v = new QLabel(QStringLiteral("—"));
+        v->setFont(mono);
+        v->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        QFont fb = mono;
+        fb.setBold(true);
+        v->setFont(fb);
+        v->setObjectName(QStringLiteral("dato_%1").arg(i));
+        if (i == 7) {
+            v->setWordWrap(true);
+            grid->addWidget(k, 4, 0);
+            grid->addWidget(v, 4, 1, 1, 3);
+        } else {
+            grid->addWidget(k, i / 2, (i % 2) * 2);
+            grid->addWidget(v, i / 2, (i % 2) * 2 + 1);
+        }
+        lineInfo_.push_back(v);
+    }
+    grid->setColumnStretch(1, 1);
+    grid->setColumnStretch(3, 1);
+    pb->addLayout(grid);
+
+    auto *tabs = new QTabWidget;
+    tabs->setObjectName(QStringLiteral("pestanasGcode"));
+    code_ = new QPlainTextEdit;
+    code_->setReadOnly(true);
+    code_->setLineWrapMode(QPlainTextEdit::NoWrap);
+    QFont codeFont = mono;
+    codeFont.setPointSizeF(9);
+    code_->setFont(codeFont);
+    code_->setMinimumHeight(300);
+    tabs->addTab(code_, QStringLiteral("G-code"));
+
+    auto *filesTab = new QWidget;
+    auto *ft = new QVBoxLayout(filesTab);
+    ft->setContentsMargins(6, 6, 6, 6);
+    info_ = new QLabel;
+    info_->setWordWrap(true);
+    info_->setTextFormat(Qt::RichText);
+    info_->setObjectName(QStringLiteral("resumenSimulacion"));
+    ft->addWidget(info_);
+    events_ = new QListWidget;
+    events_->setObjectName(QStringLiteral("archivosTrabajo"));
+    events_->setToolTip(QStringLiteral("Archivos del trabajo, en orden (clic para ver)"));
+    ft->addWidget(events_, 1);
+    diag_ = new QLabel;
+    diag_->setWordWrap(true);
+    diag_->setTextFormat(Qt::RichText);
+    diag_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    diag_->setObjectName(QStringLiteral("diagnosticoSimulacion"));
+    ft->addWidget(diag_);
+    tabs->addTab(filesTab, QStringLiteral("Archivos"));
+
+    auto *optTab = new QWidget;
+    auto *of = new QFormLayout(optTab);
+    removal_ = new QCheckBox(QStringLiteral("Arranque de material"));
+    removal_->setChecked(true);
+    removal_->setObjectName(QStringLiteral("arranqueMaterial"));
+    removal_->setToolTip(QStringLiteral("Rebaja la placa con la forma de cada herramienta a medida que avanza la\n"
+                                        "simulación, para ver cómo quedaría (los archivos anteriores ya aparecen hechos)."));
+    paths_ = new QCheckBox(QStringLiteral("Trayectorias"));
+    paths_->setChecked(false);   // con el arranque de material, la placa ya muestra el avance
+    auto *rapids = new QCheckBox(QStringLiteral("Movimientos rápidos"));
+    rapids->setChecked(true);
     zScale_ = new QDoubleSpinBox;
     zScale_->setRange(1, 100);
     zScale_->setDecimals(0);
@@ -92,114 +221,91 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
     zScale_->setPrefix(QStringLiteral("×"));
     zScale_->setToolTip(QStringLiteral("En 3D, multiplica las profundidades bajo la superficie para que se aprecien\n"
                                        "(0,1 mm es muy poco). La altura sobre la placa se dibuja a escala real."));
-    top->addWidget(zScale_);
-    theme::markExpert(zScale_);
-    auto *camLabel = new QLabel(QStringLiteral("Cámara:"));
-    theme::markExpert(camLabel);
-    top->addWidget(camLabel);
     camera_ = new QComboBox;
     camera_->addItem(QStringLiteral("Estándar"));
     camera_->addItem(QStringLiteral("Seguir la herramienta"));
     camera_->setObjectName(QStringLiteral("camaraSimulacion"));
     camera_->setToolTip(QStringLiteral("«Seguir la herramienta»: la cámara acompaña a la herramienta; los giros y\n"
                                        "desplazamientos con el ratón son relativos a ella."));
-    top->addWidget(camera_);
-    theme::markExpert(camera_);
-    removal_ = new QCheckBox(QStringLiteral("Arranque de material"));
-    removal_->setChecked(true);
-    removal_->setObjectName(QStringLiteral("arranqueMaterial"));
-    removal_->setToolTip(QStringLiteral("Rebaja la placa con la forma de cada herramienta a medida que avanza la\n"
-                                        "simulación, para ver cómo quedaría (los archivos anteriores ya aparecen hechos)."));
-    top->addWidget(removal_);
-    paths_ = new QCheckBox(QStringLiteral("Trayectorias"));
-    paths_->setChecked(false);   // con el arranque de material, la placa ya muestra el avance
-    top->addWidget(paths_);
-    theme::markExpert(paths_);
-    auto *rapids = new QCheckBox(QStringLiteral("Rápidos"));
-    rapids->setChecked(true);
-    top->addWidget(rapids);
-    theme::markExpert(rapids);
-    auto *btnFit = new QPushButton(QStringLiteral("Ajustar"));
-    top->addWidget(btnFit);
-    top->addStretch();
-    root->addLayout(top);
+    of->addRow(removal_);
+    of->addRow(paths_);
+    of->addRow(rapids);
+    of->addRow(QStringLiteral("Exagerar profundidad:"), zScale_);
+    of->addRow(QStringLiteral("Cámara:"), camera_);
+    tabs->addTab(optTab, QStringLiteral("Vista"));
+    pb->addWidget(tabs, 1);
+    codePanel_->setContent(panelBody);
+    codePanel_->resize(400, 560);
 
-    // --- Centro ------------------------------------------------------------------
-    auto *split = new QSplitter;
-    view_ = new SimulationView;
-    split->addWidget(view_);
-    auto *side = new QWidget;
-    auto *sv = new QVBoxLayout(side);
-    sv->setContentsMargins(0, 0, 0, 0);
-    info_ = new QLabel;
-    info_->setWordWrap(true);
-    info_->setTextFormat(Qt::RichText);
-    info_->setObjectName(QStringLiteral("resumenSimulacion"));
-    sv->addWidget(info_);
-    auto *evBox = new QGroupBox(QStringLiteral("Archivos del trabajo, en orden (clic para ver)"));
-    auto *el = new QVBoxLayout(evBox);
-    events_ = new QListWidget;
-    events_->setObjectName(QStringLiteral("archivosTrabajo"));
-    events_->setMaximumHeight(150);
-    el->addWidget(events_);
-    sv->addWidget(evBox);
-    code_ = new QPlainTextEdit;
-    code_->setReadOnly(true);
-    code_->setLineWrapMode(QPlainTextEdit::NoWrap);
-    QFont mono(QStringLiteral("monospace"));
-    mono.setStyleHint(QFont::Monospace);
-    mono.setPointSizeF(9);
-    code_->setFont(mono);
-    sv->addWidget(code_, 1);
-    diag_ = new QLabel;
-    diag_->setWordWrap(true);
-    diag_->setTextFormat(Qt::RichText);
-    diag_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    diag_->setObjectName(QStringLiteral("diagnosticoSimulacion"));
-    sv->addWidget(diag_);
-    split->addWidget(side);
-    split->setStretchFactor(0, 1);
-    split->setSizes({950, 420});
-    root->addWidget(split, 1);
-
-    // --- Reproducción -----------------------------------------------------------
+    // --- Barra inferior: línea de tiempo por operación y reproducción ------------------
+    auto *transport = new QWidget;
+    transport->setObjectName(QStringLiteral("barraHerramientas"));
+    transport->setAttribute(Qt::WA_StyledBackground, true);
+    auto *tv = new QVBoxLayout(transport);
+    tv->setContentsMargins(12, 8, 12, 8);
+    tv->setSpacing(6);
+    timeline_ = new JobTimeline;
+    timeline_->setObjectName(QStringLiteral("lineaTiempo"));
+    tv->addWidget(timeline_);
     auto *bar = new QHBoxLayout;
-    btnRestart_ = new QPushButton(QStringLiteral("Al inicio"));
+    btnRestart_ = new QPushButton(icons::icon(QStringLiteral("prev")), QString());
     btnRestart_->setToolTip(QStringLiteral("Volver al principio"));
-    btnPlay_ = new QPushButton(QStringLiteral("Reproducir"));
+    btnPlay_ = new QPushButton(icons::icon(QStringLiteral("play"), Qt::white), QStringLiteral("Reproducir"));
     btnPlay_->setObjectName(QStringLiteral("reproducir"));
-    btnNextPause_ = new QPushButton(QStringLiteral("Siguiente archivo"));
-    btnRehearse_ = new QPushButton(QStringLiteral("Ensayar el trabajo completo"));
+    theme::setRole(btnPlay_, theme::Role::Primary);
+    btnNextPause_ = new QPushButton(icons::icon(QStringLiteral("next")), QString());
+    btnNextPause_->setToolTip(QStringLiteral("Siguiente archivo"));
+    btnRehearse_ = new QPushButton(icons::icon(QStringLiteral("check")), QStringLiteral("Ensayo completo"));
     btnRehearse_->setObjectName(QStringLiteral("ensayarTrabajo"));
     btnRehearse_->setToolTip(QStringLiteral(
-        "Reproduce todos los archivos en orden. Antes de empezar se muestra la lista de seguridad y, entre\n"
-        "archivos, la ventana de cambio de herramienta con una máquina simulada (mover, medir Z, continuar)."));
+        "Ensayar el trabajo completo: reproduce todos los archivos en orden. Antes de empezar se muestra la lista\n"
+        "de seguridad y, entre archivos, la ventana de cambio de herramienta con una máquina simulada."));
     speed_ = new QComboBox;
-    for (int s : {1, 2, 5, 10, 25, 50, 100, 250, 1000})
-        speed_->addItem(QStringLiteral("×%1").arg(s), s);
+    for (int sp : {1, 2, 5, 10, 25, 50, 100, 250, 1000})
+        speed_->addItem(QStringLiteral("×%1").arg(sp), sp);
     speed_->setCurrentIndex(speed_->findData(25));
     speed_->setToolTip(QStringLiteral("Velocidad de la reproducción respecto al tiempo real estimado"));
     speed_->setObjectName(QStringLiteral("velocidadSimulacion"));
     slider_ = new QSlider(Qt::Horizontal);
     slider_->setRange(0, kSliderSteps);
     slider_->setVisible(false);   // la línea de tiempo del trabajo hace de barra de posición
-    timeline_ = new JobTimeline;
-    timeline_->setObjectName(QStringLiteral("lineaTiempo"));
     timeLabel_ = new QLabel(QStringLiteral("0:00:00 / 0:00:00"));
-    bar->addWidget(btnRestart_);
-    bar->addWidget(btnPlay_);
-    bar->addWidget(btnNextPause_);
-    bar->addWidget(btnRehearse_);
-    bar->addWidget(speed_);
-    bar->addWidget(slider_);
-    bar->addStretch(1);
-    bar->addWidget(timeLabel_);
-    root->addWidget(timeline_);
-    root->addLayout(bar);
+    timeLabel_->setFont(mono);
     status_ = new QLabel;
     status_->setTextFormat(Qt::RichText);
     status_->setObjectName(QStringLiteral("estadoSimulacion"));
-    root->addWidget(status_);
+    status_->setMinimumWidth(10);
+    status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    bar->addWidget(btnRestart_);
+    bar->addWidget(btnPlay_);
+    bar->addWidget(btnNextPause_);
+    bar->addSpacing(8);
+    bar->addWidget(timeLabel_);
+    bar->addSpacing(12);
+    bar->addWidget(status_, 1);
+    bar->addWidget(slider_);
+    bar->addWidget(new QLabel(QStringLiteral("Velocidad")));
+    bar->addWidget(speed_);
+    bar->addWidget(btnRehearse_);
+    tv->addLayout(bar);
+    root->addWidget(transport);
+
+    connect(btnCode, &QToolButton::toggled, this, [this](bool on) {
+        codePanel_->setVisible(on);
+        if (on)
+            codePanel_->raise();
+    });
+    connect(codePanel_, &FloatingPanel::closed, this, [btnCode] { btnCode->setChecked(false); });
+    connect(btnFollow, &QToolButton::toggled, this, [this, btn3D](bool on) {
+        if (on)
+            btn3D->click();
+        camera_->setCurrentIndex(on ? 1 : 0);
+    });
+    connect(camera_, &QComboBox::currentIndexChanged, this, [btnFollow](int i) {
+        QSignalBlocker b(btnFollow);
+        btnFollow->setChecked(i == 1);
+    });
+    codePanel_->placeAt(Qt::TopRightCorner);
 
     timer_.setInterval(33);
     connect(&timer_, &QTimer::timeout, this, &SimulationPage::tick);
@@ -226,13 +332,13 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
         rehearsal_ = false;
         selectFile(i);
     });
-    connect(btnReload, &QPushButton::clicked, this, &SimulationPage::reloadRequested);
-    connect(btnOpen, &QPushButton::clicked, this, &SimulationPage::openFile);
-    connect(btnPlan, &QPushButton::toggled, this, [this](bool on) {
+    connect(btnReload, &QToolButton::clicked, this, &SimulationPage::reloadRequested);
+    connect(btnOpen, &QToolButton::clicked, this, &SimulationPage::openFile);
+    connect(btnPlan, &QToolButton::toggled, this, [this](bool on) {
         if (on)
             view_->setMode(SimulationView::Mode::Plan);
     });
-    connect(btn3D, &QPushButton::toggled, this, [this](bool on) {
+    connect(btn3D, &QToolButton::toggled, this, [this](bool on) {
         if (on)
             view_->setMode(SimulationView::Mode::ThreeD);
     });
@@ -245,7 +351,7 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
     connect(camera_, &QComboBox::currentIndexChanged, this, [this](int i) {
         view_->setCameraMode(i == 1 ? SimulationView::CameraMode::FollowTool : SimulationView::CameraMode::Standard);
     });
-    connect(btnFit, &QPushButton::clicked, view_, &SimulationView::fit);
+    connect(btnFit, &QToolButton::clicked, view_, &SimulationView::fit);
     connect(events_, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
         const int i = it->data(Qt::UserRole).toInt();
         if (i >= 0 && i != current_) {
@@ -359,6 +465,8 @@ void SimulationPage::refreshTimeline()
         sg.label = QString::fromStdString(files_[i].firstTool.empty() ? files_[i].title : files_[i].firstTool);
         sg.toolChange = files_[i].toolChange;
         sg.sideChange = files_[i].sideChange;
+        if (files_[i].hasOperation)
+            sg.color = operationAccent(files_[i].operation);
         segs.push_back(sg);
     }
     timeline_->setSegments(segs);
@@ -524,6 +632,7 @@ void SimulationPage::play()
     timer_.start();
     view_->setInteractive(true);
     btnPlay_->setText(QStringLiteral("Pausa"));
+    btnPlay_->setIcon(icons::icon(QStringLiteral("pause"), Qt::white));
     refreshTime();
 }
 
@@ -532,6 +641,7 @@ void SimulationPage::pause()
     timer_.stop();
     view_->setInteractive(false);
     btnPlay_->setText(QStringLiteral("Reproducir"));
+    btnPlay_->setIcon(icons::icon(QStringLiteral("play"), Qt::white));
 }
 
 void SimulationPage::seek(double s)
@@ -619,6 +729,8 @@ void SimulationPage::refreshTime()
     timeline_->setPosition(current_, t_);
     if (!prog_ || prog_->moves.empty()) {
         status_->setText(stopMessage_);
+        for (auto *l : lineInfo_)
+            l->setText(QStringLiteral("—"));
         return;
     }
     size_t idx = 0;
@@ -637,8 +749,25 @@ void SimulationPage::refreshTime()
                       .arg(pos.y, 0, 'f', 3)
                       .arg(pos.z, 0, 'f', 3);
     if (!stopMessage_.isEmpty())
-        txt = stopMessage_ + QStringLiteral("<br>") + txt;
+        txt = stopMessage_ + QStringLiteral(" · ") + txt;
     status_->setText(txt);
+    // Datos de la línea en curso (ventana del G-code)
+    if (lineInfo_.size() == 8) {
+        lineInfo_[0]->setText(QString::number(m.line));
+        lineInfo_[1]->setText(m.kind == gcode::MoveKind::Rapid ? QStringLiteral("Rápido (G0)") : QStringLiteral("Corte"));
+        lineInfo_[2]->setText(QStringLiteral("%1").arg(pos.x, 0, 'f', 3));
+        lineInfo_[3]->setText(QStringLiteral("%1").arg(pos.y, 0, 'f', 3));
+        lineInfo_[4]->setText(QStringLiteral("%1").arg(pos.z, 0, 'f', 3));
+        lineInfo_[5]->setText(m.kind == gcode::MoveKind::Rapid ? QStringLiteral("máx.")
+                                                                : QStringLiteral("%1 mm/min").arg(m.feed, 0, 'f', 0));
+        lineInfo_[6]->setText(m.spindleDir == 0   ? QStringLiteral("parado")
+                              : m.spindleDir == 4 ? QStringLiteral("láser S%1").arg(m.spindle, 0, 'f', 0)
+                                                  : QStringLiteral("%1 RPM").arg(m.spindle, 0, 'f', 0));
+        const bool hasFile = current_ >= 0 && current_ < static_cast<int>(files_.size());
+        lineInfo_[7]->setText(hasFile && !files_[current_].firstTool.empty()
+                                  ? QString::fromStdString(files_[current_].firstTool)
+                                  : QStringLiteral("—"));
+    }
 }
 
 } // namespace adza::app

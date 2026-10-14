@@ -42,6 +42,18 @@ std::string jogToZ(double z, double feed)
     return "$J=G90 G21 Z" + num(z) + " F" + num(std::max(1.0, feed));
 }
 
+std::string setAxesZero(bool x, bool y, bool z)
+{
+    std::string s = "G10 L20 P1";
+    if (x)
+        s += " X0";
+    if (y)
+        s += " Y0";
+    if (z)
+        s += " Z0";
+    return s;
+}
+
 std::string setXYZero()
 {
     return "G10 L20 P1 X0 Y0";

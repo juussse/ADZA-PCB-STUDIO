@@ -3,6 +3,7 @@
 
 #include "OperationEditor.h"
 #include "Theme.h"
+#include "Icons.h"
 #include "PcbViewer.h"
 #include "GcodeExportDialog.h"
 #include "SafetyDialogs.h"
@@ -30,6 +31,9 @@
 #include <QToolBar>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QWidgetAction>
+#include <QHash>
+#include <QPainter>
 #include <QtConcurrent/QtConcurrentRun>
 
 namespace adza::app {
@@ -52,8 +56,14 @@ QString minutes(double seconds)
 
 QIcon swatch(const QColor &c)
 {
-    QPixmap pm(12, 12);
-    pm.fill(c);
+    QPixmap pm(24, 24);
+    pm.setDevicePixelRatio(2.0);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(Qt::NoPen);
+    p.setBrush(c);
+    p.drawEllipse(QRectF(1.5, 1.5, 9, 9));
     return QIcon(pm);
 }
 
@@ -81,22 +91,74 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     : QWidget(parent), model_(model), tools_(tools), machine_(std::move(machine))
 {
     auto *root = new QHBoxLayout(this);
+    root->setContentsMargins(0, 0, 0, 0);
     auto *split = new QSplitter;
     root->addWidget(split);
 
-    // ===== Columna izquierda: secuencia + editor + resultado ===================
-    auto *leftSplit = new QSplitter(Qt::Vertical);
+    // ===== Izquierda: asistente rápido, secuencia y resumen =====================
     quick_ = buildQuickAssistant();
     quick_->setVisible(false);
 
-    auto *seqBox = new QGroupBox(QStringLiteral("Secuencia de fabricación"));
+    auto *seqBox = new QGroupBox;
+    seqBox->setObjectName(QStringLiteral("tarjetaSecuencia"));
     auto *sv = new QVBoxLayout(seqBox);
-    auto *hint = new QLabel(QStringLiteral(
-        "Se ejecuta <b>de arriba abajo</b>. Reordene con Subir y Bajar o arrastrando. "
-        "Las filas en <span style='color:#c27c0e'><b>ámbar</b></span> son pausas (M0)."));
-    sv->addWidget(hint);
+    sv->setContentsMargins(10, 10, 10, 10);
+    auto *seqHead = new QHBoxLayout;
+    auto *seqTitle = new QLabel(QStringLiteral("SECUENCIA"));
+    seqTitle->setObjectName(QStringLiteral("tituloTarjeta"));
+    seqHead->addWidget(seqTitle, 1);
+
+    // Botón «Añadir» con el menú de tipos (nombre + descripción)
+    auto *btnAdd = new QToolButton;
+    btnAdd->setObjectName(QStringLiteral("anadirOperacion"));
+    btnAdd->setText(QStringLiteral("Añadir  ▾"));
+    btnAdd->setIcon(icons::icon(QStringLiteral("plus"), Qt::white));
+    btnAdd->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    btnAdd->setPopupMode(QToolButton::InstantPopup);
+    theme::setRole(btnAdd, theme::Role::Primary);
+    auto *menu = new QMenu(btnAdd);
+    menu->setObjectName(QStringLiteral("menuAnadir"));
+    auto addEntry = [this, menu](OperationType t, const QString &iconName, const QString &name, const QString &objName,
+                                 std::function<void()> fn) {
+        auto *wa = new QWidgetAction(menu);
+        wa->setObjectName(objName);
+        wa->setText(name);
+        auto *b = new QToolButton;
+        b->setAutoRaise(true);
+        b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        b->setIcon(icons::icon(iconName, operationAccent(t)));
+        b->setIconSize(QSize(22, 22));
+        b->setText(QStringLiteral("%1\n%2").arg(name, operationDescription(t)));
+        b->setStyleSheet(QStringLiteral("QToolButton { text-align: left; padding: 6px 12px; min-width: 300px; }"));
+        b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        wa->setDefaultWidget(b);
+        connect(b, &QToolButton::clicked, wa, &QAction::trigger);
+        connect(wa, &QAction::triggered, this, [menu, fn] {
+            menu->hide();
+            fn();
+        });
+        menu->addAction(wa);
+        return wa;
+    };
+    const QHash<OperationType, QString> typeIcons = {
+        {OperationType::Isolation, QStringLiteral("iso")},       {OperationType::Clearing, QStringLiteral("clear")},
+        {OperationType::Drilling, QStringLiteral("drill")},      {OperationType::Contour, QStringLiteral("contour")},
+        {OperationType::LaserExpose, QStringLiteral("laser")},   {OperationType::Fiducials, QStringLiteral("fiducial")},
+        {OperationType::Pause, QStringLiteral("pause")}};
+    for (OperationType t : kTypes)
+        addEntry(t, typeIcons.value(t), QString::fromUtf8(cam::operationTypeName(t)),
+                 QStringLiteral("anadirOp_%1").arg(static_cast<int>(t)), [this, t] { addOperation(t); });
+    menu->addSeparator();
+    addEntry(OperationType::Pause, typeIcons.value(OperationType::Pause), QStringLiteral("Pausa (M0)"),
+             QStringLiteral("anadirPausa"), [this] { addPause(); });
+    btnAdd->setMenu(menu);
+    seqHead->addWidget(btnAdd);
+    sv->addLayout(seqHead);
+
     tree_ = new SequenceTree;
     tree_->setObjectName(QStringLiteral("secuencia"));
+    tree_->setToolTip(QStringLiteral("Se ejecuta de arriba abajo. Reordene arrastrando o con las flechas. "
+                                     "Las filas en ámbar son pausas (M0)."));
     tree_->setColumnCount(6);
     tree_->setHeaderLabels({QStringLiteral("Paso"), QStringLiteral("Operación"), QStringLiteral("Herramienta"),
                             QStringLiteral("Cara"), QStringLiteral("Estado"), QStringLiteral("Tiempo")});
@@ -110,78 +172,147 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     tree_->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
     tree_->header()->setSectionResizeMode(1, QHeaderView::Stretch);
     tree_->header()->setSectionResizeMode(2, QHeaderView::Interactive);
-    tree_->setColumnWidth(2, 150);
+    tree_->setColumnWidth(2, 105);
+    tree_->setColumnHidden(3, true);   // cara y estado: en el panel de la operación
+    tree_->setColumnHidden(4, true);
     tree_->setMinimumHeight(170);
     tree_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     sv->addWidget(tree_, 1);
 
+    auto iconBtn = [](const QString &icon, const QString &tip) {
+        auto *b = new QPushButton(icons::icon(icon), QString());
+        b->setToolTip(tip);
+        b->setFixedWidth(38);
+        return b;
+    };
     auto *bar = new QHBoxLayout;
-    auto *btnAdd = new QToolButton;
-    btnAdd->setText(QStringLiteral("Añadir"));
-    btnAdd->setPopupMode(QToolButton::InstantPopup);
-    auto *menu = new QMenu(btnAdd);
-    for (OperationType t : kTypes) {
-        auto *a = menu->addAction(swatch(operationColor(t)), QString::fromUtf8(cam::operationTypeName(t)), this,
-                                  [this, t] { addOperation(t); });
-        a->setObjectName(QStringLiteral("anadirOp_%1").arg(static_cast<int>(t)));
-    }
-    menu->addSeparator();
-    auto *aPause = menu->addAction(swatch(operationColor(OperationType::Pause)),
-                                   QStringLiteral("Pausa (M0) después de la seleccionada"), this, [this] { addPause(); });
-    aPause->setObjectName(QStringLiteral("anadirPausa"));
-    btnAdd->setMenu(menu);
-    btnUp_ = new QPushButton(QStringLiteral("Subir"));
-    btnDown_ = new QPushButton(QStringLiteral("Bajar"));
-    btnDup_ = new QPushButton(QStringLiteral("Duplicar"));
-    btnDel_ = new QPushButton(QStringLiteral("Eliminar"));
-    bar->addWidget(btnAdd);
-    bar->addWidget(btnUp_);
-    bar->addWidget(btnDown_);
-    bar->addWidget(btnDup_);
-    bar->addWidget(btnDel_);
-    sv->addLayout(bar);
-    auto *bar2 = new QHBoxLayout;
-    btnGen_ = new QPushButton(QStringLiteral("Generar trayectorias"));
-    btnGenAll_ = new QPushButton(QStringLiteral("Generar todas"));
+    btnUp_ = iconBtn(QStringLiteral("up"), QStringLiteral("Subir"));
+    btnDown_ = iconBtn(QStringLiteral("down"), QStringLiteral("Bajar"));
+    btnDup_ = iconBtn(QStringLiteral("copy"), QStringLiteral("Duplicar"));
+    btnDel_ = iconBtn(QStringLiteral("trash"), QStringLiteral("Eliminar"));
+    btnDel_->setIcon(icons::icon(QStringLiteral("trash"), QColor(192, 57, 43)));
+    for (auto *b : {btnUp_, btnDown_, btnDup_, btnDel_})
+        bar->addWidget(b);
+    bar->addStretch();
+    btnGenAll_ = new QPushButton(icons::icon(QStringLiteral("refresh"), Qt::white), QStringLiteral("Generar todas"));
     btnGenAll_->setObjectName(QStringLiteral("generarTodas"));
-    btnExport_ = new QPushButton(QStringLiteral("Exportar G-code…"));
-    btnExport_->setObjectName(QStringLiteral("exportarGcode"));
-    btnSim_ = new QPushButton(QStringLiteral("Simular"));
-    btnSim_->setObjectName(QStringLiteral("simular"));
-    bar2->addWidget(btnGen_);
-    bar2->addWidget(btnGenAll_);
-    bar2->addStretch();
-    bar2->addWidget(btnSim_);
-    bar2->addWidget(btnExport_);
-    sv->addLayout(bar2);
-    autoPauses_ = new QCheckBox(QStringLiteral("Pausas automáticas en los cambios de herramienta y de cara"));
+    bar->addWidget(btnGenAll_);
+    sv->addLayout(bar);
+    autoPauses_ = new QCheckBox(QStringLiteral("Pausas automáticas en cambios de herramienta o cara"));
     autoPauses_->setObjectName(QStringLiteral("pausasAutomaticas"));
     autoPauses_->setToolTip(QStringLiteral(
         "Inserta una pausa (M0) entre dos operaciones con herramientas distintas o de caras distintas, y la\n"
         "quita si al reordenar deja de hacer falta. Las pausas que añada usted no se tocan.\n"
         "Aunque se desactive, al exportar nunca se cambia de herramienta sin una pausa."));
     autoPauses_->setChecked(model_->sequenceSettings().autoPauses);
+    theme::markExpert(autoPauses_);
     sv->addWidget(autoPauses_);
     sequenceInfo_ = new QLabel;
     sequenceInfo_->setWordWrap(true);
     sequenceInfo_->setTextFormat(Qt::RichText);
     sequenceInfo_->setObjectName(QStringLiteral("revisionSecuencia"));
     totals_ = new QLabel;
+    totals_->setObjectName(QStringLiteral("textoSecundario"));
     sv->addWidget(sequenceInfo_);
     sv->addWidget(totals_);
-    leftSplit->addWidget(seqBox);
+    auto *bar2 = new QHBoxLayout;
+    btnSim_ = new QPushButton(icons::icon(QStringLiteral("play")), QStringLiteral("Simular"));
+    btnSim_->setObjectName(QStringLiteral("simular"));
+    btnExport_ = new QPushButton(icons::icon(QStringLiteral("export")), QStringLiteral("Exportar G-code…"));
+    btnExport_->setObjectName(QStringLiteral("exportarGcode"));
+    bar2->addWidget(btnSim_, 1);
+    bar2->addWidget(btnExport_, 1);
+    sv->addLayout(bar2);
 
+    auto *leftSplit = new QSplitter(Qt::Vertical);
+    leftSplit->addWidget(seqBox);
+    leftSplit->addWidget(buildSummary());
+    leftSplit->setStretchFactor(0, 3);
+    leftSplit->setStretchFactor(1, 2);
+    leftSplit->setSizes({520, 330});
+    auto *leftCol = new QWidget;
+    leftCol->setMinimumWidth(390);
+    auto *lc = new QVBoxLayout(leftCol);
+    lc->setContentsMargins(8, 8, 0, 8);
+    lc->addWidget(quick_);
+    lc->addWidget(leftSplit, 1);
+    split->addWidget(leftCol);
+
+    // ===== Centro: visor con las trayectorias ====================================
+    auto *center = new QWidget;
+    auto *rv = new QVBoxLayout(center);
+    rv->setContentsMargins(0, 0, 0, 0);
+    rv->setSpacing(0);
+    auto *tbw = new QWidget;
+    tbw->setObjectName(QStringLiteral("barraHerramientas"));
+    tbw->setAttribute(Qt::WA_StyledBackground, true);
+    auto *tbl = new QHBoxLayout(tbw);
+    tbl->setContentsMargins(8, 5, 12, 5);
+    tbl->setSpacing(4);
+    auto *grp = new QActionGroup(tbw);
+    auto tbAction = [this, tbl](const QString &icon, const QString &text, bool checkable, bool textToo) {
+        auto *a = new QAction(icon.isEmpty() ? QIcon() : icons::icon(icon), text, this);
+        a->setCheckable(checkable);
+        auto *b = new QToolButton;
+        b->setDefaultAction(a);
+        b->setToolButtonStyle(textToo ? (icon.isEmpty() ? Qt::ToolButtonTextOnly : Qt::ToolButtonTextBesideIcon)
+                                      : Qt::ToolButtonIconOnly);
+        tbl->addWidget(b);
+        return a;
+    };
+    auto *aTop = tbAction(QString(), QStringLiteral("Superior"), true, true);
+    auto *aBot = tbAction(QString(), QStringLiteral("Inferior"), true, true);
+    for (auto *a : {aTop, aBot})
+        grp->addAction(a);
+    aTop->setChecked(true);
+    tbl->addSpacing(10);
+    auto *aOnly = tbAction(QStringLiteral("target"), QStringLiteral("Solo la seleccionada"), true, true);
+    auto *aWidth = tbAction(QStringLiteral("tool"), QStringLiteral("Ancho de herramienta"), true, true);
+    aWidth->setToolTip(QStringLiteral("Dibuja el ancho real que barre la herramienta"));
+    auto *aFit = tbAction(QStringLiteral("fit"), QStringLiteral("Ajustar a la vista"), false, false);
+    tbl->addStretch(1);
+    rv->addWidget(tbw);
+    viewer_ = new PcbViewer(model_);
+    viewer_->setShowMachineArea(false);
+    viewer_->setLayerDimming(0.45); // las trayectorias destacan sobre el cobre
+    rv->addWidget(viewer_, 1);
+    auto *legend = new QLabel(QStringLiteral(
+        "<span style='color:#c0392b'><b>Rojo</b></span>: la herramienta no cabe (cobre unido) &nbsp; "
+        "<span style='color:#e67e22'><b>Naranja</b></span>: material sin retirar &nbsp; "
+        "<span style='color:#c000c0'><b>Magenta</b></span>: fuera del material &nbsp; Punto: inicio de la operación"));
+    legend->setContentsMargins(8, 4, 8, 4);
+    legend->setWordWrap(true);
+    rv->addWidget(legend);
+    split->addWidget(center);
+
+    // ===== Derecha: panel de la operación seleccionada ===========================
+    auto *opPanel = new QWidget;
+    opPanel->setObjectName(QStringLiteral("panelOperacion"));
+    opPanel->setMinimumWidth(340);
+    opPanel->setMaximumWidth(460);
+    auto *ov = new QVBoxLayout(opPanel);
+    ov->setContentsMargins(10, 10, 10, 10);
+    ov->setSpacing(8);
+    opHeader_ = new QLabel;
+    opHeader_->setObjectName(QStringLiteral("cabeceraOperacion"));
+    opHeader_->setTextFormat(Qt::RichText);
+    opHeader_->setWordWrap(true);
+    ov->addWidget(opHeader_);
     auto *edScroll = new QScrollArea;
     edScroll->setWidgetResizable(true);
+    edScroll->setFrameShape(QFrame::NoFrame);
+    edScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     auto *edHost = new QWidget;
     auto *ev = new QVBoxLayout(edHost);
-    auto *edBox = new QGroupBox(QStringLiteral("Parámetros de la operación"));
-    auto *ebl = new QVBoxLayout(edBox);
+    ev->setContentsMargins(0, 0, 4, 0);
     editor_ = new OperationEditor(model_, [this] { return tools_->load(); });
-    ebl->addWidget(editor_);
-    ev->addWidget(edBox);
-    auto *resBox = new QGroupBox(QStringLiteral("Resultado"));
+    ev->addWidget(editor_);
+    ev->addStretch();
+    edScroll->setWidget(edHost);
+    ov->addWidget(edScroll, 1);
+    auto *resBox = new QWidget;
     auto *rl = new QVBoxLayout(resBox);
+    rl->setContentsMargins(0, 0, 0, 0);
     resultStats_ = new QLabel;
     resultStats_->setWordWrap(true);
     resultStats_->setTextFormat(Qt::RichText);
@@ -192,65 +323,16 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     resultDiag_->setObjectName(QStringLiteral("mensajesResultado"));
     rl->addWidget(resultStats_);
     rl->addWidget(resultDiag_);
-    ev->addWidget(resBox);
-    ev->addStretch();
-    edScroll->setWidget(edHost);
-    leftSplit->addWidget(edScroll);
-    editorArea_ = edScroll;
-    leftSplit->setStretchFactor(0, 1);
-    leftSplit->setStretchFactor(1, 1);
-    leftSplit->setSizes({460, 360});
-    // Columna izquierda: asistente rápido (modo simple) encima de la secuencia
-    auto *leftCol = new QWidget;
-    auto *lc = new QVBoxLayout(leftCol);
-    lc->setContentsMargins(0, 0, 0, 0);
-    lc->addWidget(quick_);
-    lc->addWidget(leftSplit, 1);
-    split->addWidget(leftCol);
-
-    // ===== Derecha: visor con las trayectorias ================================
-    auto *right = new QWidget;
-    auto *rv = new QVBoxLayout(right);
-    rv->setContentsMargins(0, 0, 0, 0);
-    rv->setSpacing(0);
-    auto *tb = new QToolBar;
-    tb->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    auto *grp = new QActionGroup(tb);
-    auto *aTop = tb->addAction(QStringLiteral("Superior"));
-    auto *aBot = tb->addAction(QStringLiteral("Inferior"));
-    for (auto *a : {aTop, aBot}) {
-        a->setCheckable(true);
-        grp->addAction(a);
-    }
-    aTop->setChecked(true);
-    tb->addSeparator();
-    auto *aOnly = tb->addAction(QStringLiteral("Solo la seleccionada"));
-    aOnly->setCheckable(true);
-    auto *aWidth = tb->addAction(QStringLiteral("Ancho de herramienta"));
-    aWidth->setCheckable(true);
-    aWidth->setToolTip(QStringLiteral("Dibuja el ancho real que barre la herramienta"));
-    tb->addSeparator();
-    auto *aFit = tb->addAction(QStringLiteral("Ajustar"));
-    rv->addWidget(tb);
-    viewer_ = new PcbViewer(model_);
-    viewer_->setShowMachineArea(false);
-    viewer_->setLayerDimming(0.45); // las trayectorias destacan sobre el cobre
-    rv->addWidget(viewer_, 1);
-    auto *legend = new QLabel(QStringLiteral(
-        "<span style='color:#c0392b'><b>Rojo</b></span>: la herramienta no cabe (cobre unido) &nbsp; "
-        "<span style='color:#e67e22'><b>Naranja</b></span>: material sin retirar &nbsp; "
-        "<span style='color:#c000c0'><b>Magenta</b></span>: fuera del material &nbsp; Punto: inicio de la operación"));
-    legend->setContentsMargins(6, 3, 6, 3);
-    rv->addWidget(legend);
-    auto *rightSplit = new QSplitter;
-    rightSplit->addWidget(right);
-    rightSplit->addWidget(buildSummary());
-    rightSplit->setStretchFactor(0, 1);
-    rightSplit->setCollapsible(1, true);
-    rightSplit->setSizes({720, 340});
-    split->addWidget(rightSplit);
+    editor_->addSection(QStringLiteral("Resultado"), resBox);
+    btnGen_ = new QPushButton(icons::icon(QStringLiteral("play"), Qt::white), QStringLiteral("Generar trayectorias"));
+    btnGen_->setObjectName(QStringLiteral("generarOperacion"));
+    theme::setRole(btnGen_, theme::Role::Primary);
+    ov->addWidget(btnGen_);
+    editorArea_ = opPanel;
+    split->addWidget(opPanel);
     split->setStretchFactor(1, 1);
-    split->setSizes({600, 1060});
+    split->setCollapsible(1, false);
+    split->setSizes({420, 900, 380});
 
     connect(viewer_, &PcbViewer::viewSideChanged, this, [aTop, aBot](PcbViewer::ViewSide sd) {
         (sd == PcbViewer::ViewSide::Top ? aTop : aBot)->setChecked(true);
@@ -293,6 +375,7 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
             it = it->parent();
         const int i = it ? tree_->indexOfTopLevelItem(it) : -1;
         editor_->setOperation(i);
+        refreshHeader(i);
         viewer_->setSelectedOperation(i);
         showResult(i);
         if (i >= 0 && !model_->operation(i).spec.isPause()) // la vista sigue a la cara de la operación
@@ -323,8 +406,10 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
         refreshRow(i);
         refreshSequenceInfo();
         refreshSummary();
-        if (i == selectedOperation())
+        if (i == selectedOperation()) {
             showResult(i);
+            refreshHeader(i);
+        }
     });
     connect(&watcher_, &QFutureWatcher<GenerationOutput>::finished, this, &OperationsPage::onGenerated);
     connect(model_, &ProjectModel::calibrationChanged, this, &OperationsPage::refreshSummary);
@@ -450,7 +535,7 @@ void OperationsPage::refreshRow(int i)
     const auto &s = op.spec;
     it->setText(0, QString::number(i + 1));
     it->setTextAlignment(0, Qt::AlignCenter);
-    it->setIcon(1, swatch(operationColor(s.type)));
+    it->setIcon(1, swatch(operationAccent(s.type)));
     it->setText(1, QString::fromStdString(s.name));
     it->setToolTip(1, QString::fromUtf8(cam::operationTypeName(s.type)));
     it->setCheckState(1, s.enabled ? Qt::Checked : Qt::Unchecked);
@@ -512,6 +597,10 @@ void OperationsPage::refreshRow(int i)
         it->setForeground(4, QBrush(QColor(150, 150, 150)));
         it->setText(4, it->text(4) + QStringLiteral(" · desactivada"));
     }
+    // Cara y estado van en columnas ocultas (panel estrecho): también en la ayuda emergente
+    const QString tip = QStringLiteral("%1 · %2").arg(it->text(3), it->text(4));
+    for (int c = 0; c < 6; ++c)
+        it->setToolTip(c, tip);
     refreshChildren(it, i);
     rebuilding_ = false;
 }
@@ -580,6 +669,33 @@ void OperationsPage::refreshSequenceInfo()
                          .arg(minutes(total),
                               pending ? QStringLiteral(" (%1 sin generar o desactualizadas)").arg(pending) : QString())
                          .arg(pauses));
+}
+
+void OperationsPage::refreshHeader(int i)
+{
+    if (!opHeader_)
+        return;
+    if (i < 0 || i >= model_->operationCount()) {
+        opHeader_->setText(QStringLiteral("<b style='font-size:12pt'>Ninguna operación</b><br>"
+                                          "<span style='color:gray'>Seleccione una en la secuencia o pulse «Añadir».</span>"));
+        btnGen_->setEnabled(false);
+        return;
+    }
+    const auto &op = model_->operation(i);
+    const auto &s = op.spec;
+    QStringList info{QString::fromUtf8(cam::operationTypeName(s.type))};
+    if (!s.isPause()) {
+        info << (s.side == board::MachiningSide::Top ? QStringLiteral("cara superior") : QStringLiteral("cara inferior"));
+        info << QString::fromUtf8(statusName(op.status)).toLower();
+        if (op.result)
+            info << minutes(op.result->stats.estimatedSeconds);
+    }
+    opHeader_->setText(QStringLiteral("<span style='color:%1;font-size:14pt'>●</span>&nbsp;<b style='font-size:12pt'>%2</b>"
+                                      "<br><span style='color:gray'>Paso %3 · %4</span>")
+                           .arg(operationAccent(s.type).name(), QString::fromStdString(s.name).toHtmlEscaped())
+                           .arg(i + 1)
+                           .arg(info.join(QStringLiteral(" · "))));
+    btnGen_->setEnabled(!s.isPause());
 }
 
 void OperationsPage::showResult(int i)
@@ -923,7 +1039,7 @@ void OperationsPage::refreshSummary()
         const bool ready = op.result && op.status == OpStatus::Ready;
         const int r = summary_->rowCount();
         summary_->insertRow(r);
-        auto *name = new QTableWidgetItem(swatch(operationColor(s.type)), QString::fromStdString(s.name));
+        auto *name = new QTableWidgetItem(swatch(operationAccent(s.type)), QString::fromStdString(s.name));
         name->setToolTip(QString::fromUtf8(cam::operationTypeName(s.type)));
         summary_->setItem(r, 0, name);
         summary_->setItem(r, 1, new QTableWidgetItem(s.hasTool ? QString::fromStdString(s.tool.name) : QStringLiteral("Brocas")));
