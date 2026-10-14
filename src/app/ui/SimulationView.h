@@ -6,13 +6,15 @@
 // * Arranque de material: un mapa de alturas por cara (sim::HeightMap) se
 //   rebaja con la forma real de cada herramienta a medida que avanza la
 //   reproducción; los archivos anteriores del trabajo ya aparecen mecanizados.
-// * La herramienta se dibuja con su forma: fresa en V, fresa recta, broca o
-//   módulo láser, con el portaherramientas.
+// * En 3D todo es geometría de verdad (Render3D, con búfer de profundidad): la
+//   placa con sus ranuras, taladros y paredes, y la herramienta como sólido
+//   minimalista translúcido (solo su forma) que la placa tapa píxel a píxel.
 // * Cámara estándar o siguiendo la herramienta (giros y desplazamientos
 //   relativos a ella) y cubo de orientación para elegir la vista.
 #pragma once
 
 #include "PcbViewer3D.h"   // OrbitCamera
+#include "Render3D.h"
 #include "board/BoardSetup.h"
 #include "board/Placement.h"
 #include "gcode/GcodeProgram.h"
@@ -63,6 +65,12 @@ public:
     void setShowRapids(bool on);
     void setShowPaths(bool on);
     void setMaterialRemoval(bool on);
+    /// Durante la reproducción se dibuja a menor resolución para ir más fluido.
+    void setInteractive(bool on)
+    {
+        interactive_ = on;
+        update();
+    }
     bool materialRemoval() const { return removal_; }
 
     /// Mapa de alturas de una cara (pruebas y diagnóstico).
@@ -106,9 +114,9 @@ private:
     // Dibujo
     void drawBoard(QPainter &p);
     void drawLines(QPainter &p, size_t from, size_t to, bool done) const;
-    void drawTool(QPainter &p, const cam::Point3 &pos, bool on);
     void drawToolPlan(QPainter &p, const cam::Point3 &pos, bool on);
     void updateFollow(const cam::Point3 &pos);
+    void render3D(QPainter &p, const cam::Point3 &pos, size_t completed, bool toolOn);
 
     std::vector<SimFile> files_;
     int current_ = -1;
@@ -131,14 +139,16 @@ private:
     OrbitCamera cam_;
     double followDx_ = 0, followDy_ = 0, followDz_ = 0;
     bool userMoved_ = false;
+    bool interactive_ = false;
 
     // Material: estado tras los archivos anteriores y estado actual
     std::array<sim::HeightMap, 2> base_, cur_;
     size_t cutUpTo_ = 0;          ///< movimientos del archivo actual ya aplicados por completo
     bool partialCut_ = false;     ///< el estado actual incluye un tramo parcial
     double lastCutT_ = 0;         ///< instante hasta el que se aplicó el corte
-    std::array<QImage, 2> tex_, texSmall_;
-    std::array<bool, 2> texSmallDirty_{true, true};
+    std::array<QImage, 2> tex_;
+    std::array<std::vector<std::vector<float>>, 2> mips_;   ///< mínimos por niveles (malla 3D)
+    Render3D r3d_;
 
     // Trayectorias en caché (cámara fija)
     QImage lines_, done_;

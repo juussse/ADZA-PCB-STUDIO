@@ -26,6 +26,7 @@ add_library(adza_app_ui STATIC
     ui/BoardSetupPanel.h       ui/BoardSetupPanel.cpp
     ui/PcbViewer3D.h           ui/PcbViewer3D.cpp
     ui/ViewCube.h              ui/ViewCube.cpp
+    ui/Render3D.h              ui/Render3D.cpp
     ui/ToolLibraryDialog.h     ui/ToolLibraryDialog.cpp
     ui/DesignTransformPanel.h  ui/DesignTransformPanel.cpp
     ui/OperationEditor.h       ui/OperationEditor.cpp

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "SimulationView.h"
 
+#include "Render3D.h"
 #include "ViewCube.h"
 
 #include <QLinearGradient>
@@ -26,8 +27,6 @@ const QColor kFr4Deep(176, 164, 112);
 const QColor kCopper(204, 125, 52);
 const QColor kCopperBright(232, 160, 90);
 const QColor kResist(26, 96, 62);       // capa protectora (pintura/resina) antes del láser
-const QColor kSteel(196, 200, 206);
-const QColor kCarbide(150, 154, 160);
 
 QColor mix(const QColor &a, const QColor &b, double t)
 {
@@ -368,13 +367,143 @@ void SimulationView::updateTexture(int side)
         i0 = std::max(0, i0 - 1), j0 = std::max(0, j0 - 1);
         i1 = std::min(m.nx() - 1, i1 + 1), j1 = std::min(m.ny() - 1, j1 + 1);
     }
+    const bool full = i0 == 0 && j0 == 0 && i1 == m.nx() - 1 && j1 == m.ny() - 1;
     for (int j = j0; j <= j1; ++j) {
         auto *row = reinterpret_cast<QRgb *>(tex_[side].scanLine(m.ny() - 1 - j));
         for (int i = i0; i <= i1; ++i)
             row[i] = cellColor(side, i, j);
     }
+    // Pirámide de mínimos para la malla 3D
+    if (full || mips_[side].empty())
+        buildMinMips(m, mips_[side]);
+    else
+        updateMinMips(m, mips_[side], i0, j0, i1, j1);
     m.clearDirty();
-    texSmallDirty_[side] = true;
+}
+
+// ---------------------------------------------------------------------------
+// 3D de verdad (z-buffer por software)
+// ---------------------------------------------------------------------------
+void SimulationView::render3D(QPainter &p, const cam::Point3 &pos, size_t completed, bool toolOn)
+{
+    const int s = current_ >= 0 && current_ < static_cast<int>(files_.size()) ? idx(files_[static_cast<size_t>(current_)].side) : 0;
+    const int o = 1 - s;
+    for (int k : {s, o})
+        if (tex_[k].isNull() || cur_[k].dirty())
+            updateTexture(k);
+    BoardShade b;
+    b.map[0] = &cur_[s];
+    b.map[1] = &cur_[o];
+    b.tex[0] = &tex_[s];
+    b.tex[1] = &tex_[o];
+    b.width = board_.width;
+    b.height = board_.height;
+    b.thickness = board_.thickness;
+    b.copper = board_.copper;
+    b.zScale = zScale_;
+    b.copperTop = s == 0 ? board_.copperOnTop : board_.copperOnBottom;
+    b.copperBottom = s == 0 ? board_.copperOnBottom : board_.copperOnTop;
+    b.mirrorX = board_.flip == board::FlipAxis::AroundY;
+
+    // Mientras se reproduce o se gira la vista se dibuja a menor resolución
+    const double rs = (interactive_ || drag_ != Drag::None) ? 0.6 : 1.0;
+    OrbitCamera cam = cam_;
+    r3d_.begin(static_cast<int>(width() * rs), static_cast<int>(height() * rs), cam, kBg.rgb());
+    r3d_.addBoard(b, {mips_[s], mips_[o]});
+
+    // Trayectorias (líneas 3D con prueba de profundidad)
+    if (const auto *pr = prog(); pr && showPaths_) {
+        for (size_t k = 0; k < pr->moves.size(); ++k) {
+            const auto &m = pr->moves[k];
+            if (m.kind == gcode::MoveKind::Rapid && !showRapids_)
+                continue;
+            const QColor c = lineColor(m, k < completed);
+            r3d_.addLine({m.from.x, m.from.y, mapZ(m.from.z)}, {m.to.x, m.to.y, mapZ(m.to.z)}, c.rgb(),
+                         static_cast<float>(c.alphaF()), m.kind == gcode::MoveKind::Rapid);
+        }
+    }
+    // Ejes en el origen de trabajo
+    r3d_.addLine({0, 0, 0.01}, {10, 0, 0.01}, qRgb(230, 70, 70), 1);
+    r3d_.addLine({0, 0, 0.01}, {0, 10, 0.01}, qRgb(70, 200, 90), 1);
+
+    // Herramienta: solo la forma geométrica, translúcida. Lo que queda bajo la
+    // superficie se estira con la misma exageración que la placa.
+    if (prog()) {
+        const tools::Tool &t = tool();
+        const double shank = std::max(3.175, t.diameter) / 2;
+        auto part = [&](double h0, double h1, double r0, double r1, QRgb col, float a) {
+            // trocear en la superficie (z real = 0)
+            const double hs = -pos.z;
+            auto piece = [&](double a0, double a1) {
+                if (a1 <= a0 + 1e-9)
+                    return;
+                auto rAt = [&](double h) { return h1 > h0 ? r0 + (r1 - r0) * (h - h0) / (h1 - h0) : r0; };
+                const double z0 = mapZ(pos.z + a0), z1 = mapZ(pos.z + a1);
+                r3d_.addFrustum({pos.x, pos.y, 0}, z0, z1, rAt(a0), rAt(a1), col, a);
+            };
+            if (hs > h0 && hs < h1) {
+                piece(h0, hs);
+                piece(hs, h1);
+            } else {
+                piece(h0, h1);
+            }
+        };
+        const QRgb steel = qRgb(170, 200, 235);
+        const float alpha = 0.5f;
+        switch (t.type) {
+        case tools::ToolType::VBit: {
+            const double half = std::tan(std::clamp(t.angleDeg, 5.0, 170.0) / 2 * 3.14159265358979323846 / 180);
+            const double hc = (shank - t.tipDiameter / 2) / std::max(half, 1e-3);
+            part(0, hc, t.tipDiameter / 2, shank, steel, alpha);
+            part(hc, hc + 20, shank, shank, steel, alpha);
+            break;
+        }
+        case tools::ToolType::EndMill: {
+            const double r = t.diameter / 2, fl = std::max(2.0, t.fluteLength);
+            part(0, fl, r, r, steel, alpha);
+            if (r < shank) {
+                part(fl, fl + 1.5, r, shank, steel, alpha);
+                part(fl + 1.5, fl + 20, shank, shank, steel, alpha);
+            } else {
+                part(fl, fl + 20, r, r, steel, alpha);
+            }
+            break;
+        }
+        case tools::ToolType::Drill: {
+            const double r = t.diameter / 2, tip = r / std::tan(59 * 3.14159265358979323846 / 180), fl = std::max(4.0, t.fluteLength);
+            part(0, tip, 0, r, steel, alpha);
+            part(tip, fl, r, r, steel, alpha);
+            part(fl, fl + 1.5, r, shank, steel, alpha);
+            part(fl + 1.5, fl + 20, shank, shank, steel, alpha);
+            break;
+        }
+        case tools::ToolType::Laser: {
+            const double z0 = mapZ(pos.z);
+            r3d_.addBox({pos.x, pos.y, 0}, 16.5, 16.5, z0 + 25, z0 + 60, qRgb(120, 125, 140), 0.4f);
+            if (toolOn)
+                r3d_.addFrustum({pos.x, pos.y, 0}, z0, z0 + 25, std::max(0.05, t.tipDiameter / 2), 1.2, qRgb(170, 120, 255), 0.55f, false);
+            break;
+        }
+        }
+    }
+    const QImage &img = r3d_.finish(b);
+    if (rs < 1.0) {
+        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        p.drawImage(QRectF(0, 0, width(), height()), img);
+    } else {
+        p.drawImage(0, 0, img);
+    }
+
+    // Rótulo de la herramienta solo si su punta se ve
+    Render3D::RV tip;
+    if (prog() && r3d_.project({pos.x, pos.y, mapZ(pos.z)}, tip)) {
+        const int x = static_cast<int>(tip.sx), y = static_cast<int>(tip.sy);
+        const bool visible = x >= 0 && y >= 0 && x < img.width() && y < img.height() && r3d_.depthAt(x, y) <= tip.iw * 1.02f;
+        if (visible) {
+            p.setPen(QColor(240, 240, 240));
+            p.drawText(QPointF(tip.sx / rs + 14, tip.sy / rs + 14), toolShortName(tool()));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -383,8 +512,7 @@ void SimulationView::updateTexture(int side)
 void SimulationView::drawBoard(QPainter &p)
 {
     const int s = current_ >= 0 && current_ < static_cast<int>(files_.size()) ? idx(files_[static_cast<size_t>(current_)].side) : 0;
-    const int o = 1 - s;
-    const double W = board_.width, H = board_.height, T = board_.thickness;
+    const double W = board_.width, H = board_.height;
     p.setRenderHint(QPainter::SmoothPixmapTransform, true);
     if (mode_ == Mode::Plan) {
         QPointF a, b;
@@ -396,103 +524,7 @@ void SimulationView::drawBoard(QPainter &p)
             updateTexture(s);
         if (!tex_[s].isNull())
             p.drawImage(r, tex_[s]);
-        return;
     }
-    // 3D: caras visibles de la placa
-    auto texFor = [&](int side) -> const QImage & {
-        if (tex_[side].isNull() || cur_[side].dirty())
-            updateTexture(side);
-        if (texSmallDirty_[side] || texSmall_[side].isNull()) {
-            const QImage &src = tex_[side];
-            texSmall_[side] = src.width() > 2048 || src.height() > 2048
-                                  ? src.scaled(2048, 2048, Qt::KeepAspectRatio, Qt::SmoothTransformation)
-                                  : src;
-            texSmallDirty_[side] = false;
-        }
-        return texSmall_[side];
-    };
-    const Vec3 cp = cam_.position();
-    const double zb = mapZ(-T);
-    auto proj = [&](double x, double y, double z, QPointF &q) { return cam_.project({x, y, z}, width(), height(), q); };
-    auto quad = [&](std::array<Vec3, 4> v, QPolygonF &poly) {
-        poly.clear();
-        for (const auto &c : v) {
-            QPointF q;
-            if (!proj(c.x, c.y, c.z, q))
-                return false;
-            poly << q;
-        }
-        return true;
-    };
-    // Cara con textura, en mosaico: así se dibuja aunque parte de la placa quede
-    // detrás de la cámara (cámara cercana que sigue a la herramienta).
-    auto texturedFace = [&](double z, const QImage &img) {
-        if (img.isNull())
-            return;
-        const int n = camMode_ == CameraMode::FollowTool ? 16 : 1;
-        for (int ty = 0; ty < n; ++ty) {
-            for (int tx = 0; tx < n; ++tx) {
-                const double xa = W * tx / n, xb = W * (tx + 1) / n;
-                const double ya = H * (n - ty - 1) / n, yb = H * (n - ty) / n;   // fila 0 de la imagen = Y máxima
-                QPolygonF dst;
-                if (!quad({Vec3{xa, yb, z}, Vec3{xb, yb, z}, Vec3{xb, ya, z}, Vec3{xa, ya, z}}, dst))
-                    continue;
-                if (!dst.boundingRect().intersects(QRectF(rect())))
-                    continue;
-                const QRectF src(img.width() * double(tx) / n, img.height() * double(ty) / n, img.width() / double(n),
-                                 img.height() / double(n));
-                QPolygonF s;
-                s << QPointF(0, 0) << QPointF(src.width(), 0) << QPointF(src.width(), src.height()) << QPointF(0, src.height());
-                QTransform tr;
-                if (!QTransform::quadToQuad(s, dst, tr))
-                    continue;
-                p.save();
-                p.setRenderHint(QPainter::Antialiasing, false);   // sin costuras entre mosaicos
-                p.setTransform(tr, true);
-                // Cada mosaico se solapa medio píxel con sus vecinos
-                const QRectF srcX = src.adjusted(-0.5, -0.5, 0.5, 0.5).intersected(QRectF(img.rect()));
-                p.drawImage(QRectF(srcX.left() - src.left(), srcX.top() - src.top(), srcX.width(), srcX.height()), img, srcX);
-                p.restore();
-            }
-        }
-    };
-    const bool copperTopFace = s == 0 ? board_.copperOnTop : board_.copperOnBottom;
-    const bool copperBotFace = s == 0 ? board_.copperOnBottom : board_.copperOnTop;
-    if (cp.z < zb) {
-        // Desde abajo: la otra cara, vista en espejo según el eje de volteo
-        const QImage &img = texFor(o);
-        texturedFace(zb, board_.flip == board::FlipAxis::AroundY ? img.flipped(Qt::Horizontal) : img.flipped(Qt::Vertical));
-    }
-    struct Side {
-        std::array<Vec3, 4> q;
-        Vec3 n, p0;
-    };
-    const Side sides[] = {
-        {{Vec3{0, 0, 0}, Vec3{W, 0, 0}, Vec3{W, 0, zb}, Vec3{0, 0, zb}}, {0, -1, 0}, {0, 0, 0}},
-        {{Vec3{W, 0, 0}, Vec3{W, H, 0}, Vec3{W, H, zb}, Vec3{W, 0, zb}}, {1, 0, 0}, {W, 0, 0}},
-        {{Vec3{W, H, 0}, Vec3{0, H, 0}, Vec3{0, H, zb}, Vec3{W, H, zb}}, {0, 1, 0}, {W, H, 0}},
-        {{Vec3{0, H, 0}, Vec3{0, 0, 0}, Vec3{0, 0, zb}, Vec3{0, H, zb}}, {-1, 0, 0}, {0, H, 0}},
-    };
-    p.setRenderHint(QPainter::Antialiasing, true);
-    for (const auto &sd : sides) {
-        const double d = sd.n.x * (cp.x - sd.p0.x) + sd.n.y * (cp.y - sd.p0.y);
-        if (d <= 0)
-            continue;
-        QPolygonF poly;
-        if (!quad(sd.q, poly))
-            continue;
-        p.setPen(QPen(kFr4Deep.darker(140), 1));
-        p.setBrush(kFr4.darker(sd.n.x != 0 ? 112 : 100));
-        p.drawPolygon(poly);
-        // Cobre: una línea en cada cara que lo tiene (en el espesor real se vería igual de fino)
-        p.setPen(QPen(kCopper, 3, Qt::SolidLine, Qt::FlatCap));
-        if (copperTopFace)
-            p.drawLine(poly[0], poly[1]);
-        if (copperBotFace)
-            p.drawLine(poly[2], poly[3]);
-    }
-    if (cp.z > 0)
-        texturedFace(0, texFor(s));
 }
 
 void SimulationView::drawLines(QPainter &p, size_t from, size_t to, bool done) const
@@ -569,278 +601,6 @@ void SimulationView::drawToolPlan(QPainter &p, const cam::Point3 &pos, bool on)
     p.drawText(c + QPointF(12, -10), toolShortName(t));
 }
 
-void SimulationView::drawTool(QPainter &p, const cam::Point3 &pos, bool on)
-{
-    if (mode_ == Mode::Plan) {
-        drawToolPlan(p, pos, on);
-        return;
-    }
-    const tools::Tool &t = tool();
-    const double tipZ = mapZ(pos.z);
-    const Vec3 cp = cam_.position();
-    struct Solid {
-        double h0, h1, r0, r1;
-        QColor c;
-        int flutes = 0;          ///< hélices dibujadas
-        double alpha = 1.0;
-    };
-    std::vector<Solid> solids;
-    const double shank = std::max(3.175, t.diameter) / 2;
-    double top = 0;
-    switch (t.type) {
-    case tools::ToolType::VBit: {
-        const double half = std::tan(std::clamp(t.angleDeg, 5.0, 170.0) / 2 * kDeg);
-        const double hc = (shank - t.tipDiameter / 2) / std::max(half, 1e-3);
-        solids.push_back({0, std::min(hc, 30.0), t.tipDiameter / 2, shank, kCarbide});
-        solids.push_back({hc, hc + 14, shank, shank, kSteel});
-        solids.push_back({hc + 14, hc + 16, shank + 0.7, shank + 0.7, QColor(200, 40, 40)});   // anillo de tope
-        solids.push_back({hc + 16, hc + 26, shank, shank, kSteel});
-        top = hc + 26;
-        break;
-    }
-    case tools::ToolType::EndMill: {
-        const double r = t.diameter / 2, fl = std::max(2.0, t.fluteLength);
-        solids.push_back({0, fl, r, r, kCarbide, 3});
-        if (r < shank)
-            solids.push_back({fl, fl + 1.5, r, shank, kCarbide});
-        const double b = fl + (r < shank ? 1.5 : 0);
-        solids.push_back({b, b + 10, shank, shank, kSteel});
-        solids.push_back({b + 10, b + 12, shank + 0.7, shank + 0.7, QColor(40, 110, 220)});
-        solids.push_back({b + 12, b + 22, shank, shank, kSteel});
-        top = b + 22;
-        break;
-    }
-    case tools::ToolType::Drill: {
-        const double r = t.diameter / 2, tip = r / std::tan(59 * kDeg), fl = std::max(4.0, t.fluteLength);
-        solids.push_back({0, tip, 0.0, r, kCarbide});
-        solids.push_back({tip, fl, r, r, kCarbide, 2});
-        solids.push_back({fl, fl + 1.5, r, shank, kCarbide});
-        solids.push_back({fl + 1.5, fl + 11.5, shank, shank, kSteel});
-        solids.push_back({fl + 11.5, fl + 13.5, shank + 0.7, shank + 0.7, QColor(40, 170, 80)});
-        solids.push_back({fl + 13.5, fl + 23.5, shank, shank, kSteel});
-        top = fl + 23.5;
-        break;
-    }
-    case tools::ToolType::Laser:
-        break;
-    }
-    // Pinza y husillo (semitransparentes para no tapar el corte)
-    if (t.type != tools::ToolType::Laser) {
-        solids.push_back({top - 6, top + 6, 8, 8, QColor(210, 214, 220), 0, 0.9});
-        solids.push_back({top + 6, top + 50, 26, 26, QColor(60, 64, 72), 0, 0.35});
-    }
-    auto ring = [&](double h, double r, std::vector<QPointF> &out) {
-        for (int k = 0; k < 24; ++k) {
-            const double a = 2 * kPi * k / 24;
-            QPointF q;
-            if (cam_.project({pos.x + r * std::cos(a), pos.y + r * std::sin(a), tipZ + h}, width(), height(), q))
-                out.push_back(q);
-        }
-        if (r <= 1e-6) {
-            QPointF q;
-            if (cam_.project({pos.x, pos.y, tipZ + h}, width(), height(), q))
-                out.push_back(q);
-        }
-    };
-    // --- Ocultación por la placa --------------------------------------------
-    // QPainter no tiene búfer de profundidad: cada tramo de la herramienta se
-    // trocea en los planos de la placa (superficie y cara inferior) y, si la
-    // placa queda entre la cámara y ese tramo, se dibuja recortado por fuera
-    // de la silueta de la placa.
-    const double W = board_.width, H = board_.height, zb = mapZ(-board_.thickness);
-    auto behindBoard = [&](const Vec3 &P) {
-        // ¿El segmento cámara → P atraviesa la caja de la placa? (método de las franjas)
-        double t0 = 0, t1 = 1;
-        const double o[3] = {cp.x, cp.y, cp.z}, d[3] = {P.x - cp.x, P.y - cp.y, P.z - cp.z};
-        const double lo[3] = {0, 0, zb}, hi[3] = {W, H, 0};
-        for (int k = 0; k < 3; ++k) {
-            if (std::fabs(d[k]) < 1e-12) {
-                if (o[k] < lo[k] || o[k] > hi[k])
-                    return false;
-                continue;
-            }
-            double ta = (lo[k] - o[k]) / d[k], tb = (hi[k] - o[k]) / d[k];
-            if (ta > tb)
-                std::swap(ta, tb);
-            t0 = std::max(t0, ta);
-            t1 = std::min(t1, tb);
-            if (t0 > t1)
-                return false;
-        }
-        return t1 > 1e-6 && t0 < 1 - 1e-6;
-    };
-    QPainterPath outsideBoard;
-    {
-        std::vector<QPointF> corners;
-        bool ok = true;
-        for (double x : {0.0, W})
-            for (double y : {0.0, H})
-                for (double z : {0.0, zb}) {
-                    QPointF q;
-                    ok &= cam_.project({x, y, z}, width(), height(), q);
-                    corners.push_back(q);
-                }
-        if (ok) {
-            QPainterPath all, sil;
-            all.addRect(QRectF(rect()).adjusted(-10, -10, 10, 10));
-            sil.addPolygon(hull(corners));
-            sil.closeSubpath();
-            outsideBoard = all.subtracted(sil);
-        }
-    }
-    auto drawMaybeHidden = [&](const Vec3 &probe, const std::function<void()> &draw) {
-        if (!outsideBoard.isEmpty() && behindBoard(probe)) {
-            p.save();
-            p.setClipPath(outsideBoard, Qt::IntersectClip);
-            draw();
-            p.restore();
-        } else {
-            draw();
-        }
-    };
-    {
-        // Trocear en z = 0 y z = fondo de la placa
-        std::vector<Solid> sliced;
-        for (const Solid &sd : solids) {
-            std::vector<double> cuts{sd.h0, sd.h1};
-            for (double zc : {0.0, zb}) {
-                const double hc = zc - tipZ;
-                if (hc > sd.h0 + 1e-9 && hc < sd.h1 - 1e-9)
-                    cuts.push_back(hc);
-            }
-            std::sort(cuts.begin(), cuts.end());
-            for (size_t k = 0; k + 1 < cuts.size(); ++k) {
-                Solid s2 = sd;
-                auto rAt = [&](double h) { return sd.h1 > sd.h0 ? sd.r0 + (sd.r1 - sd.r0) * (h - sd.h0) / (sd.h1 - sd.h0) : sd.r0; };
-                s2.h0 = cuts[k];
-                s2.h1 = cuts[k + 1];
-                s2.r0 = rAt(s2.h0);
-                s2.r1 = rAt(s2.h1);
-                sliced.push_back(s2);
-            }
-        }
-        solids = std::move(sliced);
-    }
-
-    // Orden: lo más alejado de la cámara primero
-    std::vector<size_t> order(solids.size());
-    for (size_t k = 0; k < order.size(); ++k)
-        order[k] = k;
-    const bool above = cp.z > tipZ;
-    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return above ? solids[a].h0 < solids[b].h0 : solids[a].h0 > solids[b].h0; });
-    p.setRenderHint(QPainter::Antialiasing, true);
-    for (size_t k : order) {
-        const Solid &sd = solids[k];
-        drawMaybeHidden(Vec3{pos.x, pos.y, tipZ + (sd.h0 + sd.h1) / 2}, [&] {
-        std::vector<QPointF> pts;
-        ring(sd.h0, sd.r0, pts);
-        ring(sd.h1, sd.r1, pts);
-        if (pts.size() < 3)
-            return;
-        const QPolygonF poly = hull(pts);
-        const QRectF br = poly.boundingRect();
-        QLinearGradient g(br.topLeft(), br.topRight());
-        QColor c0 = sd.c.lighter(135), c1 = sd.c, c2 = sd.c.darker(170);
-        for (QColor *c : {&c0, &c1, &c2})
-            c->setAlphaF(sd.alpha);
-        g.setColorAt(0, c1);
-        g.setColorAt(0.3, c0);
-        g.setColorAt(1, c2);
-        QColor edge = sd.c.darker(220);
-        edge.setAlphaF(sd.alpha);
-        p.setPen(QPen(edge, 1));
-        p.setBrush(g);
-        p.drawPolygon(poly);
-        // Hélices de corte (fresa recta y broca)
-        if (sd.flutes > 0) {
-            const double pitch = std::max(1.0, sd.r0 * 6);
-            p.setPen(QPen(sd.c.darker(200), 1.2));
-            for (int f = 0; f < sd.flutes; ++f) {
-                QPolygonF line;
-                for (double h = sd.h0; h <= sd.h1 + 1e-9; h += (sd.h1 - sd.h0) / 24) {
-                    const double a = 2 * kPi * (f / double(sd.flutes) + h / pitch);
-                    const double x = pos.x + sd.r0 * std::cos(a), y = pos.y + sd.r0 * std::sin(a);
-                    // solo la mitad que mira a la cámara
-                    if ((x - pos.x) * (cp.x - pos.x) + (y - pos.y) * (cp.y - pos.y) < 0) {
-                        if (line.size() > 1)
-                            p.drawPolyline(line);
-                        line.clear();
-                        continue;
-                    }
-                    QPointF q;
-                    if (cam_.project({x, y, tipZ + h}, width(), height(), q))
-                        line << q;
-                }
-                if (line.size() > 1)
-                    p.drawPolyline(line);
-            }
-        }
-        });
-    }
-    if (t.type == tools::ToolType::Laser) {
-        // Módulo láser (caja con aletas) a unos 25 mm del foco y su haz
-        const double h0 = 25, h1 = 70, a = 16.5;
-        std::array<Vec3, 8> v = {Vec3{-a, -a, h0}, Vec3{a, -a, h0}, Vec3{a, a, h0}, Vec3{-a, a, h0},
-                                 Vec3{-a, -a, h1}, Vec3{a, -a, h1}, Vec3{a, a, h1}, Vec3{-a, a, h1}};
-        struct F {
-            std::array<int, 4> i;
-            Vec3 n;
-        };
-        const F faces[] = {{{0, 1, 5, 4}, {0, -1, 0}}, {{1, 2, 6, 5}, {1, 0, 0}}, {{2, 3, 7, 6}, {0, 1, 0}},
-                           {{3, 0, 4, 7}, {-1, 0, 0}}, {{4, 5, 6, 7}, {0, 0, 1}}, {{3, 2, 1, 0}, {0, 0, -1}}};
-        for (const F &f : faces) {
-            const Vec3 c{pos.x + f.n.x * a, pos.y + f.n.y * a, tipZ + (f.n.z > 0 ? h1 : f.n.z < 0 ? h0 : (h0 + h1) / 2)};
-            if (f.n.x * (cp.x - c.x) + f.n.y * (cp.y - c.y) + f.n.z * (cp.z - c.z) <= 0)
-                continue;
-            QPolygonF poly;
-            bool ok = true;
-            for (int i : f.i) {
-                QPointF q;
-                ok &= cam_.project({pos.x + v[i].x, pos.y + v[i].y, tipZ + v[i].z}, width(), height(), q);
-                poly << q;
-            }
-            if (!ok)
-                continue;
-            drawMaybeHidden(c, [&] {
-            p.setPen(QPen(QColor(20, 20, 24, 160), 1));
-            p.setBrush(f.n.z > 0 ? QColor(70, 72, 80, 150) : QColor(45, 47, 54, 150));   // semitransparente: no tapa la placa
-            p.drawPolygon(poly);
-            if (f.n.z == 0) {   // aletas de refrigeración
-                p.setPen(QPen(QColor(95, 98, 108), 1));
-                for (int k = 1; k < 7; ++k) {
-                    const double fz = h0 + (h1 - h0) * k / 7.0;
-                    QPointF q0, q1;
-                    const Vec3 &A = v[f.i[0]], &B = v[f.i[1]];
-                    if (cam_.project({pos.x + A.x, pos.y + A.y, tipZ + fz}, width(), height(), q0)
-                        && cam_.project({pos.x + B.x, pos.y + B.y, tipZ + fz}, width(), height(), q1))
-                        p.drawLine(q0, q1);
-                }
-            }
-            });
-        }
-        QPointF q0, q1;
-        if (on && cam_.project({pos.x, pos.y, tipZ + h0}, width(), height(), q0)
-            && cam_.project({pos.x, pos.y, tipZ}, width(), height(), q1)
-            && !behindBoard(Vec3{pos.x, pos.y, tipZ + 1})) {
-            p.setPen(QPen(QColor(140, 90, 255, 90), 6, Qt::SolidLine, Qt::RoundCap));
-            p.drawLine(q0, q1);
-            p.setPen(QPen(QColor(210, 190, 255), 1.5));
-            p.drawLine(q0, q1);
-            QRadialGradient g(q1, 10);
-            g.setColorAt(0, QColor(230, 210, 255, 240));
-            g.setColorAt(1, QColor(140, 90, 255, 0));
-            p.setPen(Qt::NoPen);
-            p.setBrush(g);
-            p.drawEllipse(q1, 10, 10);
-        }
-    }
-    QPointF lab;
-    if (cam_.project({pos.x, pos.y, tipZ}, width(), height(), lab) && !behindBoard(Vec3{pos.x, pos.y, std::max(tipZ, 0.0) + 1})) {
-        p.setPen(QColor(240, 240, 240));
-        p.drawText(lab + QPointF(14, 14), toolShortName(t));
-    }
-}
-
 void SimulationView::updateFollow(const cam::Point3 &pos)
 {
     if (camMode_ != CameraMode::FollowTool)
@@ -863,6 +623,30 @@ void SimulationView::paintEvent(QPaintEvent *)
         pos = pr->positionAt(t_, &cur);
     updateFollow(pos);
     advanceMaterial();
+
+    if (mode_ == Mode::ThreeD) {
+        size_t completed = cur;
+        bool on = false;
+        if (pr && !pr->moves.empty()) {
+            if (cur < pr->moves.size() && t_ >= pr->moves[cur].t1)
+                completed = cur + 1;
+            const auto &m = pr->moves[std::min(cur, pr->moves.size() - 1)];
+            on = m.spindleDir != 0 && m.spindle > 0;
+        }
+        render3D(p, pos, completed, on);
+        viewcube::paint(p, cam_, viewcube::area());
+        p.setPen(QColor(210, 210, 210));
+        if (pr && !pr->moves.empty())
+            p.drawText(QRectF(8, height() - 22, width() - 16, 18), Qt::AlignLeft | Qt::AlignVCenter,
+                       QStringLiteral("X %1  Y %2  Z %3 mm").arg(pos.x, 0, 'f', 3).arg(pos.y, 0, 'f', 3).arg(pos.z, 0, 'f', 3));
+        else
+            p.drawText(rect(), Qt::AlignCenter, QStringLiteral("Sin programa."));
+        QString mode = QStringLiteral("3D · profundidad ×%1").arg(zScale_, 0, 'f', 0);
+        if (camMode_ == CameraMode::FollowTool)
+            mode += QStringLiteral(" · cámara siguiendo la herramienta");
+        p.drawText(QRectF(8, 6, width() - 16, 18), Qt::AlignRight | Qt::AlignVCenter, mode);
+        return;
+    }
 
     // Rejilla (planta)
     if (mode_ == Mode::Plan) {
@@ -944,7 +728,7 @@ void SimulationView::paintEvent(QPaintEvent *)
 
     // Herramienta
     const auto &m = pr->moves[std::min(cur, pr->moves.size() - 1)];
-    drawTool(p, pos, m.spindleDir != 0 && m.spindle > 0);
+    drawToolPlan(p, pos, m.spindleDir != 0 && m.spindle > 0);
 
     if (mode_ == Mode::ThreeD)
         viewcube::paint(p, cam_, viewcube::area());
@@ -1014,6 +798,7 @@ void SimulationView::mouseMoveEvent(QMouseEvent *e)
 void SimulationView::mouseReleaseEvent(QMouseEvent *)
 {
     drag_ = Drag::None;
+    update();   // vuelve a la resolución completa
 }
 
 void SimulationView::wheelEvent(QWheelEvent *e)

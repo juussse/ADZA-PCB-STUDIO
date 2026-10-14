@@ -316,3 +316,76 @@ En la placa Ruthie salen 7 archivos (aislamiento, 5 de perforación y contorno) 
   * así, la parte de la broca o de la fresa dentro del material ya no se ve, y desde abajo la placa tapa la herramienta.
 * Sin costuras entre los mosaicos de la textura con la cámara cercana.
 * **Limitación:** QPainter no tiene búfer de profundidad. La ocultación es por piezas (correcta en los casos normales), no por píxel; la solución completa es el dibujo por GPU (ver la propuesta en la conversación).
+
+## 12. Actualización E.3 (v0.5.3): simulación 3D de verdad
+
+La ocultación por piezas de E.2.1 fallaba en los casos intermedios: la
+herramienta seguía viéndose a través de la placa hasta que buena parte de un
+tramo quedaba tapado. En lugar de seguir parcheando el dibujo con QPainter, la
+vista 3D de la simulación usa ahora un **rasterizador propio con búfer de
+profundidad** (`src/app/ui/Render3D.*`), que decide píxel a píxel qué está
+delante.
+
+### Placa
+
+* Es una **malla 3D** generada del mapa de alturas de cada cara: las ranuras de
+  aislamiento, los taladros, el vaciado y el contorno tienen profundidad real
+  (con la exageración de Z elegida) y paredes.
+* El detalle fino se conserva por píxel: el color sale de la textura del
+  material (cobre, FR-4, cobre expuesto por el láser) y la luz, de las normales
+  del mapa de alturas a resolución completa.
+* Nivel de detalle por mosaicos de 32 celdas según la distancia a la cámara,
+  con una pirámide de mínimos (una ranura fina no desaparece al alejarse) y
+  «faldones» que tapan las grietas entre mosaicos de distinto detalle.
+* Se descartan los mosaicos fuera de la vista; los cantos exteriores y las
+  paredes de los cortes son geometría real, también vistos desde abajo.
+
+### Herramienta
+
+* Diseño **minimalista y translúcido**: solo la forma geométrica.
+  * Fresa en V: cono de corte y vástago.
+  * Fresa recta: zona de corte, transición y vástago.
+  * Broca: punta, cuerpo, transición y vástago.
+  * Láser: el módulo y el haz (cuando está encendido).
+* Se dibuja después de lo opaco, ordenada por profundidad, con prueba de
+  profundidad: la placa la tapa exactamente donde corresponde (la parte de la
+  broca dentro del material no se ve; desde abajo, la placa la oculta).
+* El rótulo de la herramienta solo aparece si su punta está a la vista.
+
+### Trayectorias y ejes
+
+Las trayectorias (opcionales) y los ejes del origen son líneas 3D con prueba
+de profundidad.
+
+### Rendimiento
+
+* Dibujo en varios hilos (franjas de la imagen).
+* Durante la reproducción o al girar la cámara se dibuja al 60 % de la
+  resolución, y a resolución completa al soltar o pausar.
+* Medido en el contenedor de pruebas (2 núcleos, vista de 1000 × 700, placa de
+  110 × 90 mm con unos 4 millones de celdas en las dos caras):
+
+  | Vista | Completa | Interactiva |
+  |---|---|---|
+  | Placa entera | ≈ 90–120 ms | ≈ 60 ms |
+  | Cámara cercana, desde arriba | ≈ 250 ms | ≈ 120–145 ms |
+  | Cámara cercana, desde abajo | ≈ 300 ms | ≈ 120 ms |
+
+  En un procesador de escritorio con 8 hilos o más debería ir unas 3–4 veces
+  más rápido.
+* No hace falta OpenGL ni tarjeta gráfica. Si más adelante se quiere más
+  fluidez, la misma malla puede pasarse a la GPU (QOpenGLWidget o Qt RHI) sin
+  cambiar el resto de la simulación.
+
+### Limpieza
+
+Se retiró el dibujo 3D antiguo con QPainter (caras con textura en mosaico y
+herramienta por tramos). La vista en planta no cambia.
+
+### Pruebas
+
+| Suite | Casos | Resultado |
+|---|---|---|
+| `adza_core_tests` | 80 | ✅ |
+| `adza_app_tests` | 12 | ✅ |
+| `adza_ui_tests` | 7 | ✅ (nuevo: desde abajo, la placa tapa por completo una herramienta situada encima; desde arriba, la herramienta translúcida sí se ve) |

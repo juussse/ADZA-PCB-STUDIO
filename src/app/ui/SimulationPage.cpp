@@ -483,6 +483,7 @@ void SimulationPage::play()
     stopMessage_.clear();
     clock_.restart();
     timer_.start();
+    view_->setInteractive(true);
     btnPlay_->setText(QStringLiteral("⏸ Pausa"));
     refreshTime();
 }
@@ -490,6 +491,7 @@ void SimulationPage::play()
 void SimulationPage::pause()
 {
     timer_.stop();
+    view_->setInteractive(false);
     btnPlay_->setText(QStringLiteral("▶ Reproducir"));
 }
 
