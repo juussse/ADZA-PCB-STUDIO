@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "GcodeExportDialog.h"
 
+#include "SafetyDialogs.h"
 #include "services/GcodeExport.h"
 #include "services/ProjectModel.h"
 #include "gcode/GcodeProgram.h"
@@ -38,15 +39,21 @@ GcodeExportDialog::GcodeExportDialog(ProjectModel *model, const machine::Machine
     name_ = new QLineEdit(defaultProgramName(*model));
     name_->setObjectName(QStringLiteral("nombrePrograma"));
     f->addRow(QStringLiteral("Nombre del programa:"), name_);
-    single_ = new QRadioButton(QStringLiteral("Un solo archivo; el programa se detiene con M0 en cada pausa"));
-    split_ = new QRadioButton(QStringLiteral("Un archivo por tramo entre pausas (cambie la herramienta y fije el cero Z entre archivos)"));
-    split_->setObjectName(QStringLiteral("unArchivoPorTramo"));
-    split_->setToolTip(QStringLiteral(
-        "GRBL no permite mover los ejes ni medir con la sonda durante un M0. Si cambia de herramienta y\n"
-        "usa otro programa de envío, separe el trabajo en archivos y fije el cero Z antes de cada uno."));
-    (model->sequenceSettings().splitAtPauses ? split_ : single_)->setChecked(true);
-    f->addRow(QStringLiteral("Archivos:"), single_);
-    f->addRow(QString(), split_);
+    auto *how = new QLabel(QStringLiteral(
+        "<span style='color:#555'>El trabajo se divide en <b>un archivo por herramienta</b> (se separa en cada pausa y "
+        "en cada cambio de herramienta o de cara). Los archivos no tienen pausas: entre uno y otro se cambia la "
+        "herramienta y se vuelve a fijar Z.</span>"));
+    how->setWordWrap(true);
+    f->addRow(how);
+    folder_ = new QRadioButton(QStringLiteral("Archivos separados en una carpeta"));
+    zip_ = new QRadioButton(QStringLiteral("Un ZIP con los archivos separados"));
+    zip_->setObjectName(QStringLiteral("exportarZip"));
+    {
+        QSettings st;
+        (st.value(QStringLiteral("exportar/zip"), false).toBool() ? zip_ : folder_)->setChecked(true);
+    }
+    f->addRow(QStringLiteral("Guardar como:"), folder_);
+    f->addRow(QString(), zip_);
     auto *m = new QLabel(QStringLiteral("<span style='color:#555'>Máquina: <b>%1</b> · altura segura %2 mm · cambio de "
                                         "herramienta a Z%3 · espera del husillo %4 s</span>")
                              .arg(QString::fromStdString(machine.name).toHtmlEscaped())
@@ -69,8 +76,8 @@ GcodeExportDialog::GcodeExportDialog(ProjectModel *model, const machine::Machine
     auto *split = new QSplitter;
     files_ = new QTreeWidget;
     files_->setObjectName(QStringLiteral("archivosExportacion"));
-    files_->setHeaderLabels({QStringLiteral("Archivo"), QStringLiteral("Pasos"), QStringLiteral("Pausas"),
-                             QStringLiteral("Líneas"), QStringLiteral("Tiempo")});
+    files_->setHeaderLabels({QStringLiteral("Archivo"), QStringLiteral("Pasos"), QStringLiteral("Herramienta"),
+                             QStringLiteral("Antes"), QStringLiteral("Líneas"), QStringLiteral("Tiempo")});
     files_->setRootIsDecorated(false);
     files_->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
     preview_ = new QPlainTextEdit;
@@ -102,10 +109,7 @@ GcodeExportDialog::GcodeExportDialog(ProjectModel *model, const machine::Machine
         emit simulateRequested(result_.files);
         accept();
     });
-    connect(single_, &QRadioButton::toggled, this, [this] {
-        model_->setSplitAtPauses(split_->isChecked());
-        rebuild();
-    });
+    connect(zip_, &QRadioButton::toggled, this, [](bool on) { QSettings().setValue(QStringLiteral("exportar/zip"), on); });
     connect(name_, &QLineEdit::editingFinished, this, &GcodeExportDialog::rebuild);
     connect(files_, &QTreeWidget::currentItemChanged, this,
             [this](QTreeWidgetItem *it) { showFile(it ? files_->indexOfTopLevelItem(it) : -1); });
@@ -114,7 +118,7 @@ GcodeExportDialog::GcodeExportDialog(ProjectModel *model, const machine::Machine
 
 void GcodeExportDialog::rebuild()
 {
-    result_ = buildGcode(*model_, machine_, name_->text().trimmed(), split_->isChecked());
+    result_ = buildGcode(*model_, machine_, name_->text().trimmed());
     QStringList rows;
     for (const auto &d : result_.diagnostics) {
         const QString c = d.severity == Severity::Error ? "#c0392b" : d.severity == Severity::Warning ? "#b9770e" : "#555";
@@ -131,16 +135,21 @@ void GcodeExportDialog::rebuild()
         it->setToolTip(0, QString::fromStdString(f.title + (f.beforeRunning.empty() ? "" : "\nAntes: " + f.beforeRunning)));
         it->setText(1, f.firstStep == f.lastStep ? QString::number(f.firstStep)
                                                  : QStringLiteral("%1–%2").arg(f.firstStep).arg(f.lastStep));
-        it->setText(2, QString::number(f.pauses));
-        it->setText(3, QString::number(f.lines));
-        it->setText(4, QString::fromStdString(gcode::formatDuration(f.estimatedSeconds)));
+        it->setText(2, QString::fromStdString(f.firstTool));
+        it->setText(3, f.beforeRunning.empty() ? QStringLiteral("—")
+                                               : (f.toolChange ? QStringLiteral("⏸ cambio de herramienta")
+                                                  : f.sideChange ? QStringLiteral("⏸ voltear la placa")
+                                                                 : QStringLiteral("⏸ pausa")));
+        it->setToolTip(3, QString::fromStdString(f.beforeRunning));
+        it->setText(4, QString::number(f.lines));
+        it->setText(5, QString::fromStdString(gcode::formatDuration(f.estimatedSeconds)));
         total += f.estimatedSeconds;
     }
     const bool ok = result_.ok();
-    summary_->setText(ok ? QStringLiteral("<b>%1 archivo(s)</b> · %2 pausa(s)%3 · tiempo estimado <b>%4</b> (sin contar las pausas)")
+    summary_->setText(ok ? QStringLiteral("<b>%1 archivo(s)</b> · %2 cambio(s) o pausa(s) entre archivos · tiempo de "
+                                          "máquina estimado <b>%3</b>")
                                .arg(result_.files.size())
                                .arg(result_.pauses)
-                               .arg(result_.forcedPauses ? QStringLiteral(" (%1 obligatoria/s)").arg(result_.forcedPauses) : QString())
                                .arg(QString::fromStdString(gcode::formatDuration(total)))
                          : QStringLiteral("<span style='color:#c0392b'><b>No se puede exportar</b>: corrija los errores.</span>"));
     btnSave_->setEnabled(ok);
@@ -162,43 +171,60 @@ void GcodeExportDialog::showFile(int i)
 
 QStringList GcodeExportDialog::saveTo(const QString &directory, QString *error)
 {
-    return writeGcodeFiles(result_, directory, error);
+    return writeGcodeFiles(result_, directory, name_->text().trimmed(), error);
+}
+
+bool GcodeExportDialog::saveZip(const QString &zipPath, QString *error)
+{
+    return writeGcodeZip(result_, zipPath, name_->text().trimmed(), error);
+}
+
+bool GcodeExportDialog::zipSelected() const
+{
+    return zip_->isChecked();
 }
 
 void GcodeExportDialog::chooseAndSave()
 {
     QSettings s;
     const QString startDir = s.value(QStringLiteral("rutas/gcode")).toString();
-    QString target;
-    if (result_.files.size() == 1) {
-        target = QFileDialog::getSaveFileName(this, QStringLiteral("Guardar G-code"),
-                                              QDir(startDir).filePath(QString::fromStdString(result_.files[0].name)),
-                                              QStringLiteral("G-code (*.nc *.gcode *.ngc)"));
-        if (target.isEmpty())
-            return;
-        // El nombre elegido pasa a ser el del programa (cabecera incluida)
-        const QFileInfo fi(target);
-        name_->setText(fi.completeBaseName());
-        rebuild();
-        if (!result_.ok())
-            return;
-        result_.files[0].name = fi.fileName().toStdString();
-        target = fi.absolutePath();
-    } else {
-        target = QFileDialog::getExistingDirectory(this, QStringLiteral("Carpeta para los %1 archivos").arg(result_.files.size()),
-                                                   startDir);
-        if (target.isEmpty())
-            return;
-    }
-    s.setValue(QStringLiteral("rutas/gcode"), target);
+    const QString name = name_->text().trimmed().isEmpty() ? QStringLiteral("programa") : name_->text().trimmed();
     QString err;
-    const QStringList written = saveTo(target, &err);
-    if (!err.isEmpty()) {
-        QMessageBox::warning(this, QStringLiteral("Guardar G-code"), err);
+    if (zip_->isChecked()) {
+        QString target = QFileDialog::getSaveFileName(this, QStringLiteral("Guardar el trabajo como ZIP"),
+                                                      QDir(startDir).filePath(name + QStringLiteral(".zip")),
+                                                      QStringLiteral("ZIP (*.zip)"));
+        if (target.isEmpty())
+            return;
+        if (!target.endsWith(QLatin1String(".zip"), Qt::CaseInsensitive))
+            target += QStringLiteral(".zip");
+        s.setValue(QStringLiteral("rutas/gcode"), QFileInfo(target).absolutePath());
+        if (!saveZip(target, &err)) {
+            popup::warning(this, QStringLiteral("Guardar G-code"), err);
+            return;
+        }
+        popup::info(this, QStringLiteral("Guardar G-code"),
+                    QStringLiteral("Se guardó %1 con %2 archivo(s) de G-code y LEEME.txt.\n\nEjecútelos en orden; entre "
+                                   "uno y otro cambie la herramienta y vuelva a fijar el cero Z.")
+                        .arg(QFileInfo(target).fileName())
+                        .arg(result_.files.size()));
         return;
     }
-    QMessageBox::information(this, QStringLiteral("Guardar G-code"),
-                             QStringLiteral("Se guardaron %1 archivo(s) en\n%2").arg(written.size()).arg(target));
+    const QString target = QFileDialog::getExistingDirectory(
+        this, QStringLiteral("Carpeta para los %1 archivos").arg(result_.files.size()), startDir);
+    if (target.isEmpty())
+        return;
+    s.setValue(QStringLiteral("rutas/gcode"), target);
+    const QStringList written = saveTo(target, &err);
+    if (!err.isEmpty()) {
+        popup::warning(this, QStringLiteral("Guardar G-code"), err);
+        return;
+    }
+    popup::info(this, QStringLiteral("Guardar G-code"),
+                QStringLiteral("Se guardaron %1 archivo(s) en\n%2\n\nEjecútelos en orden (vea %3_LEEME.txt); entre uno "
+                               "y otro cambie la herramienta y vuelva a fijar el cero Z.")
+                    .arg(written.size())
+                    .arg(target, name));
 }
 
 } // namespace adza::app

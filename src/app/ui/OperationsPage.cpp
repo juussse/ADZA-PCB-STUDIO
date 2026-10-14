@@ -4,6 +4,7 @@
 #include "OperationEditor.h"
 #include "PcbViewer.h"
 #include "GcodeExportDialog.h"
+#include "SafetyDialogs.h"
 #include "services/CamContextBuilder.h"
 #include "services/GcodeExport.h"
 #include "services/ProjectModel.h"
@@ -361,14 +362,14 @@ void OperationsPage::exportGcode()
 
 void OperationsPage::simulate()
 {
-    const auto r = buildGcode(*model_, machine_(), defaultProgramName(*model_), model_->sequenceSettings().splitAtPauses);
+    const auto r = buildGcode(*model_, machine_(), defaultProgramName(*model_));
     if (!r.ok()) {
         QStringList errs;
         for (const auto &d : r.diagnostics)
             if (d.severity == Severity::Error)
                 errs << QString::fromStdString(d.message);
-        QMessageBox::warning(this, QStringLiteral("Simular"),
-                             QStringLiteral("No se puede generar el G-code:\n\n• ") + errs.join(QStringLiteral("\n• ")));
+        popup::warning(this, QStringLiteral("Simular"),
+                       QStringLiteral("No se puede generar el G-code:\n\n• ") + errs.join(QStringLiteral("\n• ")));
         return;
     }
     emit simulateRequested(r.files);

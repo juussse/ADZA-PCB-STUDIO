@@ -2,6 +2,9 @@
 #include "SimulationPage.h"
 
 #include "SimulationView.h"
+#include "SafetyDialogs.h"
+#include "ToolChangeDialog.h"
+#include "services/MachineLink.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -106,11 +109,11 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
     info_->setTextFormat(Qt::RichText);
     info_->setObjectName(QStringLiteral("resumenSimulacion"));
     sv->addWidget(info_);
-    auto *evBox = new QGroupBox(QStringLiteral("Pausas del programa (clic para ir)"));
+    auto *evBox = new QGroupBox(QStringLiteral("Archivos del trabajo, en orden (clic para ver)"));
     auto *el = new QVBoxLayout(evBox);
     events_ = new QListWidget;
-    events_->setObjectName(QStringLiteral("pausasSimulacion"));
-    events_->setMaximumHeight(130);
+    events_->setObjectName(QStringLiteral("archivosTrabajo"));
+    events_->setMaximumHeight(150);
     el->addWidget(events_);
     sv->addWidget(evBox);
     code_ = new QPlainTextEdit;
@@ -138,7 +141,12 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
     btnRestart_->setToolTip(QStringLiteral("Volver al principio"));
     btnPlay_ = new QPushButton(QStringLiteral("▶ Reproducir"));
     btnPlay_->setObjectName(QStringLiteral("reproducir"));
-    btnNextPause_ = new QPushButton(QStringLiteral("⏭ Siguiente pausa"));
+    btnNextPause_ = new QPushButton(QStringLiteral("⏭ Siguiente archivo"));
+    btnRehearse_ = new QPushButton(QStringLiteral("▶▶ Ensayar el trabajo completo"));
+    btnRehearse_->setObjectName(QStringLiteral("ensayarTrabajo"));
+    btnRehearse_->setToolTip(QStringLiteral(
+        "Reproduce todos los archivos en orden. Antes de empezar se muestra la lista de seguridad y, entre\n"
+        "archivos, la ventana de cambio de herramienta con una máquina simulada (mover, medir Z, continuar)."));
     speed_ = new QComboBox;
     for (int s : {1, 2, 5, 10, 25, 50, 100, 250, 1000})
         speed_->addItem(QStringLiteral("×%1").arg(s), s);
@@ -151,6 +159,7 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
     bar->addWidget(btnRestart_);
     bar->addWidget(btnPlay_);
     bar->addWidget(btnNextPause_);
+    bar->addWidget(btnRehearse_);
     bar->addWidget(speed_);
     bar->addWidget(slider_, 1);
     bar->addWidget(timeLabel_);
@@ -168,19 +177,15 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
         seek(0);
     });
     connect(btnNextPause_, &QPushButton::clicked, this, [this] {
-        if (!prog_)
-            return;
-        for (const auto &e : prog_->events)
-            if (e.kind == gcode::EventKind::Pause && e.time > t_ + 1e-6) {
-                pause();
-                seek(e.time);
-                stopMessage_ = QStringLiteral("⏸ %1").arg(QString::fromStdString(e.text));
-                refreshTime();
-                return;
-            }
+        if (current_ + 1 < fileCount())
+            selectFile(current_ + 1);
     });
+    connect(btnRehearse_, &QPushButton::clicked, this, &SimulationPage::startRehearsal);
     connect(slider_, &QSlider::sliderMoved, this, [this](int v) { seek(totalTime() * v / kSliderSteps); });
-    connect(fileCombo_, &QComboBox::activated, this, &SimulationPage::selectFile);
+    connect(fileCombo_, &QComboBox::activated, this, [this](int i) {
+        rehearsal_ = false;
+        selectFile(i);
+    });
     connect(btnReload, &QPushButton::clicked, this, &SimulationPage::reloadRequested);
     connect(btnOpen, &QPushButton::clicked, this, &SimulationPage::openFile);
     connect(btnPlan, &QPushButton::toggled, this, [this](bool on) {
@@ -196,9 +201,13 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
     connect(rapids, &QCheckBox::toggled, view_, &SimulationView::setShowRapids);
     connect(btnFit, &QPushButton::clicked, view_, &SimulationView::fit);
     connect(events_, &QListWidget::itemClicked, this, [this](QListWidgetItem *it) {
-        pause();
-        seek(it->data(Qt::UserRole).toDouble());
+        const int i = it->data(Qt::UserRole).toInt();
+        if (i >= 0 && i != current_) {
+            rehearsal_ = false;
+            selectFile(i);
+        }
     });
+    simLink_ = new SimulatedMachineLink(this);
     selectFile(-1);
 }
 
@@ -214,24 +223,129 @@ double SimulationPage::totalTime() const
 
 void SimulationPage::loadFiles(const std::vector<cam::GcodeFile> &files)
 {
-    files_.clear();
+    rehearsal_ = false;
+    files_ = files;
     fileCombo_->clear();
-    for (const auto &f : files) {
-        files_.push_back({QString::fromStdString(f.name), f.text});
-        fileCombo_->addItem(files.size() > 1 ? QStringLiteral("%1 — %2").arg(QString::fromStdString(f.name),
-                                                                           QString::fromStdString(f.title))
-                                             : QString::fromStdString(f.name));
-    }
+    for (const auto &f : files)
+        fileCombo_->addItem(QStringLiteral("%1 — %2").arg(QString::fromStdString(f.name), QString::fromStdString(f.title)));
+    refreshFileList();
     selectFile(files_.empty() ? -1 : 0);
 }
 
 void SimulationPage::loadText(const QString &name, const std::string &text)
 {
-    files_.clear();
+    rehearsal_ = false;
+    cam::GcodeFile f;
+    f.name = name.toStdString();
+    f.title = "Archivo externo";
+    f.text = text;
+    files_ = {f};
     fileCombo_->clear();
-    files_.push_back({name, text});
     fileCombo_->addItem(name);
+    refreshFileList();
     selectFile(0);
+}
+
+void SimulationPage::refreshFileList()
+{
+    events_->clear();
+    for (size_t i = 0; i < files_.size(); ++i) {
+        const auto &f = files_[i];
+        if (!f.beforeRunning.empty()) {
+            auto *p = new QListWidgetItem(QStringLiteral("   ⏸ %1").arg(QString::fromStdString(f.beforeRunning)));
+            p->setForeground(QColor(140, 85, 0));
+            p->setData(Qt::UserRole, static_cast<int>(i));
+            p->setToolTip(QString::fromStdString(f.beforeRunning));
+            events_->addItem(p);
+        }
+        auto *it = new QListWidgetItem(QStringLiteral("%1. %2 · %3%4")
+                                           .arg(i + 1)
+                                           .arg(QString::fromStdString(f.name))
+                                           .arg(QString::fromStdString(f.firstTool.empty() ? f.title : f.firstTool))
+                                           .arg(f.estimatedSeconds > 0
+                                                    ? QStringLiteral(" · ") + QString::fromStdString(gcode::formatDuration(f.estimatedSeconds))
+                                                    : QString()));
+        it->setData(Qt::UserRole, static_cast<int>(i));
+        if (static_cast<int>(i) == current_) {
+            QFont fb = it->font();
+            fb.setBold(true);
+            it->setFont(fb);
+            it->setBackground(QColor(220, 240, 225));
+        }
+        events_->addItem(it);
+    }
+}
+
+bool SimulationPage::confirmStart(int index)
+{
+    if (index < 0 || index >= fileCount())
+        return false;
+    const auto &f = files_[static_cast<size_t>(index)];
+    if (popup::automaticAnswers()) {
+        popup::lastMessages() << QStringLiteral("Lista de seguridad: ") + QString::fromStdString(f.name);
+        return true;
+    }
+    SafetyChecklistDialog dlg(f, fileUsesLaser(f), true, this);
+    return dlg.exec() == QDialog::Accepted;
+}
+
+void SimulationPage::startRehearsal()
+{
+    if (files_.empty())
+        return;
+    pause();
+    selectFile(0);
+    if (!confirmStart(0))
+        return;
+    rehearsal_ = true;
+    play();
+}
+
+void SimulationPage::onFileFinished()
+{
+    if (!rehearsal_) {
+        if (current_ + 1 < fileCount())
+            popup::info(this, QStringLiteral("Fin del archivo"),
+                        QStringLiteral("Terminó «%1». El siguiente es «%2»: use «Ensayar el trabajo completo» para "
+                                       "repasar también los cambios de herramienta.")
+                            .arg(QString::fromStdString(files_[static_cast<size_t>(current_)].name),
+                                 QString::fromStdString(files_[static_cast<size_t>(current_ + 1)].name)));
+        return;
+    }
+    const int next = current_ + 1;
+    if (next >= fileCount()) {
+        rehearsal_ = false;
+        stopMessage_ = QStringLiteral("Trabajo terminado.");
+        refreshTime();
+        popup::info(this, QStringLiteral("Trabajo terminado"),
+                    QStringLiteral("Se ejecutaron los %1 archivos del trabajo. Apague el husillo, aspire el polvo y "
+                                   "retire la placa con cuidado.")
+                        .arg(fileCount()));
+        return;
+    }
+    const auto &nf = files_[static_cast<size_t>(next)];
+    // Máquina simulada: una herramienta nueva tiene otra longitud
+    if (nf.toolChange)
+        simLink_->simulateToolChange((next % 2) ? 1.37 : -0.84);
+    ToolChangeDialog dlg(nf, machine_(), simLink_, this);
+    bool go;
+    if (popup::automaticAnswers())
+        go = toolChangeHandler_ ? toolChangeHandler_(dlg) : dlg.tryContinue();
+    else
+        go = dlg.exec() == QDialog::Accepted;
+    if (!go) {
+        rehearsal_ = false;
+        stopMessage_ = QStringLiteral("Trabajo detenido en el archivo %1 de %2.").arg(current_ + 1).arg(fileCount());
+        refreshTime();
+        return;
+    }
+    selectFile(next);
+    rehearsal_ = true;   // selectFile no interrumpe el ensayo
+    if (!confirmStart(next)) {
+        rehearsal_ = false;
+        return;
+    }
+    play();
 }
 
 void SimulationPage::openFile()
@@ -258,9 +372,10 @@ void SimulationPage::selectFile(int index)
     nextEvent_ = 0;
     stopMessage_.clear();
     currentLine_ = -1;
-    events_->clear();
     const Stock st = stock_();
-    if (index < 0 || index >= static_cast<int>(files_.size())) {
+    current_ = index >= 0 && index < static_cast<int>(files_.size()) ? index : -1;
+    refreshFileList();
+    if (current_ < 0) {
         prog_.reset();
         view_->setProgram(nullptr, st.width, st.height, st.thickness);
         code_->clear();
@@ -272,40 +387,27 @@ void SimulationPage::selectFile(int index)
         return;
     }
     fileCombo_->setCurrentIndex(index);
-    const auto &[name, text] = files_[static_cast<size_t>(index)];
-    prog_ = std::make_shared<gcode::Program>(gcode::parseProgram(text, limitsOf(machine_())));
+    const auto &file = files_[static_cast<size_t>(index)];
+    const QString name = QString::fromStdString(file.name);
+    prog_ = std::make_shared<gcode::Program>(gcode::parseProgram(file.text, limitsOf(machine_())));
     view_->setProgram(prog_, st.width, st.height, st.thickness);
-    code_->setPlainText(QString::fromStdString(text));
+    code_->setPlainText(QString::fromStdString(file.text));
 
     const auto &p = *prog_;
-    info_->setText(QStringLiteral("<b>%1</b><br>%2 líneas · %3 movimientos · <b>%4 pausa(s)</b><br>"
-                                  "Tiempo estimado: <b>%5</b> (planificador con aceleraciones; sin contar las pausas)<br>"
+    info_->setText(QStringLiteral("<b>%1</b> (archivo %10 de %11)<br>%2 líneas · %3 movimientos%4<br>"
+                                  "Tiempo estimado: <b>%5</b> (planificador con aceleraciones)<br>"
                                   "Corte %6 mm · rápidos %7 mm · Z de %8 a %9 mm")
                        .arg(name.toHtmlEscaped())
                        .arg(p.lineCount)
                        .arg(p.moves.size())
-                       .arg(p.pauseCount)
+                       .arg(p.pauseCount ? QStringLiteral(" · <b>%1 M0</b>").arg(p.pauseCount) : QString())
                        .arg(QString::fromStdString(gcode::formatDuration(p.totalSeconds)))
                        .arg(p.cutLength, 0, 'f', 0)
                        .arg(p.rapidLength, 0, 'f', 0)
                        .arg(p.minZ, 0, 'f', 3)
-                       .arg(p.maxZ, 0, 'f', 3));
-    int n = 0;
-    for (const auto &e : p.events) {
-        if (e.kind != gcode::EventKind::Pause)
-            continue;
-        ++n;
-        auto *it = new QListWidgetItem(QStringLiteral("⏸ %1 · %2 · línea %3: %4")
-                                           .arg(n)
-                                           .arg(hms(e.time))
-                                           .arg(e.line)
-                                           .arg(QString::fromStdString(e.text)));
-        it->setData(Qt::UserRole, e.time);
-        it->setToolTip(QString::fromStdString(e.text));
-        events_->addItem(it);
-    }
-    if (n == 0)
-        events_->addItem(QStringLiteral("(sin pausas)"));
+                       .arg(p.maxZ, 0, 'f', 3)
+                       .arg(index + 1)
+                       .arg(fileCount()));
     QStringList rows;
     int shown = 0;
     for (const auto &d : p.diagnostics) {
@@ -371,11 +473,12 @@ void SimulationPage::tick()
             t_ = e.time;
             ++nextEvent_;
             pause();
-            stopMessage_ = QStringLiteral("⏸ <b>Pausa del programa</b> (línea %1): %2 — pulse ▶ para continuar, como "
-                                          "«Iniciar ciclo» en la máquina.")
-                               .arg(e.line)
-                               .arg(QString::fromStdString(e.text).toHtmlEscaped());
+            stopMessage_ = QStringLiteral("⏸ <b>Pausa del programa</b> (línea %1) — pulse ▶ para continuar.").arg(e.line);
             refreshTime();
+            popup::info(this, QStringLiteral("Pausa del programa (M0)"),
+                        QStringLiteral("Línea %1: %2\n\nPulse ▶ para continuar, como «Iniciar ciclo» en la máquina.")
+                            .arg(e.line)
+                            .arg(QString::fromStdString(e.text)));
             return;
         }
         break;
@@ -384,7 +487,10 @@ void SimulationPage::tick()
     if (t_ >= totalTime()) {
         t_ = totalTime();
         pause();
-        stopMessage_ = QStringLiteral("Fin del programa.");
+        stopMessage_ = QStringLiteral("Fin del archivo.");
+        refreshTime();
+        onFileFinished();
+        return;
     }
     refreshTime();
 }

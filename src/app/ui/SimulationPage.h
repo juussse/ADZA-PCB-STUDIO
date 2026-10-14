@@ -29,6 +29,8 @@ class QDoubleSpinBox;
 namespace adza::app {
 
 class SimulationView;
+class SimulatedMachineLink;
+class ToolChangeDialog;
 
 class SimulationPage : public QWidget {
     Q_OBJECT
@@ -56,6 +58,16 @@ public:
     int fileCount() const;
     /// Mensaje de la última parada (pausa del programa o fin).
     QString stopMessage() const { return stopMessage_; }
+    int currentFile() const { return current_; }
+
+    /// Ensayo del trabajo completo: lista de seguridad, cada archivo en orden y,
+    /// entre archivos, la ventana de cambio de herramienta con la máquina simulada.
+    void startRehearsal();
+    bool rehearsing() const { return rehearsal_; }
+    SimulatedMachineLink *simulatedMachine() const { return simLink_; }
+    /// Para las pruebas sin operador: decide qué hacer en la ventana de cambio
+    /// en lugar de mostrarla (devuelve true para continuar).
+    void setToolChangeHandler(std::function<bool(ToolChangeDialog &)> h) { toolChangeHandler_ = std::move(h); }
 
 signals:
     /// Se pide volver a generar el programa desde la secuencia actual.
@@ -67,10 +79,17 @@ private:
     void refreshTime();
     void openFile();
     void highlightLine(int line);
+    void onFileFinished();
+    bool confirmStart(int index);
+    void refreshFileList();
 
     MachineFn machine_;
     StockFn stock_;
-    std::vector<std::pair<QString, std::string>> files_;   // nombre, texto
+    std::vector<cam::GcodeFile> files_;
+    int current_ = -1;
+    bool rehearsal_ = false;
+    SimulatedMachineLink *simLink_;
+    std::function<bool(ToolChangeDialog &)> toolChangeHandler_;
     std::shared_ptr<gcode::Program> prog_;
     double t_ = 0;
     size_t nextEvent_ = 0;     ///< primera pausa aún no alcanzada
@@ -81,7 +100,7 @@ private:
     QElapsedTimer clock_;
     SimulationView *view_;
     QComboBox *fileCombo_, *speed_;
-    QPushButton *btnPlay_, *btnRestart_, *btnNextPause_;
+    QPushButton *btnPlay_, *btnRestart_, *btnNextPause_, *btnRehearse_;
     QSlider *slider_;
     QLabel *timeLabel_, *status_, *info_, *diag_;
     QListWidget *events_;

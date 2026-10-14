@@ -2,6 +2,11 @@
 
 Fecha: 13-oct-2026 · Versión 0.5.0
 
+> **Actualización E.1 (13-oct-2026, v0.5.1):** por petición del usuario, las pausas **ya no se escriben en el G-code**
+> (no hay `M0`). El trabajo se divide siempre en **archivos separados** en cada pausa y en cada cambio de herramienta o
+> de cara, y la aplicación pregunta en una **ventana emergente** cuándo continuar. Ver la sección 10; donde el resto del
+> informe habla de `M0` o de «un solo archivo», prevalece la sección 10.
+
 ## Requisitos del usuario
 
 1. Antes de la etapa: las transformaciones del diseño (rotar, desplazar) pasan a la pestaña **Previsualización**, para ver al momento lo que se le hace al Gerber.
@@ -190,3 +195,66 @@ Pruebas nuevas destacadas:
   * lectura y edición de `$$`;
   * envío supervisado;
   * asistente de pausa con recalibración de Z.
+
+## 10. Actualización E.1: archivos separados y ventanas emergentes
+
+### Petición
+
+1. La pausa por cambio de herramienta no debe estar en el G-code: el programa separa el trabajo en archivos y pregunta cuándo continuar con el siguiente.
+2. En esa misma ventana: botones para mover los ejes y volver a fijar la altura (con la sonda de continuidad o manualmente con papel), y luego pasar al siguiente archivo.
+3. Al exportar: archivos separados en una carpeta o en un ZIP (también separados).
+4. Los mensajes de seguridad (verificar la zona de trabajo antes de enviar, cambio de herramienta, etc.) en ventanas emergentes.
+
+Decisión del usuario: la conexión real con la CNC sigue en la Etapa G. Mientras tanto, la ventana funciona completa con una **máquina simulada** (ensayo) y, sin conexión, solo guía los pasos.
+
+### Postprocesador
+
+* Sin `M0`. Se crea un archivo nuevo en cada pausa de la secuencia y en **cada** cambio de herramienta o de cara, aunque falte la pausa (regla de seguridad: nunca se cambia de herramienta con un programa en marcha).
+* Cada archivo lleva su preámbulo, su final (husillo parado, altura de cambio, X0 Y0, `M2`) y en la cabecera qué hacer antes de ejecutarlo.
+* `GcodeFile` indica la posición en el trabajo, la herramienta a montar, el motivo de la parada y si hay que volver a fijar Z.
+
+### Exportar
+
+* **Carpeta**: los archivos `programa_01_….nc`, `programa_02_….nc`… y `programa_LEEME.txt` con el orden y lo que hay que hacer entre archivos.
+* **ZIP**: los mismos archivos separados y el LEEME dentro de un único `.zip`.
+
+### Ventana de cambio de herramienta (`ToolChangeDialog`)
+
+* Qué hacer (retirar/montar herramienta, voltear la placa, mensaje de la pausa manual) y cuál es el siguiente archivo.
+* **1. Mover la máquina**: X±, Y±, Z± con paso (0,01–10 mm) y avance, y «Subir a la altura de cambio».
+* **2. Volver a fijar el cero Z**:
+  * **Sonda de continuidad**: doble aproximación con `G38.2` (búsqueda y segunda pasada lenta, con el recorrido, avances y espesor de placa de contacto del perfil) y `G10 L20 P1 Z…`; después sube.
+  * **Papel**: bajar con pasos pequeños hasta que el papel roce y «Fijar Z aquí» (Z = espesor del papel).
+* Si hay que fijar Z y no se hizo, al pulsar «Continuar» pide confirmación en una ventana emergente.
+* **Sin conexión** (hoy, con la máquina real): los botones de máquina quedan inactivos y la ventana indica que el cambio y el cero se hacen con el programa de envío.
+* **Máquina simulada** (ensayo): los botones funcionan; la simulación modela una herramienta de otra longitud, de modo que el cero Z deja de valer hasta medirlo.
+
+### Ensayar el trabajo completo (pestaña Simulación)
+
+«Ensayar el trabajo completo» recorre todos los archivos en orden:
+
+1. antes de cada archivo, la **lista de seguridad** en una ventana emergente (zona despejada, placa sujeta, herramienta montada, ceros, protección ocular, paro de emergencia; con láser, `$32=1`); el botón «Enviar» solo se activa con todo marcado;
+2. reproducción del archivo;
+3. entre archivos, la **ventana de cambio de herramienta** con la máquina simulada.
+
+### Ventanas emergentes de seguridad
+
+Lista de seguridad antes de enviar, cambio de herramienta, falta de cero Z, láser, errores al generar y fin del trabajo se muestran en ventanas modales (`SafetyDialogs`).
+
+### Pruebas
+
+| Suite | Casos | Aserciones | Resultado |
+|---|---|---|---|
+| `adza_core_tests` | 78 | 2 007 | ✅ |
+| `adza_app_tests` | 12 | 214 | ✅ |
+| `adza_ui_tests` | 6 | 144 | ✅ |
+
+Destacan:
+
+* ningún archivo contiene `M0`;
+* exportación a carpeta y a ZIP;
+* ensayo completo con 4 listas de seguridad y los cambios de herramienta;
+* medición con la sonda y método del papel en la máquina simulada;
+* aviso al continuar sin fijar Z.
+
+En la placa Ruthie salen 7 archivos (aislamiento, 5 de perforación y contorno) y el LEEME, sin `M0`.

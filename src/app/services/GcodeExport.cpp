@@ -7,10 +7,13 @@
 #include <QFileInfo>
 #include <QSaveFile>
 
+#include "gcode/GcodeProgram.h"
+
+#include <miniz.h>
+
 namespace adza::app {
 
-cam::PostResult buildGcode(const ProjectModel &model, const machine::MachineProfile &machine, const QString &programName,
-                           bool splitAtPauses)
+cam::PostResult buildGcode(const ProjectModel &model, const machine::MachineProfile &machine, const QString &programName)
 {
     std::vector<cam::PostStep> steps;
     for (int i = 0; i < model.operationCount(); ++i) {
@@ -26,7 +29,6 @@ cam::PostResult buildGcode(const ProjectModel &model, const machine::MachineProf
     o.programName = programName.isEmpty() ? std::string("programa") : programName.toStdString();
     o.generatedAt = QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm")).toStdString();
     o.appVersion = QCoreApplication::applicationVersion().toStdString();
-    o.splitAtPauses = splitAtPauses;
     cam::PostResult r = cam::postProcessGrbl(steps, model.board(), machine, o);
     if (model.operationCount() == 0)
         r.diagnostics.push_back({Severity::Error, 0, "La secuencia está vacía: añada operaciones en la pestaña Operaciones"});
@@ -39,7 +41,66 @@ QString defaultProgramName(const ProjectModel &model)
     return f.isEmpty() ? QStringLiteral("programa") : QFileInfo(f).completeBaseName();
 }
 
-QStringList writeGcodeFiles(const cam::PostResult &r, const QString &directory, QString *error)
+QString jobReadme(const cam::PostResult &r, const QString &programName)
+{
+    QString t;
+    t += QStringLiteral("Adza PCB Studio - trabajo «%1»\r\n").arg(programName);
+    t += QStringLiteral("%1 archivo(s) de G-code para GRBL 1.1. Ejecútelos EN ESTE ORDEN.\r\n").arg(r.files.size());
+    t += QStringLiteral("Ningún archivo contiene pausas: entre uno y otro haga lo que se indica.\r\n\r\n");
+    t += QStringLiteral("ANTES DE EMPEZAR: zona de trabajo despejada, placa bien sujeta, protección ocular,\r\n"
+                        "paro de emergencia al alcance. X0 Y0 = esquina inferior izquierda del material;\r\n"
+                        "Z0 = superficie del cobre.\r\n\r\n");
+    double total = 0;
+    for (const auto &f : r.files) {
+        t += QStringLiteral("%1. %2  (%3, %4)\r\n")
+                 .arg(f.index + 1)
+                 .arg(QString::fromStdString(f.name), QString::fromStdString(f.title),
+                      QString::fromStdString(gcode::formatDuration(f.estimatedSeconds)));
+        t += QStringLiteral("   Herramienta: %1\r\n").arg(QString::fromStdString(f.firstTool));
+        if (!f.beforeRunning.empty())
+            t += QStringLiteral("   Antes: %1\r\n").arg(QString::fromStdString(f.beforeRunning));
+        total += f.estimatedSeconds;
+    }
+    t += QStringLiteral("\r\nTiempo de máquina estimado: %1 (sin contar los cambios).\r\n")
+             .arg(QString::fromStdString(gcode::formatDuration(total)));
+    return t;
+}
+
+bool writeGcodeZip(const cam::PostResult &r, const QString &zipPath, const QString &programName, QString *error)
+{
+    mz_zip_archive zip{};
+    if (!mz_zip_writer_init_heap(&zip, 0, 0)) {
+        if (error)
+            *error = QStringLiteral("No se pudo crear el ZIP");
+        return false;
+    }
+    bool ok = true;
+    const QByteArray readme = jobReadme(r, programName).toUtf8();
+    ok = ok && mz_zip_writer_add_mem(&zip, "LEEME.txt", readme.constData(), static_cast<size_t>(readme.size()), MZ_DEFAULT_COMPRESSION);
+    for (const auto &f : r.files)
+        ok = ok && mz_zip_writer_add_mem(&zip, f.name.c_str(), f.text.data(), f.text.size(), MZ_DEFAULT_COMPRESSION);
+    void *buf = nullptr;
+    size_t size = 0;
+    ok = ok && mz_zip_writer_finalize_heap_archive(&zip, &buf, &size);
+    const QByteArray bytes = ok ? QByteArray(static_cast<const char *>(buf), static_cast<qsizetype>(size)) : QByteArray();
+    mz_zip_writer_end(&zip);
+    if (buf)
+        mz_free(buf);
+    if (!ok) {
+        if (error)
+            *error = QStringLiteral("Error al comprimir");
+        return false;
+    }
+    QSaveFile out(zipPath);
+    if (!out.open(QIODevice::WriteOnly) || out.write(bytes) != bytes.size() || !out.commit()) {
+        if (error)
+            *error = QStringLiteral("%1: %2").arg(zipPath, out.errorString());
+        return false;
+    }
+    return true;
+}
+
+QStringList writeGcodeFiles(const cam::PostResult &r, const QString &directory, const QString &programName, QString *error)
 {
     QStringList written;
     QDir dir(directory);
@@ -58,6 +119,16 @@ QStringList writeGcodeFiles(const cam::PostResult &r, const QString &directory, 
             return written;
         }
         written << path;
+    }
+    // Instrucciones del trabajo junto a los archivos
+    if (!r.files.empty()) {
+        const QString path = dir.filePath(programName + QStringLiteral("_LEEME.txt"));
+        QSaveFile out(path);
+        if (out.open(QIODevice::WriteOnly)) {
+            out.write(jobReadme(r, programName).toUtf8());
+            if (out.commit())
+                written << path;
+        }
     }
     return written;
 }

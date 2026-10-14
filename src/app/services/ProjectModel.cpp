@@ -443,15 +443,6 @@ void ProjectModel::setAutoPauses(bool on)
     emit sequenceSettingsChanged();
 }
 
-void ProjectModel::setSplitAtPauses(bool on)
-{
-    if (seq_.splitAtPauses == on)
-        return;
-    seq_.splitAtPauses = on;
-    setModified(true);
-    emit sequenceSettingsChanged();
-}
-
 int ProjectModel::duplicateOperation(int i)
 {
     if (i < 0 || i >= ops_.size())

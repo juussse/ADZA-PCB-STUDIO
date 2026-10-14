@@ -27,6 +27,9 @@ public:
     const cam::PostResult &result() const { return result_; }
     /// Guarda en la carpeta indicada (sin preguntar). Devuelve las rutas.
     QStringList saveTo(const QString &directory, QString *error = nullptr);
+    /// Guarda un ZIP con los archivos separados y el LEEME.txt.
+    bool saveZip(const QString &zipPath, QString *error = nullptr);
+    bool zipSelected() const;
 
 signals:
     void simulateRequested(const std::vector<cam::GcodeFile> &files);
@@ -41,7 +44,7 @@ private:
     cam::PostResult result_;
 
     QLineEdit *name_;
-    QRadioButton *single_, *split_;
+    QRadioButton *folder_, *zip_;
     QLabel *diag_, *summary_;
     QTreeWidget *files_;
     QPlainTextEdit *preview_;

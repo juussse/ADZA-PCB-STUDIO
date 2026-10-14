@@ -4,7 +4,8 @@
 // Uso:  Adza_pcb_studio [archivos o ZIP a importar...]
 // Opciones de prueba (sin interfaz interactiva, para verificación automática):
 //   --captura <archivo.png>   guarda una captura de la ventana tras importar y sale
-//   --pestana <n>             pestaña a mostrar en la captura (0-5; 8 = herramientas; 9 = máquinas)
+//   --pestana <n>             pestaña a mostrar en la captura (0-5; 8 = herramientas; 9 = máquinas;
+//                             10 = ventana de cambio de herramienta; 11 = lista de seguridad)
 //   --vista <s>               superior | inferior | 3d (previsualización)
 //   --demo-operaciones <tipos> crea y genera una secuencia antes de la captura,
 //                             p. ej. "aislamiento,perforacion,contorno" (también vaciado, laser, pausa)
@@ -15,6 +16,9 @@
 #include "services/ProjectModel.h"
 #include "ui/OperationsPage.h"
 #include "ui/SimulationPage.h"
+#include "ui/SafetyDialogs.h"
+#include "ui/ToolChangeDialog.h"
+#include "services/MachineLink.h"
 #include "services/GcodeExport.h"
 
 #include <QApplication>
@@ -105,6 +109,25 @@ int main(int argc, char *argv[])
                 QApplication::quit();
                 return;
             }
+            if (t == 10 || t == 11) {
+                const auto r = adza::app::buildGcode(*w.model(), adza::machine::genmitsu3020ProMaxV2(), QStringLiteral("demo"));
+                if (r.files.size() > 1) {
+                    QWidget *dlg = nullptr;
+                    if (t == 10) {
+                        auto *sim = w.simulationPage()->simulatedMachine();
+                        sim->simulateToolChange(1.37);
+                        dlg = new adza::app::ToolChangeDialog(r.files[1], adza::machine::genmitsu3020ProMaxV2(), sim, &w);
+                    } else {
+                        dlg = new adza::app::SafetyChecklistDialog(r.files[1], false, false, &w);
+                    }
+                    dlg->show();
+                    QApplication::processEvents();
+                    dlg->grab().save(out);
+                }
+                w.model()->setModified(false);
+                QApplication::quit();
+                return;
+            }
             if (t == 9) {
                 w.grabMachineDialog().save(out);
                 w.model()->setModified(false); // modo captura: salir sin preguntar
@@ -150,18 +173,17 @@ int main(int argc, char *argv[])
                 QObject::connect(page, &adza::app::OperationsPage::generationFinished, &w, [&w, page, grab, expDir, t] {
                     page->selectOperation(0);
                     if (!expDir.isEmpty()) {
-                        for (bool split : {false, true}) {
-                            const auto r = adza::app::buildGcode(*w.model(), adza::machine::genmitsu3020ProMaxV2(),
-                                                                 split ? QStringLiteral("demo_tramos") : QStringLiteral("demo"), split);
-                            for (const auto &d : r.diagnostics)
-                                qInfo("%s", d.message.c_str());
-                            adza::app::writeGcodeFiles(r, expDir);
-                        }
+                        const auto r = adza::app::buildGcode(*w.model(), adza::machine::genmitsu3020ProMaxV2(),
+                                                             QStringLiteral("demo"));
+                        for (const auto &d : r.diagnostics)
+                            qInfo("%s", d.message.c_str());
+                        adza::app::writeGcodeFiles(r, expDir, QStringLiteral("demo"));
+                        adza::app::writeGcodeZip(r, expDir + QStringLiteral("/demo.zip"), QStringLiteral("demo"));
                     }
                     if (t == adza::app::MainWindow::TabSimulation) {
                         // Sin diálogos en modo captura: los errores van a la salida estándar
                         const auto r = adza::app::buildGcode(*w.model(), adza::machine::genmitsu3020ProMaxV2(),
-                                                             QStringLiteral("demo"), false);
+                                                             QStringLiteral("demo"));
                         for (const auto &d : r.diagnostics)
                             qInfo("G-code: %s", d.message.c_str());
                         w.simulationPage()->loadFiles(r.files);

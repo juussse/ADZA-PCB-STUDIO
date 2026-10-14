@@ -49,8 +49,6 @@ struct OperationItem {
 struct SequenceSettings {
     /// Insertar y mantener pausas automáticas en los cambios de herramienta o de cara.
     bool autoPauses = true;
-    /// Exportar un archivo de G-code por tramo entre pausas.
-    bool splitAtPauses = false;
 };
 
 /// Color por defecto de cada función de capa (vista sobre fondo oscuro).
@@ -136,7 +134,6 @@ public:
     /// Activa o desactiva las pausas automáticas. Al desactivarlas, las que
     /// existen se conservan como pausas manuales.
     void setAutoPauses(bool on);
-    void setSplitAtPauses(bool on);
 
     // --- Estado del documento ---------------------------------------------
     bool isModified() const { return modified_; }

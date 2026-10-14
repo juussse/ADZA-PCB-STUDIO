@@ -8,18 +8,18 @@
 //   * Z0 = superficie del cobre de la cara mecanizada; láser: Z0 = foco;
 //   * entre cadenas la herramienta sube a la altura segura; bajada rápida solo
 //     hasta `plungeClearance` y penetración al avance Z;
-//   * cada pausa (operación «Pausa») apaga el husillo, sube a la altura de
-//     cambio de herramienta y emite M0. Si la herramienta o la cara cambian y
-//     no hay pausa, se añade una OBLIGATORIA (nunca se cambia de herramienta
-//     con el programa en marcha);
+//   * el programa se DIVIDE EN ARCHIVOS en cada pausa (operación «Pausa») y en
+//     cada cambio de herramienta o de cara, aunque falte la pausa (nunca se
+//     cambia de herramienta con un programa en marcha). Los archivos no
+//     contienen M0: entre uno y otro la aplicación pregunta al usuario y le
+//     deja mover los ejes y volver a fijar Z;
 //   * láser: M4 (potencia dinámica, requiere $32=1) y S0 en todos los
 //     desplazamientos rápidos, de modo que el láser no queda encendido en los
 //     G0 aunque el modo láser estuviera desactivado;
 //   * comentarios en ASCII con la trazabilidad: paso, operación, cara,
 //     herramienta y parámetros.
 // GRBL no admite M6, ciclos fijos (G81–G83) ni compensación de radio: no se
-// usan. Las pausas que requieren volver a fijar Z llevan el marcador
-// «(ADZA:RECALIBRAR_Z)» para el asistente de Control CNC (Etapa G).
+// usan.
 #pragma once
 
 #include "Operation.h"
@@ -33,8 +33,6 @@ struct PostOptions {
     std::string programName = "programa";
     std::string generatedAt;            ///< fecha y hora para la cabecera (vacío = no se escribe)
     std::string appVersion;
-    /// Un archivo por tramo entre pausas, en lugar de un único archivo con M0.
-    bool splitAtPauses = false;
     double plungeClearance = 0.5;       ///< mm sobre la superficie: bajada rápida hasta aquí
     int decimals = 4;
     bool returnToOrigin = true;         ///< al terminar, ir a X0 Y0 a la altura de cambio
@@ -47,22 +45,30 @@ struct PostStep {
     int stepNumber = 0;                        ///< número de paso visible (1 = primero)
 };
 
+/// Un archivo del trabajo. Se ejecutan en orden; antes de cada uno (salvo el
+/// primero, si no empieza con pausa) hay un cambio de herramienta, un volteo
+/// o una pausa manual.
 struct GcodeFile {
     std::string name;                   ///< nombre de archivo sugerido (sin carpeta)
-    std::string title;                  ///< p. ej. "Parte 2 de 3: pasos 4-6"
+    std::string title;                  ///< p. ej. "Archivo 2 de 3: pasos 4-6"
     std::string text;
-    std::string beforeRunning;          ///< qué hacer antes de ejecutarlo (archivos por tramo)
+    int index = 0, count = 1;           ///< posición en el trabajo
+    std::string firstTool;              ///< herramienta que hay que montar
+    std::string pauseTitle;             ///< motivo de la pausa anterior (vacío si no hay)
+    std::string beforeRunning;          ///< qué hacer antes de ejecutarlo
+    bool toolChange = false;            ///< antes hay un cambio de herramienta
+    bool sideChange = false;            ///< antes hay que voltear la placa
+    bool recalibrateZ = false;          ///< hay que volver a fijar el cero Z antes
     int firstStep = 0, lastStep = 0;
-    double estimatedSeconds = 0;        ///< planificador con aceleraciones (sin las pausas)
-    int pauses = 0;
+    double estimatedSeconds = 0;        ///< planificador con aceleraciones
     int lines = 0;
 };
 
 struct PostResult {
     std::vector<GcodeFile> files;
     Diagnostics diagnostics;
-    int pauses = 0;                     ///< pausas emitidas (incluidas las obligatorias)
-    int forcedPauses = 0;               ///< añadidas porque faltaban
+    int pauses = 0;                     ///< pausas entre archivos (incluidas las obligatorias)
+    int forcedPauses = 0;               ///< cambios sin pausa en la secuencia (se separan igual)
 
     bool ok() const { return !hasErrors(diagnostics) && !files.empty(); }
 };

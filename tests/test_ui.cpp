@@ -11,6 +11,9 @@
 #include "ui/DesignTransformPanel.h"
 #include "ui/GcodeExportDialog.h"
 #include "ui/SimulationPage.h"
+#include "ui/SafetyDialogs.h"
+#include "ui/ToolChangeDialog.h"
+#include "services/MachineLink.h"
 #include "gcode/GcodeProgram.h"
 #include "services/ProjectModel.h"
 #include "services/ToolLibraryStore.h"
@@ -390,48 +393,71 @@ TEST_CASE("Etapa E: transformaciones en Previsualización, pausas, exportación 
     REQUIRE(drillRow->childCount() == 3);
     CHECK(drillRow->child(1)->text(1).contains(QStringLiteral("Cambio a")));
 
-    // Diálogo de exportación
+    // Diálogo de exportación: siempre un archivo por herramienta, en carpeta o en ZIP
+    popup::setAutomaticAnswers(true);
     GcodeExportDialog dlg(m, machine::genmitsu3020ProMaxV2(), &w);
     REQUIRE(dlg.result().ok());
-    CHECK(dlg.result().files.size() == 1);
-    CHECK(dlg.result().pauses == 3);
-    auto *splitBtn = dlg.findChild<QRadioButton *>("unArchivoPorTramo");
-    splitBtn->setChecked(true);
+    // aislamiento | broca 0.8 | broca 1.0 | contorno
     CHECK(dlg.result().files.size() == 4);
-    CHECK(m->sequenceSettings().splitAtPauses);
+    CHECK(dlg.result().pauses == 3);
+    for (const auto &f : dlg.result().files)
+        CHECK(f.text.find("\nM0") == std::string::npos);
     QString err;
-    CHECK(dlg.saveTo(tmp.path(), &err).size() == 4);
+    CHECK(dlg.saveTo(tmp.path(), &err).size() == 5);    // 4 + LEEME
     CHECK(err.isEmpty());
-    splitBtn->setChecked(false);
-    dlg.findChild<QRadioButton *>()->setChecked(true);
+    dlg.findChild<QRadioButton *>("exportarZip")->setChecked(true);
+    CHECK(dlg.zipSelected());
+    CHECK(dlg.saveZip(tmp.path() + "/trabajo.zip", &err));
+    CHECK(QFile::exists(tmp.path() + "/trabajo.zip"));
+    dlg.findChild<QRadioButton *>("exportarZip")->setChecked(false);
 
-    // Simulación: se detiene en cada pausa del programa
+    // Simulación: archivos en orden y ensayo del trabajo completo
     page->simulate();
     auto *sim = w.simulationPage();
     REQUIRE(sim->program());
     CHECK(tabs->currentIndex() == MainWindow::TabSimulation);
+    CHECK(sim->fileCount() == 4);
     CHECK(sim->program()->ok());
-    CHECK(sim->program()->pauseCount == 3);
-    CHECK(sim->totalTime() > 0);
+    CHECK(sim->program()->pauseCount == 0);
     auto *speed = sim->findChild<QComboBox *>("velocidadSimulacion");
     speed->setCurrentIndex(speed->findData(1000));
-    int stops = 0;
-    for (int k = 0; k < 6 && sim->time() < sim->totalTime(); ++k) {
-        sim->play();
+    // En cada cambio: medir Z con la sonda (máquina simulada) y continuar
+    int changes = 0;
+    sim->setToolChangeHandler([&](ToolChangeDialog &d) {
+        ++changes;
+        d.raiseToToolChange();
+        // Bajar hasta 3 mm de la superficie real y medir
+        auto *link = sim->simulatedMachine();
+        d.setJogStep(1.0);
+        while (link->tipGap() > 4.0)
+            d.jog(0, 0, -d.jogStep());
+        CHECK(d.probeZ());
+        CHECK(d.zCalibrated());
+        CHECK(link->surfaceWorkZ() == doctest::Approx(0).epsilon(1e-3));
+        return d.tryContinue();
+    });
+    popup::lastMessages().clear();
+    sim->startRehearsal();
+    for (int k = 0; k < 200 && sim->rehearsing(); ++k) {
         QEventLoop run;
-        QTimer poll;
-        QObject::connect(&poll, &QTimer::timeout, &run, [&] {
-            if (!sim->isPlaying())
-                run.quit();
-        });
-        poll.start(5);
-        QTimer::singleShot(20000, &run, &QEventLoop::quit);
+        QTimer::singleShot(20, &run, &QEventLoop::quit);
         run.exec();
-        if (sim->stopMessage().contains("Pausa"))
-            ++stops;
     }
-    CHECK(stops == 3);
-    CHECK(sim->time() == doctest::Approx(sim->totalTime()));
+    CHECK_FALSE(sim->rehearsing());
+    CHECK(changes == 3);
+    CHECK(sim->currentFile() == 3);
+    CHECK(sim->stopMessage().contains("terminado"));
+    // Avisos en ventanas emergentes: lista de seguridad antes de cada archivo, aviso
+    // al medir y mensaje final
+    const QString msgs = popup::lastMessages().join("\n");
+    CHECK(popup::lastMessages().filter("Lista de seguridad").size() == 4);
+    CHECK(msgs.contains("Retire la pinza"));
+    CHECK(msgs.contains("Trabajo terminado"));
+
+    // Sin fijar Z, continuar exige confirmación (la respuesta automática es «no»)
+    ToolChangeDialog noZ(dlg.result().files[1], machine::genmitsu3020ProMaxV2(), nullptr, &w);
+    CHECK_FALSE(noZ.tryContinue());
+    popup::setAutomaticAnswers(false);
     w.grab();
     m->setModified(false);
 }

@@ -4,7 +4,7 @@ Aplicación de escritorio para preparar, simular y fabricar PCB por fresado con
 CNC cartesianas (objetivo: reunir FlatCAM + Candle con una experiencia tipo
 laminador moderno). Licencia MIT.
 
-## Estado actual (v0.5.0)
+## Estado actual (v0.5.1)
 
 | Área | Estado |
 |---|---|
@@ -21,10 +21,10 @@ laminador moderno). Licencia MIT.
 | Transformaciones del diseño (rotar, desplazar, centrar, bloquear), en Previsualización | **Funcional** |
 | Operaciones: aislamiento, vaciado, perforación, contorneado con pestañas, exposición láser | **Funcional y probada** |
 | Secuencia de fabricación ordenada y reordenable, con revisión del orden | **Funcional** |
-| Pausas (M0) manuales y automáticas en los cambios de herramienta o de cara | **Funcional y probada** (ver `docs/ETAPA_E.md`) |
-| G-code para GRBL 1.1 (un archivo o uno por tramo), lector/validador | **Funcional y probado** (sin probar aún en la máquina) |
+| Pausas manuales y automáticas en los cambios de herramienta o de cara | **Funcional y probada** (ver `docs/ETAPA_E.md`) |
+| G-code para GRBL 1.1: un archivo por tramo (sin M0), en carpeta o ZIP, con LEEME; lector/validador | **Funcional y probado** (sin probar aún en la máquina) |
+| Ventana de cambio de herramienta (mover, cero Z con sonda o papel) y listas de seguridad emergentes | **Funcional** con máquina simulada; con la CNC real, en la Etapa G |
 | Simulación 2D/3D con tiempos de planificador y paradas en las pausas | **Funcional** (geométrica, sin arranque de material) |
-| Recalibración de Z en las pausas | Marcada en el G-code; la hará el emisor de la Etapa G |
 | Calibración, fiduciales, mapa de alturas | Pendiente (Etapa F) |
 | Comunicación con la CNC (GRBL 1.1), incluida la lectura y edición de `$$` | Pendiente (Etapa G) |
 | Doble cara | Pendiente (Etapa H) |

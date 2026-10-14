@@ -496,39 +496,56 @@ TEST_CASE("Pausas automáticas en el modelo, persistencia y exportación")
             CHECK(o.status == OpStatus::Ready);
             CHECK(o.result->ok());
         }
-    auto g = buildGcode(m, machine, "prueba", false);
-    INFO(g.diagnostics.size());
+    auto g = buildGcode(m, machine, "prueba");
     for (const auto &x : g.diagnostics)
         INFO(x.message);
     REQUIRE(g.ok());
-    REQUIRE(g.files.size() == 1);
-    // Perforación: 0.8 (dos agujeros) + fresado del de 3 mm con la fresa → pausa interna
+    // Perforación: broca 0.8 (dos agujeros) + fresado del de 3 mm → archivo aparte
     CHECK(g.pauses >= 3);
-    auto p = gcode::parseProgram(g.files[0].text, {});
-    CHECK(p.ok());
-    CHECK(p.pauseCount == g.pauses);
-    CHECK(g.files[0].text.find("Revisar las virutas") != std::string::npos);
+    CHECK(static_cast<int>(g.files.size()) == g.pauses + 1);
+    for (const auto &f : g.files) {
+        auto p = gcode::parseProgram(f.text, {});
+        CHECK(p.ok());
+        CHECK(p.pauseCount == 0);                 // ningún M0
+    }
+    CHECK(std::any_of(g.files.begin(), g.files.end(), [](const cam::GcodeFile &f) {
+        return f.beforeRunning.find("Revisar las virutas") != std::string::npos;
+    }));
 
-    // Un archivo por tramo
-    auto gs = buildGcode(m, machine, "prueba", true);
-    REQUIRE(gs.ok());
-    CHECK(static_cast<int>(gs.files.size()) == g.pauses + 1);
-    const QStringList written = writeGcodeFiles(gs, tmp.path());
-    CHECK(written.size() == static_cast<int>(gs.files.size()));
-    CHECK(QFile::exists(tmp.path() + "/" + QString::fromStdString(gs.files[0].name)));
+    // Archivos separados en carpeta (+ LEEME) y ZIP con los mismos archivos
+    const QStringList written = writeGcodeFiles(g, tmp.path(), "prueba");
+    CHECK(written.size() == static_cast<int>(g.files.size()) + 1);
+    CHECK(QFile::exists(tmp.path() + "/" + QString::fromStdString(g.files[0].name)));
+    CHECK(QFile::exists(tmp.path() + "/prueba_LEEME.txt"));
+    const QString zipPath = tmp.path() + "/trabajo.zip";
+    REQUIRE(writeGcodeZip(g, zipPath, "prueba"));
+    {
+        QFile zf(zipPath);
+        REQUIRE(zf.open(QIODevice::ReadOnly));
+        const QByteArray bytes = zf.readAll();
+        mz_zip_archive zip{};
+        REQUIRE(mz_zip_reader_init_mem(&zip, bytes.constData(), static_cast<size_t>(bytes.size()), 0));
+        CHECK(mz_zip_reader_get_num_files(&zip) == g.files.size() + 1);
+        CHECK(mz_zip_reader_locate_file(&zip, "LEEME.txt", nullptr, 0) >= 0);
+        size_t sz = 0;
+        void *data = mz_zip_reader_extract_file_to_heap(&zip, g.files.back().name.c_str(), &sz, 0);
+        REQUIRE(data);
+        CHECK(std::string(static_cast<const char *>(data), sz) == g.files.back().text);
+        mz_free(data);
+        mz_zip_reader_end(&zip);
+    }
+    CHECK(jobReadme(g, "prueba").contains("EN ESTE ORDEN"));
 
     // Una operación desactualizada impide exportar
     m.setBoard(m.board());
-    CHECK_FALSE(buildGcode(m, machine, "prueba", false).ok());
+    CHECK_FALSE(buildGcode(m, machine, "prueba").ok());
 
     // Persistencia: pausas y ajustes de la secuencia
-    m.setSplitAtPauses(true);
     const QString path = tmp.path() + "/pausas.adza";
     REQUIRE(saveProject(path, m, "x"));
     auto loaded = loadProject(path);
     REQUIRE(loaded.ok);
     CHECK(loaded.sequence.autoPauses);
-    CHECK(loaded.sequence.splitAtPauses);
     REQUIRE(loaded.operations.size() == static_cast<qsizetype>(m.operationCount()));
     CHECK(loaded.operations[1].isPause());
     CHECK(loaded.operations[1].pauseMessage == "Revisar las virutas");
@@ -543,4 +560,50 @@ TEST_CASE("Pausas automáticas en el modelo, persistencia y exportación")
     for (const auto &o : m.operations())
         CHECK_FALSE(o.spec.automatic);
     CHECK(countPauses(m) == 2);
+}
+
+#include "services/MachineLink.h"
+#include "machine/GrblCommands.h"
+
+TEST_CASE("Máquina simulada: movimientos, sonda, papel y choques")
+{
+    SimulatedMachineLink sim;
+    int replies = 0;
+    QObject::connect(&sim, &MachineLink::response, [&](const QString &, const QString &, bool) { ++replies; });
+    // Al principio el cero Z coincide con la superficie
+    CHECK(sim.surfaceWorkZ() == doctest::Approx(0));
+    // Herramienta nueva 1.5 mm más larga: el cero deja de valer
+    sim.simulateToolChange(1.5);
+    CHECK(sim.surfaceWorkZ() == doctest::Approx(1.5));
+    // Bajar a 3 mm de la superficie y medir con la sonda
+    const double gap = sim.tipGap();
+    sim.send(QString::fromStdString(machine::grbl::jog(0, 0, -(gap - 3), 300)));
+    CHECK(sim.tipGap() == doctest::Approx(3).epsilon(1e-4));
+    auto probe = machine::defaultContinuityProbe();
+    probe.plateThickness = 0;
+    for (const auto &l : machine::grbl::probeZ(probe, 5))
+        sim.send(QString::fromStdString(l));
+    CHECK_FALSE(sim.inAlarm());
+    CHECK(sim.surfaceWorkZ() == doctest::Approx(0).epsilon(1e-4));
+    CHECK(sim.workPosition().z() == doctest::Approx(5).epsilon(1e-4));
+    // La sonda sin contacto en el recorrido → alarma
+    sim.send(QString::fromStdString(machine::grbl::jog(0, 0, 30, 300)));
+    sim.send("G21 G91");
+    sim.send("G38.2 Z-5 F100");
+    CHECK(sim.inAlarm());
+    sim.send("$X");
+    CHECK_FALSE(sim.inAlarm());
+    // Método del papel: la punta a 0.1 mm del cobre
+    sim.simulateToolChange(-0.7);
+    sim.send(QString::fromStdString(machine::grbl::jog(0, 0, -(sim.tipGap() - 0.1), 300)));
+    for (const auto &l : machine::grbl::paperZero(0.1, 5))
+        sim.send(QString::fromStdString(l));
+    CHECK(sim.surfaceWorkZ() == doctest::Approx(0).epsilon(1e-4));
+    // Bajar por debajo de la superficie se detiene (choque)
+    bool lastOk = true;
+    QObject::connect(&sim, &MachineLink::response, [&](const QString &, const QString &, bool ok) { lastOk = ok; });
+    sim.send(QString::fromStdString(machine::grbl::jog(0, 0, -20, 300)));
+    CHECK_FALSE(lastOk);
+    CHECK(sim.tipGap() == doctest::Approx(0));
+    CHECK(replies > 10);
 }

@@ -301,9 +301,9 @@ PostResult postProcessGrbl(const std::vector<PostStep> &steps, const board::Boar
                     ++res.forcedPauses;
                     if (it.firstOfOp)
                         warn(stepTag(it.step) + "cambio de " + (toolChange ? "herramienta" : "cara")
-                             + " sin pausa en la secuencia: se añadió una pausa obligatoria antes de «" + it.spec->name + "»");
+                             + " sin pausa en la secuencia: se separa en otro archivo antes de «" + it.spec->name + "»");
                     else
-                        info(stepTag(it.step) + "«" + it.spec->name + "» usa varias herramientas: pausa para montar «"
+                        info(stepTag(it.step) + "«" + it.spec->name + "» usa varias herramientas: archivo aparte para «"
                              + it.tp->tool.name + "»");
                     out.push_back(p);
                 }
@@ -326,7 +326,7 @@ PostResult postProcessGrbl(const std::vector<PostStep> &steps, const board::Boar
     };
     std::vector<Segment> segs(1);
     for (const auto &it : items) {
-        if (it.isPause && opt.splitAtPauses) {
+        if (it.isPause) {
             if (!segs.back().items.empty())
                 segs.push_back({});
             auto &b = segs.back().before;
@@ -341,7 +341,7 @@ PostResult postProcessGrbl(const std::vector<PostStep> &steps, const board::Boar
         }
         segs.back().items.push_back(&it);
     }
-    if (opt.splitAtPauses) {
+    {
         // Un tramo sin trayectorias (pausa al final o pausas seguidas) no genera archivo
         std::vector<Segment> kept;
         for (auto &s : segs) {
@@ -353,6 +353,31 @@ PostResult postProcessGrbl(const std::vector<PostStep> &steps, const board::Boar
         }
         segs = std::move(kept);
     }
+    // Si la herramienta cambia entre dos archivos, el cambio y la recalibración
+    // de Z son obligatorios aunque la pausa fuera manual o de otro motivo.
+    {
+        std::string prevTool;
+        for (auto &s : segs) {
+            const Item *firstWork = nullptr, *lastWork = nullptr;
+            for (const Item *x : s.items)
+                if (!x->isPause) {
+                    if (!firstWork)
+                        firstWork = x;
+                    lastWork = x;
+                }
+            if (firstWork && !prevTool.empty() && firstWork->tp->tool.id != prevTool) {
+                if (!s.before)
+                    s.before = PauseInfo{};
+                s.before->recalibrateZ = true;
+                s.before->reason = PauseReason::ToolChange;
+                const std::string mount = "Monte «" + firstWork->tp->tool.name + "».";
+                if (s.before->message.find(firstWork->tp->tool.name) == std::string::npos)
+                    s.before->message += (s.before->message.empty() ? "" : " ") + mount;
+            }
+            if (lastWork)
+                prevTool = lastWork->tp->tool.id;
+        }
+    }
 
     const double safe = machine.safeZ;
     const double clear = std::min(opt.plungeClearance, safe);
@@ -363,43 +388,15 @@ PostResult postProcessGrbl(const std::vector<PostStep> &steps, const board::Boar
     lim.accelXY = machine.accelXY;
     lim.accelZ = machine.accelZ;
     lim.junctionDeviation = machine.junctionDeviation;
-    int recalPausesInline = 0;
 
     for (size_t si = 0; si < segs.size(); ++si) {
         const Segment &seg = segs[si];
         Writer w(opt.decimals);
         bool anyLaser = false, anyTop = false, anyBottom = false;
         std::vector<std::string> toolOrder;
-        int first = 0, last = 0, pauses = 0;
+        int first = 0, last = 0;
 
         for (const Item *it : seg.items) {
-            if (it->isPause) {
-                const PauseInfo &p = it->pause;
-                ++pauses;
-                if (p.recalibrateZ)
-                    ++recalPausesInline;
-                w.comment("==================================================");
-                if (p.forced)
-                    w.comment("PAUSA OBLIGATORIA antes del paso " + std::to_string(p.beforeStep) + ": " + p.title);
-                else
-                    w.comment("PAUSA - paso " + std::to_string(p.step) + (p.automatic ? " [automatica]" : "") + ": "
-                              + p.title);
-                if (!p.message.empty())
-                    w.comment(p.message);
-                if (p.recalibrateZ) {
-                    w.comment("Fije de nuevo el cero Z con la herramienta nueva antes de continuar.");
-                    w.line("(ADZA:RECALIBRAR_Z)");
-                }
-                w.line(std::string("(ADZA:PAUSA paso=") + std::to_string(p.beforeStep) + " motivo="
-                       + (p.reason == PauseReason::ToolChange ? "cambio_herramienta"
-                          : p.reason == PauseReason::SideChange ? "cambio_cara" : "manual")
-                       + ")");
-                w.spindleOff();
-                w.rapidZ(tcz);
-                w.line("M0");
-                w.forgetPosition();
-                continue;
-            }
             const Toolpath &tp = *it->tp;
             const OperationSpec &s = *it->spec;
             if (!first)
@@ -539,13 +536,12 @@ PostResult postProcessGrbl(const std::vector<PostStep> &steps, const board::Boar
         GcodeFile f;
         f.firstStep = first;
         f.lastStep = last;
-        if (segs.size() > 1) {
-            f.title = "Parte " + std::to_string(si + 1) + " de " + std::to_string(segs.size()) + ": pasos "
-                      + std::to_string(first) + (last != first ? "-" + std::to_string(last) : std::string());
-            h.comment(f.title);
-        } else {
-            f.title = "Programa completo";
-        }
+        f.title = "Archivo " + std::to_string(si + 1) + " de " + std::to_string(segs.size()) + ": paso"
+                  + (last != first ? "s " + std::to_string(first) + "-" + std::to_string(last) : " " + std::to_string(first));
+        h.comment(f.title);
+        f.index = static_cast<int>(si);
+        f.count = static_cast<int>(segs.size());
+        f.firstTool = toolOrder.empty() ? std::string() : toolOrder.front();
         if (!opt.generatedAt.empty())
             h.comment("Generado: " + opt.generatedAt);
         h.comment("Maquina: " + machine.name + (machine.model.empty() ? std::string() : " - " + machine.model));
@@ -558,17 +554,19 @@ PostResult postProcessGrbl(const std::vector<PostStep> &steps, const board::Boar
                           ? std::string("Cara inferior: placa volteada alrededor del eje ")
                                 + (board.flipAxis == board::FlipAxis::AroundY ? "Y" : "X") + "."
                           : std::string("Cara inferior de una placa de una cara: cobre hacia arriba (diseno espejado)."));
-        if (anyTop && anyBottom)
-            h.comment("ATENCION: este archivo mecaniza las dos caras; el volteo se hace en una pausa.");
+
         std::string tl;
         for (size_t k = 0; k < toolOrder.size(); ++k)
             tl += (k ? ", " : "") + std::to_string(k + 1) + ". " + toolOrder[k];
         h.comment("Herramientas en orden: " + tl);
-        h.comment("Tiempo estimado: " + gcode::formatDuration(prog.totalSeconds) + " (con aceleraciones; sin contar las pausas)");
-        if (pauses)
-            h.comment("Pausas: " + std::to_string(pauses) + " - el programa se detiene con M0; reanude con Iniciar ciclo.");
+        h.comment("Tiempo estimado: " + gcode::formatDuration(prog.totalSeconds) + " (con aceleraciones)");
+        h.comment("El programa no tiene pausas: los cambios de herramienta se hacen entre archivos.");
         if (seg.before) {
             f.beforeRunning = seg.before->message;
+            f.pauseTitle = seg.before->title;
+            f.recalibrateZ = seg.before->recalibrateZ;
+            f.toolChange = seg.before->reason == PauseReason::ToolChange || seg.before->recalibrateZ;
+            f.sideChange = seg.before->reason == PauseReason::SideChange;
             if (seg.before->recalibrateZ)
                 f.beforeRunning += (f.beforeRunning.empty() ? "" : " ") + std::string("Fije de nuevo el cero Z con la herramienta nueva.");
             h.comment("ANTES DE EMPEZAR: " + f.beforeRunning);
@@ -586,7 +584,6 @@ PostResult postProcessGrbl(const std::vector<PostStep> &steps, const board::Boar
 
         f.text = h.text() + body;
         f.estimatedSeconds = prog.totalSeconds;
-        f.pauses = pauses;
         f.lines = static_cast<int>(std::count(f.text.begin(), f.text.end(), '\n'));
         const std::string base = opt.programName.empty() ? std::string("programa") : opt.programName;
         if (segs.size() > 1) {
@@ -602,23 +599,19 @@ PostResult postProcessGrbl(const std::vector<PostStep> &steps, const board::Boar
         } else {
             f.name = base + ".nc";
         }
-        res.pauses += pauses;
+        if (seg.before)
+            ++res.pauses;
         res.files.push_back(std::move(f));
     }
 
-    if (!opt.splitAtPauses && recalPausesInline)
-        warn(std::to_string(recalPausesInline)
-             + " pausa(s) requieren volver a fijar el cero Z. GRBL no permite mover los ejes ni medir durante "
-               "un M0: con otro programa de envío, exporte un archivo por tramo o use fresas con anillo de tope "
-               "(misma longitud). El asistente de Control CNC (Etapa G) lo hará en la pausa.");
     bool laserAny = false;
     for (const auto &it : items)
         laserAny |= !it.isPause && it.tp->tool.type == tools::ToolType::Laser;
     if (laserAny)
         warn("El programa usa el láser: active $32=1 (modo láser) y ajuste $30 a " + formatNumber(machine.laserMaxS, 0)
              + " antes de ejecutarlo; vuelva a $32=0 para fresar.");
-    if (res.forcedPauses == 0 && res.pauses)
-        info(std::to_string(res.pauses) + " pausa(s) en el programa");
+    if (res.files.size() > 1)
+        info(std::to_string(res.files.size()) + " archivos: entre uno y otro se cambia de herramienta o se hace la pausa");
     return res;
 }
 

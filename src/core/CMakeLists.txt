@@ -7,6 +7,7 @@ add_library(adza_core STATIC
     excellon/DrillLayer.h          excellon/ExcellonParser.cpp
     layers/LayerClassifier.h       layers/LayerClassifier.cpp
     machine/MachineProfile.h       machine/MachineProfile.cpp
+    machine/GrblCommands.h         machine/GrblCommands.cpp
     tools/Tool.h                   tools/Tool.cpp
     board/BoardSetup.h             board/BoardSetup.cpp
     board/Placement.h              board/Placement.cpp

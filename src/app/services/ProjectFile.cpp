@@ -230,8 +230,7 @@ bool saveProject(const QString &path, const ProjectModel &model, const QString &
         {"board", boardToJson(model.board())},
         {"placement", placementToJson(model.placement())},
         {"operations", ops},
-        {"sequence", QJsonObject{{"autoPauses", model.sequenceSettings().autoPauses},
-                                 {"splitAtPauses", model.sequenceSettings().splitAtPauses}}},
+        {"sequence", QJsonObject{{"autoPauses", model.sequenceSettings().autoPauses}}},
         {"layers", layers},
     };
     const QByteArray json = QJsonDocument(root).toJson(QJsonDocument::Indented);
@@ -319,7 +318,6 @@ ProjectLoadResult loadProject(const QString &path)
     {
         const QJsonObject sq = root.value("sequence").toObject();
         r.sequence.autoPauses = sq.value("autoPauses").toBool(true);
-        r.sequence.splitAtPauses = sq.value("splitAtPauses").toBool(false);
     }
 
     for (const auto &v : root.value("layers").toArray()) {

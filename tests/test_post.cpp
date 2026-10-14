@@ -7,6 +7,7 @@
 #include "cam/GrblPost.h"
 #include "cam/Operation.h"
 #include "gcode/GcodeProgram.h"
+#include "machine/GrblCommands.h"
 
 #include <algorithm>
 #include <cmath>
@@ -400,12 +401,11 @@ struct Fixture {
             v.push_back({&specs[i], specs[i].isPause() ? nullptr : &results[i], static_cast<int>(i + 1)});
         return v;
     }
-    PostResult post(bool split = false) const
+    PostResult post() const
     {
         PostOptions o;
         o.programName = "prueba";
         o.appVersion = "test";
-        o.splitAtPauses = split;
         return postProcessGrbl(steps(), board, machine, o);
     }
 };
@@ -418,6 +418,29 @@ gcode::MotionLimits limitsOf(const machine::MachineProfile &m)
     l.accelXY = m.accelXY;
     l.accelZ = m.accelZ;
     return l;
+}
+
+bool checkSafeMillingOk(const GcodeFile &f, const machine::MachineProfile &m)
+{
+    gcode::MotionLimits l;
+    l.maxRateXY = m.maxFeedXY;
+    l.maxRateZ = m.maxFeedZ;
+    auto p = gcode::parseProgram(f.text, l);
+    if (!p.ok() || p.pauseCount)
+        return false;
+    for (const auto &mv : p.moves) {
+        const bool xy = std::hypot(mv.to.x - mv.from.x, mv.to.y - mv.from.y) > 1e-9;
+        if (mv.kind == gcode::MoveKind::Rapid && xy && (mv.from.z < m.safeZ - 1e-9 || mv.to.z < m.safeZ - 1e-9))
+            return false;
+        if (mv.kind == gcode::MoveKind::Feed && mv.to.z < 0 && mv.spindleDir != 3)
+            return false;
+    }
+    return true;
+}
+
+bool fileHasLaserOnly(const GcodeFile &f)
+{
+    return f.text.find("M4 S0") != std::string::npos && f.text.find("\nM3") == std::string::npos;
 }
 
 /// Comprobaciones de seguridad comunes a cualquier programa fresado.
@@ -503,77 +526,56 @@ TEST_CASE("Postprocesador: la cara inferior se espeja según el eje de volteo")
     }
 }
 
-TEST_CASE("Postprocesador: pausas manuales y obligatorias")
+TEST_CASE("Postprocesador: un archivo por herramienta, sin M0")
 {
     Fixture f;
     f.addSquare("v30-0p1", board::MachiningSide::Top, 0.08);
     f.addPause(true);
-    f.addDrills({"dr-0p8", "dr-1p0"});          // dos brocas: pausa interna
-    f.addSquare("em-2p0", board::MachiningSide::Top, 1.0);   // sin pausa: obligatoria
+    f.addDrills({"dr-0p8", "dr-1p0"});          // dos brocas: archivo aparte para cada una
+    f.addSquare("em-2p0", board::MachiningSide::Top, 1.0);   // sin pausa: se separa igualmente
     auto r = f.post();
     REQUIRE(r.ok());
+    REQUIRE(r.files.size() == 4);
     CHECK(r.pauses == 3);
     CHECK(r.forcedPauses == 2);
-    CHECK(count(r.diagnostics, Severity::Warning) >= 1);
-    CHECK(contains(r.diagnostics, "pausa obligatoria"));
-    CHECK(contains(r.diagnostics, "fijar el cero Z"));
-    const auto &txt = r.files[0].text;
-    auto p = gcode::parseProgram(txt, limitsOf(f.machine));
-    REQUIRE(p.ok());
-    CHECK(p.pauseCount == 3);
-    checkSafeMilling(p, f.machine);
-    // Antes de cada M0: husillo parado y herramienta a la altura de cambio
-    for (const auto &e : p.events) {
-        if (e.kind != gcode::EventKind::Pause)
-            continue;
-        REQUIRE(e.moveIndex > 0);
-        const auto &before = p.moves[e.moveIndex - 1];
-        CHECK(before.to.z == doctest::Approx(f.machine.toolChangeZ));
-        CHECK(before.spindleDir == 0);
-    }
-    // Después de cada pausa el husillo vuelve a arrancar con espera antes de cortar
-    size_t m0 = 0;
-    int restarts = 0;
-    while ((m0 = txt.find("\nM0\n", m0 + 1)) != std::string::npos) {
-        const size_t nextCut = txt.find("G1 ", m0);
-        const size_t spin = txt.find("M3 S", m0);
-        const size_t dwell = txt.find("G4 P", m0);
-        CHECK(spin < nextCut);
-        CHECK(dwell < nextCut);
-        ++restarts;
-    }
-    CHECK(restarts == 3);
-    CHECK(txt.find("(ADZA:RECALIBRAR_Z)") != std::string::npos);
-    // Los taladros llegan a la profundidad pedida
-    CHECK(p.minZ == doctest::Approx(-1.9));
-}
-
-TEST_CASE("Postprocesador: un archivo por tramo entre pausas")
-{
-    Fixture f;
-    f.addSquare("v30-0p1", board::MachiningSide::Top, 0.08);
-    f.addPause(true);
-    f.addDrills({"dr-0p8", "dr-1p0"});
-    f.addSquare("em-2p0", board::MachiningSide::Top, 1.0);
-    auto r = f.post(true);
-    REQUIRE(r.ok());
-    REQUIRE(r.files.size() == 4);
+    CHECK(contains(r.diagnostics, "se separa en otro archivo"));
+    CHECK_FALSE(contains(r.diagnostics, "M0"));
+    const char *tools[] = {"V 30", "Broca 0.8", "Broca 1.0", "2.0 mm"};
     for (size_t i = 0; i < r.files.size(); ++i) {
         const auto &file = r.files[i];
+        INFO(file.name);
+        CHECK(file.index == static_cast<int>(i));
+        CHECK(file.count == 4);
+        CHECK(file.firstTool.find(tools[i]) != std::string::npos);
         auto p = gcode::parseProgram(file.text, limitsOf(f.machine));
-        CHECK(p.ok());
-        CHECK(p.pauseCount == 0);                   // sin M0: se cambia entre archivos
+        REQUIRE(p.ok());
+        CHECK(p.pauseCount == 0);                       // nunca hay M0 dentro de un archivo
+        CHECK(file.text.find("\nM0") == std::string::npos);
         CHECK(file.text.find("M2") != std::string::npos);
         checkSafeMilling(p, f.machine);
-        if (i > 0)
+        // El husillo arranca con espera antes del primer corte
+        const size_t cut = file.text.find("G1 ");
+        CHECK(file.text.find("M3 S") < cut);
+        CHECK(file.text.find("G4 P") < cut);
+        // Termina parado, arriba y en el origen
+        CHECK(p.moves.back().to.z == doctest::Approx(f.machine.toolChangeZ));
+        if (i == 0) {
+            CHECK(file.beforeRunning.empty());
+            CHECK_FALSE(file.toolChange);
+        } else {
             CHECK_FALSE(file.beforeRunning.empty());
+            CHECK(file.toolChange);
+            CHECK(file.recalibrateZ);
+        }
     }
     CHECK(r.files[0].name == "prueba_01_aislamiento_de_pistas.nc");
     CHECK(r.files[1].name.rfind("prueba_02_", 0) == 0);
     CHECK(r.files[1].beforeRunning.find("Cambie a la fresa") != std::string::npos);
     CHECK(r.files[1].beforeRunning.find("cero Z") != std::string::npos);
+    CHECK(r.files[2].beforeRunning.find("Broca 1.0") != std::string::npos);
     CHECK(r.files[3].text.find("ANTES DE EMPEZAR") != std::string::npos);
-    CHECK_FALSE(contains(r.diagnostics, "GRBL no permite mover"));   // el aviso solo aplica al archivo único
+    // Los taladros llegan a la profundidad pedida
+    CHECK(gcode::parseProgram(r.files[1].text, limitsOf(f.machine)).minZ == doctest::Approx(-1.9));
 }
 
 TEST_CASE("Postprocesador: láser seguro aunque falte el modo láser")
@@ -610,8 +612,11 @@ TEST_CASE("Postprocesador: fresado tras láser exige pausa y no deja el láser a
     auto r = f.post();
     REQUIRE(r.ok());
     CHECK(r.forcedPauses == 1);
-    auto p = gcode::parseProgram(r.files[0].text, limitsOf(f.machine));
+    REQUIRE(r.files.size() == 2);
+    CHECK(fileHasLaserOnly(r.files[0]));
+    auto p = gcode::parseProgram(r.files[1].text, limitsOf(f.machine));
     REQUIRE(p.ok());
+    CHECK(r.files[1].text.find("M4") == std::string::npos);   // el láser no queda armado al fresar
     for (const auto &m : p.moves)
         if (m.to.z < 0)
             CHECK(m.spindleDir == 3);
@@ -715,7 +720,10 @@ TEST_CASE("Postprocesador con trayectorias reales: contorno y perforación")
     REQUIRE(r.ok());
     CHECK(r.pauses == 2);          // la automática + la interna entre brocas
     CHECK(r.forcedPauses == 1);
-    auto p = gcode::parseProgram(r.files[0].text, limitsOf(ctx.machine));
+    REQUIRE(r.files.size() == 3);   // broca 0.8 | broca 1.0 | fresa de contorno
+    for (size_t i = 0; i + 1 < r.files.size(); ++i)
+        CHECK(checkSafeMillingOk(r.files[i], ctx.machine));
+    auto p = gcode::parseProgram(r.files[2].text, limitsOf(ctx.machine));
     REQUIRE(p.ok());
     checkSafeMilling(p, ctx.machine);
     CHECK(p.minZ == doctest::Approx(-(1.6 + contour.breakthrough)));
@@ -729,4 +737,36 @@ TEST_CASE("Postprocesador con trayectorias reales: contorno y perforación")
     }
     CHECK(p.motionSeconds > naive);
     CHECK(p.motionSeconds < naive * 1.5);
+}
+
+TEST_CASE("Órdenes de GRBL para mover y fijar Z entre archivos")
+{
+    namespace g = machine::grbl;
+    CHECK(g::jog(1, 0, 0, 500) == "$J=G91 G21 X1 F500");
+    CHECK(g::jog(0, -0.1, 0.01, 300) == "$J=G91 G21 Y-0.1 Z0.01 F300");
+    CHECK(g::jogToZ(20, 300) == "$J=G90 G21 Z20 F300");
+    CHECK(g::setZ(0.1) == "G10 L20 P1 Z0.1");
+    CHECK(g::setXYZero() == "G10 L20 P1 X0 Y0");
+    machine::ProbeConfig p = machine::defaultContinuityProbe();
+    p.plateThickness = 0;
+    p.maxTravel = 10;
+    p.seekFeed = 100;
+    p.latchFeed = 20;
+    p.retract = 1;
+    const auto seq = g::probeZ(p, 5);
+    REQUIRE(seq.size() == 7);
+    CHECK(seq[0] == "G21 G91");
+    CHECK(seq[1] == "G38.2 Z-10 F100");
+    CHECK(seq[2] == "G0 Z1");
+    CHECK(seq[3] == "G38.2 Z-2 F20");
+    CHECK(seq[4] == "G90");
+    CHECK(seq[5] == "G10 L20 P1 Z0");
+    CHECK(seq[6] == "G0 Z5");
+    // Ninguna orden de la secuencia es rechazada por el validador
+    for (const auto &l : seq)
+        if (l.rfind("G38", 0) != 0)
+            CHECK(gcode::parseProgram(l + "\n", {}).ok());
+    const auto paper = g::paperZero(0.1, 5);
+    CHECK(paper[1] == "G10 L20 P1 Z0.1");
+    CHECK(paper[2] == "G0 Z5.1");
 }
