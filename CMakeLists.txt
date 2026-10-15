@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(Adza_pcb_studio VERSION 0.9.3 LANGUAGES C CXX)
+project(Adza_pcb_studio VERSION 0.9.4 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

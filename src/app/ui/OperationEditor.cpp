@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "OperationEditor.h"
+#include "FiducialEditor.h"
 
 #include "services/ProjectFile.h"
 #include "services/ProjectModel.h"
@@ -145,6 +146,11 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
     addRow(sGen, QStringLiteral("Tipo"), type_);
     addRow(sGen, QStringLiteral("Nombre"), name_);
     addRow(sGen, QStringLiteral("Cara"), side_);
+    // Fiduciales: posiciones, tipo y diámetro (antes en Dispositivo → Calibración)
+    fiducials_ = new FiducialEditor(model_);
+    fiducials_->setObjectName(QStringLiteral("editorFiduciales"));
+    const int sFid = section(QStringLiteral("Fiduciales"));
+    addRow(sFid, QString(), fiducials_);
     const int sTool = section(QStringLiteral("Herramienta"));
     addRow(sTool, QStringLiteral("Herramienta"), tool_);
     addRow(sTool, QString(), widthInfo_);
@@ -338,6 +344,7 @@ void OperationEditor::updateRows()
         {clearance_, clr},
         {boundary_, clr},
         {drillTol_, drl || fid},
+        {fiducials_, fid},
         {breakthrough_, drl || cnt || fid},
         {plated_, drl},
         {nonPlated_, drl},
@@ -506,7 +513,7 @@ void OperationEditor::updateWidthInfo()
             break;
         case OperationType::Fiducials: {
             const auto &f = model_->calibration().fiducials;
-            txt = QStringLiteral("%1 fiducial(es) %2 de Ø %3 mm (se definen en Dispositivo → Calibración)")
+            txt = QStringLiteral("%1 fiducial(es) %2 de Ø %3 mm (se definen en la sección «Fiduciales»)")
                       .arg(f.positions.size())
                       .arg(f.kind == board::FiducialKind::Fine ? QStringLiteral("finos") : QStringLiteral("anchos"))
                       .arg(f.diameter, 0, 'f', 2);

@@ -1402,7 +1402,7 @@ void SimulationView::paintEvent(QPaintEvent *)
         drawOverlay();
         if (mode_ == Mode::ThreeD) {
             drawTool3D(p, pos, liveOn_);
-            viewcube::paint(p, cam_, viewcube::area());
+            viewcube::paint(p, cam_, cubeArea());
         } else {
             drawToolPlan(p, pos, liveOn_);
         }
@@ -1419,7 +1419,7 @@ void SimulationView::paintEvent(QPaintEvent *)
         p.drawText(rect(), Qt::AlignCenter,
                    QStringLiteral("Sin programa.\nGenere las trayectorias y pulse «Simular» en Operaciones,\no abra un archivo de G-code."));
         if (mode_ == Mode::ThreeD)
-            viewcube::paint(p, cam_, viewcube::area());
+            viewcube::paint(p, cam_, cubeArea());
         return;
     }
     size_t completed = cur;
@@ -1494,7 +1494,7 @@ void SimulationView::paintEvent(QPaintEvent *)
         drawToolPlan(p, pos, on);
 
     if (mode_ == Mode::ThreeD)
-        viewcube::paint(p, cam_, viewcube::area());
+        viewcube::paint(p, cam_, cubeArea());
     p.setPen(QColor(210, 210, 210));
     p.drawText(QRectF(8, height() - 22, width() - 16, 18), Qt::AlignLeft | Qt::AlignVCenter,
                QStringLiteral("X %1  Y %2  Z %3 mm").arg(pos.x, 0, 'f', 3).arg(pos.y, 0, 'f', 3).arg(pos.z, 0, 'f', 3));
@@ -1516,7 +1516,7 @@ void SimulationView::mousePressEvent(QMouseEvent *e)
 {
     double yaw, pitch;
     if (mode_ == Mode::ThreeD && e->button() == Qt::LeftButton
-        && viewcube::pick(cam_, viewcube::area(), e->position(), yaw, pitch)) {
+        && viewcube::pick(cam_, cubeArea(), e->position(), yaw, pitch)) {
         cam_.yawDeg = yaw;
         cam_.pitchDeg = pitch;
         userMoved_ = true;

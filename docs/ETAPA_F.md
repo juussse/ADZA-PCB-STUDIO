@@ -98,6 +98,10 @@ Hasta la Etapa G no hay conexión con la CNC. La pestaña Calibración trabaja c
 
 ### Definición
 
+> Desde la v0.9.4 los fiduciales se definen en **Operaciones**, en la sección «Fiduciales» de la
+> operación «Agujeros fiduciales» (al añadirla se colocan 4 en las esquinas). Las posiciones se ven en el
+> visor. Dispositivo → Calibración solo los mide y muestra un resumen, con un botón que abre la operación.
+
 * **Tipo:** finos (0,8 mm por defecto) o anchos (3 mm por defecto; mínimo 2,2 mm para que entre la bola).
 * **Cantidad:** 3 o 4.
 * **Posición:** en coordenadas de diseño. «Sugerir posiciones» los coloca en las esquinas del material, dejando pared
@@ -105,7 +109,7 @@ Hasta la Etapa G no hay conexión con la CNC. La pestaña Calibración trabaja c
 * **Operación «Agujeros fiduciales»** (nueva):
   * con broca del mismo diámetro, o con fresa más fina que fresa el círculo por niveles;
   * avisa si un agujero cae dentro de la placa terminada o sobre cobre;
-  * «Añadir la operación de taladrado» la pone al principio de la secuencia: hay que taladrarlos antes de mover la placa.
+  * conviene ponerla al principio de la secuencia: hay que taladrarlos antes de mover la placa.
 * Al cambiar las posiciones o el tipo, la operación queda desactualizada y las mediciones anteriores se borran.
 
 ### Medición

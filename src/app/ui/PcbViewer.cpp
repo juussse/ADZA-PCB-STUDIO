@@ -67,6 +67,7 @@ PcbViewer::PcbViewer(ProjectModel *model, QWidget *parent)
     connect(model_, &ProjectModel::placementChanged, this, [this] { invalidateScene(); });
     connect(model_, &ProjectModel::operationsChanged, this, [this] { invalidateScene(); });
     connect(model_, &ProjectModel::operationChanged, this, [this](int) { invalidateScene(); });
+    connect(model_, &ProjectModel::calibrationChanged, this, [this] { update(); });   // posiciones de los fiduciales
 }
 
 PcbViewer::~PcbViewer()
@@ -398,21 +399,16 @@ void PcbViewer::paintTiles(QPainter &p)
             want << k;
         }
     if (!missing.isEmpty()) {
-        // Lo que falta, mientras llega: la vista general y los mosaicos de otras escalas
-        // (o de la escena anterior), escalados; de más lejana a más cercana
-        p.setClipRegion(missing);
+        // Lo que falta, mientras llega: mosaicos de otras escalas (o de la escena anterior)
+        // y, debajo de todo, la vista general. Cada zona se cubre UNA sola vez, con el mejor
+        // que haya: las capas son translúcidas y, si se apilaran varias versiones, la vista
+        // se vería más opaca un instante (parpadeo al ampliar).
         p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-        if (!overview_.isNull() && overviewMirror_ == mir) {
-            const double f = s / overviewScale_;
-            p.drawImage(QRectF(off.x() + overviewDev_.left() * f, off.y() + overviewDev_.top() * f,
-                               overviewDev_.width() * f, overviewDev_.height() * f),
-                        overview_);
-        }
         const QRect bound = missing.boundingRect();
         std::vector<std::pair<double, std::pair<QRectF, const QImage *>>> backup;
         for (auto it = tiles_.cbegin(); it != tiles_.cend(); ++it) {
             const TileKey &k = it.key();
-            if (k.mirror != mir || it->img.isNull() || (k.scale == s && it->gen == sceneGen_))
+            if (k.mirror != mir || (k.scale == s && it->gen == sceneGen_))
                 continue;
             const double f = s / k.scale;
             if (f > 8 || f < 0.125)
@@ -420,13 +416,35 @@ void PcbViewer::paintTiles(QPainter &p)
             const QRectF r(off.x() + k.tx * kTile * f, off.y() + k.ty * kTile * f, kTile * f, kTile * f);
             if (!r.intersects(bound))
                 continue;
-            // Más cerca de la escala actual y de la escena actual = se dibuja después (encima)
+            // Mejor = escala más cercana a la actual y de la escena actual
             const double score = std::fabs(std::log(f)) + (it->gen == sceneGen_ ? 0 : 0.01);
-            backup.push_back({score, {r, &it->img}});
+            backup.push_back({score, {r, &it->img}});   // imagen nula = zona vacía (también cubre)
         }
-        std::sort(backup.begin(), backup.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
-        for (const auto &bk : backup)
-            p.drawImage(bk.second.first, *bk.second.second);
+        std::sort(backup.begin(), backup.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+        QRegion remaining = missing;
+        for (const auto &bk : backup) {
+            if (remaining.isEmpty())
+                break;
+            const QRectF &r = bk.second.first;
+            const QRegion here = remaining.intersected(r.toAlignedRect());
+            if (here.isEmpty())
+                continue;
+            if (!bk.second.second->isNull()) {
+                p.setClipRegion(here);
+                p.drawImage(r, *bk.second.second);
+            }
+            // Solo los píxeles cubiertos del todo dejan de faltar
+            const QRect inner(QPoint(static_cast<int>(std::ceil(r.left())), static_cast<int>(std::ceil(r.top()))),
+                              QPoint(static_cast<int>(std::floor(r.right())) - 1, static_cast<int>(std::floor(r.bottom())) - 1));
+            remaining -= inner;
+        }
+        if (!remaining.isEmpty() && !overview_.isNull() && overviewMirror_ == mir) {
+            p.setClipRegion(remaining);
+            const double f = s / overviewScale_;
+            p.drawImage(QRectF(off.x() + overviewDev_.left() * f, off.y() + overviewDev_.top() * f,
+                               overviewDev_.width() * f, overviewDev_.height() * f),
+                        overview_);
+        }
         p.setClipping(false);
     }
     p.setRenderHint(QPainter::SmoothPixmapTransform, false);
@@ -623,6 +641,31 @@ void PcbViewer::paintEvent(QPaintEvent *)
     }
     paintTiles(p);
     everPainted_ = true;
+    // Posiciones de los fiduciales (se editan en la operación «Agujeros fiduciales»):
+    // visibles aunque la operación aún no esté generada
+    if (showOps_) {
+        const auto &ops = model_->operations();
+        bool show = false;
+        for (int i = 0; i < ops.size(); ++i)
+            if (ops[i].spec.type == cam::OperationType::Fiducials && (!onlySelected_ || i == selectedOp_))
+                show = show || ops[i].spec.enabled || i == selectedOp_;
+        const auto &f = model_->calibration().fiducials;
+        if (show && !f.positions.empty()) {
+            const QTransform t = worldToScreen();
+            const QColor c = operationColor(cam::OperationType::Fiducials);
+            for (size_t i = 0; i < f.positions.size(); ++i) {
+                const QPointF sp = t.map(QPointF(f.positions[i].x, f.positions[i].y));
+                const double r = std::max(4.0, f.diameter / 2 * scale_);
+                p.setPen(QPen(c, 1.4, Qt::DashLine));
+                p.setBrush(Qt::NoBrush);
+                p.drawEllipse(sp, r, r);
+                p.drawLine(sp + QPointF(-r * 0.5, 0), sp + QPointF(r * 0.5, 0));
+                p.drawLine(sp + QPointF(0, -r * 0.5), sp + QPointF(0, r * 0.5));
+                p.setPen(c);
+                p.drawText(sp + QPointF(r + 3, -r - 2), QString::number(i + 1));
+            }
+        }
+    }
     // Punto de inicio de la operación seleccionada
     if (scene_) {
         for (const auto &o : scene_->ops) {

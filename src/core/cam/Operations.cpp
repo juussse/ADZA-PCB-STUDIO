@@ -714,7 +714,7 @@ public:
         const auto &f = ctx.fiducials;
         const int n = static_cast<int>(f.positions.size());
         if (n < board::kMinFiducials || n > board::kMaxFiducials) {
-            err(r, "Defina 3 o 4 agujeros fiduciales en Dispositivo → Calibración (ahora hay " + std::to_string(n) + ")");
+            err(r, "Defina 3 o 4 agujeros fiduciales en la sección «Fiduciales» de esta operación (ahora hay " + std::to_string(n) + ")");
             return r;
         }
         const double D = f.diameter;

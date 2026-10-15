@@ -22,6 +22,12 @@ class QToolButton;
 
 namespace adza::app {
 
+/// La rueda del ratón sobre un campo numérico, una lista desplegable o un deslizador
+/// solo cambia su valor si antes se hizo clic en él (tiene el foco). Si no, la rueda
+/// desplaza el panel que lo contiene, como si el campo no estuviera. Se instala una vez
+/// para toda la aplicación.
+void installWheelGuard();
+
 /// Contenedor para un texto que cambia muy a menudo (posición, línea en curso…).
 /// En Qt, cada setText() de una etiqueta dentro de un layout acaba recolocando la
 /// ventana entera (y todas sus etiquetas con formato); aquí la etiqueta no tiene

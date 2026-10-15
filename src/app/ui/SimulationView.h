@@ -125,6 +125,13 @@ public:
         scheduleDetail();
     }
 
+    /// Esquina superior izquierda del cubo de orientación (3D): a la derecha de los botones superpuestos.
+    void setViewCubeOrigin(const QPointF &p)
+    {
+        cubeOrigin_ = p;
+        update();
+    }
+    QRectF cubeArea() const { return QRectF(cubeOrigin_, QSizeF(96, 96)); }
     /// Espera a que termine el detalle fino que se está calculando en segundo plano (pruebas).
     void waitForDetail();
 
@@ -261,6 +268,7 @@ private:
     bool liveOn_ = false;
     Overlay overlay_;
     double toolZoom_ = 0;
+    QPointF cubeOrigin_{8, 8};
 
     enum class Drag { None, Pan, Orbit } drag_ = Drag::None;
     QPoint last_;

@@ -59,6 +59,12 @@
 #include <QPushButton>
 #include <QStandardPaths>
 #include <QTableWidget>
+#include <QLocale>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QSpinBox>
+#include <QVBoxLayout>
+#include "services/UndoHistory.h"
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QToolButton>
@@ -757,7 +763,7 @@ TEST_CASE("Etapa F: calibración en la máquina simulada y correcciones del G-co
     CHECK(m->calibration().fiducials.diameter == doctest::Approx(0.8));
     cal->clearFiducial(0);
     cal->goToFiducial(0);
-    CHECK(w.findChild<QCheckBox *>("ampliarHerramienta")->isChecked());
+    CHECK(w.findChild<QAbstractButton *>("ampliarHerramienta")->isChecked());
     REQUIRE(cal->assignFiducial(0));
     CHECK(m->calibration().side(board::MachiningSide::Bottom).fiducialFit.maxResidual < 0.05);
     cnc->visualizer()->grab();
@@ -1669,4 +1675,133 @@ TEST_CASE("Pantallas bajas: Dispositivo no encima los botones y el panel de mens
     CHECK_FALSE(dock->isVisible());
     act->trigger();
     CHECK(dock->isVisible());
+}
+
+TEST_CASE("0.9.4: rueda sin clic, deshacer, fiduciales en Operaciones, sondas y vista de Dispositivo")
+{
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1600, 1000);
+    w.show();
+    QApplication::processEvents();
+    auto *m = w.model();
+
+    // --- La rueda no cambia un campo sin hacer clic antes: desplaza el panel ----------
+    {
+        QScrollArea area;
+        auto *content = new QWidget;
+        auto *lay = new QVBoxLayout(content);
+        auto *other = new QLineEdit;
+        lay->addWidget(other);
+        auto *spin = new QSpinBox;
+        spin->setRange(0, 100);
+        spin->setValue(50);
+        lay->addWidget(spin);
+        lay->addSpacing(2000);
+        area.setWidget(content);
+        area.resize(300, 200);
+        area.show();
+        QApplication::processEvents();
+        other->setFocus();
+        spin->clearFocus();
+        CHECK_FALSE(spin->hasFocus());
+        CHECK(spin->focusPolicy() == Qt::StrongFocus);
+        auto wheel = [&] {
+            const QPointF at = spin->rect().center();
+            QWheelEvent e(at, spin->mapToGlobal(at), QPoint(), QPoint(0, -120), Qt::NoButton, Qt::NoModifier,
+                          Qt::NoScrollPhase, false);
+            QApplication::sendEvent(spin, &e);
+        };
+        const int scroll0 = area.verticalScrollBar()->value();
+        wheel();
+        CHECK(spin->value() == 50);                                  // sin foco: no cambia
+        CHECK(area.verticalScrollBar()->value() > scroll0);          // y el panel se desplaza
+        spin->setFocus();
+        QApplication::processEvents();
+        if (spin->hasFocus()) {   // (sin ventana activa en offscreen puede no tener foco)
+            wheel();
+            CHECK(spin->value() != 50);
+        }
+    }
+
+    // --- Deshacer / rehacer ----------------------------------------------------------
+    auto *hist = w.history();
+    REQUIRE(hist);
+    hist->clear();
+    CHECK_FALSE(hist->canUndo());
+    auto b = m->board();
+    b.stockDefined = true;
+    b.stockOrigin = {0, 0};
+    b.stockWidth = 60;
+    b.stockHeight = 40;
+    b.thickness = 1.6;
+    m->setBoard(b);
+    hist->commit();
+    b.thickness = 1.0;
+    m->setBoard(b);
+    CHECK(hist->canUndo());
+    hist->undo();
+    CHECK(m->board().thickness == doctest::Approx(1.6));
+    CHECK(hist->canRedo());
+    hist->redo();
+    CHECK(m->board().thickness == doctest::Approx(1.0));
+    hist->undo();
+    // Añadir una operación y deshacerlo la quita
+    const int nOps = m->operationCount();
+    hist->commit();
+    w.operationsPage()->addOperation(cam::OperationType::Contour);
+    CHECK(m->operationCount() == nOps + 1);
+    hist->undo();
+    CHECK(m->operationCount() == nOps);
+    auto *undoAct = w.findChild<QAction *>(QStringLiteral("deshacer"));
+    REQUIRE(undoAct);
+    CHECK(undoAct->shortcut() == QKeySequence(QKeySequence::Undo));
+
+    // --- Fiduciales: se definen en la operación, en Operaciones -------------------------
+    w.showTab(MainWindow::TabOperations);
+    auto *ops = w.operationsPage();
+    const int fi = ops->addOperation(cam::OperationType::Fiducials);
+    CHECK(m->calibration().fiducials.positions.size() == 4);          // posiciones de partida
+    QApplication::processEvents();
+    auto *fed = ops->findChild<QWidget *>(QStringLiteral("editorFiduciales"));
+    REQUIRE(fed);
+    CHECK(fed->isVisibleTo(ops));
+    auto *count = fed->findChild<QSpinBox *>(QStringLiteral("numFiduciales"));
+    REQUIRE(count);
+    count->setValue(3);
+    CHECK(m->calibration().fiducials.positions.size() == 3);
+    auto *table = fed->findChild<QTableWidget *>(QStringLiteral("tablaFiduciales"));
+    REQUIRE(table);
+    CHECK(table->rowCount() == 3);
+    table->item(0, 0)->setText(QLocale().toString(7.5, 'f', 3));
+    CHECK(m->calibration().fiducials.positions[0].x == doctest::Approx(7.5));
+    // En Dispositivo solo se resumen (y un botón lleva de vuelta a la operación)
+    auto *cal = w.calibrationPage();
+    auto *summary = cal->findChild<QLabel *>(QStringLiteral("definicionFiduciales"));
+    REQUIRE(summary);
+    CHECK(summary->text().contains(QStringLiteral("3 fiduciales")));
+    CHECK_FALSE(cal->findChild<QTableWidget *>(QStringLiteral("tablaFiduciales")));
+    w.showTab(MainWindow::TabCnc);
+    cal->findChild<QPushButton *>(QStringLiteral("editarFiduciales"))->click();
+    CHECK(w.currentTab() == MainWindow::TabOperations);
+    (void)fi;
+
+    // --- Sondas del perfil en Calibración ------------------------------------------------
+    auto *probe = cal->findChild<QComboBox *>(QStringLiteral("sondaCalibracion"));
+    REQUIRE(probe);
+    CHECK(probe->count() >= 1);
+    CHECK(probe->currentIndex() >= 0);
+
+    // --- Dispositivo: barra de vista como en Simular ------------------------------------
+    w.showTab(MainWindow::TabCnc);
+    QApplication::processEvents();
+    auto *cnc = w.cncPage();
+    for (const char *n : {"vistaPlantaCnc", "vista3DCnc", "seguirHerramientaCnc", "ampliarHerramienta", "ajustarVistaCnc"})
+        CHECK(cnc->findChild<QToolButton *>(QString::fromLatin1(n)));
+    CHECK_FALSE(cnc->findChild<QComboBox *>(QStringLiteral("vistaCnc")));
+    cnc->findChild<QToolButton *>(QStringLiteral("vista3DCnc"))->click();
+    CHECK(cnc->visualizer()->mode() == SimulationView::Mode::ThreeD);
+    cnc->findChild<QToolButton *>(QStringLiteral("ampliarHerramienta"))->click();
+    CHECK(cnc->visualizer()->mode() == SimulationView::Mode::Plan);
+    m->setModified(false);
 }

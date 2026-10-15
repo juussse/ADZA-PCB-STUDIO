@@ -26,6 +26,7 @@
 
 class QCheckBox;
 class QComboBox;
+class QToolButton;
 class QDoubleSpinBox;
 class QLabel;
 class QLineEdit;
@@ -140,6 +141,8 @@ signals:
     void profileUpdateRequested(const machine::MachineProfile &profile);
     /// Texto corto para la barra de estado («CNC: En reposo · GRBL 1.1h en COM3»).
     void machineStatusChanged(const QString &text);
+    /// Calibración → «Definir posiciones en Operaciones».
+    void editFiducialsRequested();
 
 protected:
     bool eventFilter(QObject *o, QEvent *e) override;
@@ -195,8 +198,8 @@ private:
     bool projectJob_ = false;
 
     // Visualizador y programa
-    QComboBox *viewMode_, *speed_, *fileCombo_;
-    QCheckBox *follow_, *zoomTool_;
+    QComboBox *speed_, *fileCombo_;
+    QToolButton *planBtn_, *threeDBtn_, *follow_, *zoomTool_;
     QTableView *program_;
     QLabel *programInfo_, *progress_, *remaining_;
     QProgressBar *bar_;

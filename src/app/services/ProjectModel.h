@@ -67,6 +67,17 @@ const char *statusName(OpStatus s);
 /// geo::Transform2D → QTransform (misma convención: x' = a·x + b·y + tx).
 QTransform toQTransform(const geo::Transform2D &t);
 
+/// Estado completo del proyecto en un instante (para deshacer). Copiarlo es barato:
+/// la geometría y los resultados se comparten.
+struct ProjectSnapshot {
+    QList<LayerItem> layers;
+    board::BoardSetup board;
+    board::DesignPlacement placement;
+    QList<OperationItem> ops;
+    SequenceSettings seq;
+    calib::ProjectCalibration calib;
+};
+
 class ProjectModel : public QObject {
     Q_OBJECT
 public:
@@ -144,6 +155,9 @@ public:
     const calib::ProjectCalibration &calibration() const { return calib_; }
     /// Fiduciales definidos (colocado). Las operaciones de fiduciales quedan desactualizadas.
     void setFiducials(const board::FiducialSet &f);
+    /// Como setFiducials(), pero si cambian las posiciones se borran las
+    /// mediciones de fiduciales de las dos caras (ya no corresponden a los agujeros).
+    void defineFiducials(const board::FiducialSet &f);
     /// Mediciones de una cara (mapa de alturas, fiduciales, bordes).
     void setSideCalibration(board::MachiningSide side, const calib::SideCalibration &c);
     /// Qué correcciones se aplican al G-code (pestaña CNC).
@@ -155,6 +169,9 @@ public:
     QString filePath() const { return filePath_; }
     void setFilePath(const QString &p) { filePath_ = p; }
     /// Reemplaza todo el contenido (al abrir un proyecto o crear uno nuevo).
+    /// Deshacer: copia del estado y vuelta a él (las operaciones conservan sus trayectorias).
+    ProjectSnapshot snapshot() const;
+    void restore(const ProjectSnapshot &s);
     void reset(const QList<LayerItem> &layers, const board::BoardSetup &b,
                const board::DesignPlacement &placement = {}, const QList<cam::OperationSpec> &ops = {},
                const SequenceSettings &settings = {}, const calib::ProjectCalibration &calibration = calib::ProjectCalibration());
@@ -169,6 +186,8 @@ signals:
     void sequenceSettingsChanged();
     void calibrationChanged();
     void modifiedChanged(bool modified);
+    /// Proyecto nuevo o abierto (el historial de deshacer empieza de cero).
+    void documentReset();
 
 private:
     void recomputePlacedBounds();
@@ -188,6 +207,7 @@ private:
     calib::ProjectCalibration calib_;
     bool modified_ = false;
     QString filePath_;
+    quint64 revisionBase_ = 1'000'000;   ///< revisiones nuevas al restaurar (los cálculos en curso se descartan)
 };
 
 } // namespace adza::app

@@ -431,6 +431,12 @@ int OperationsPage::addOperation(OperationType type)
                                                                   ? board::MachiningSide::Top
                                                                   : board::MachiningSide::Bottom)
                                                            : board::MachiningSide::Top);
+    if (type == OperationType::Fiducials && model_->calibration().fiducials.positions.size() < static_cast<size_t>(board::kMinFiducials)) {
+        // Posiciones de partida en las esquinas (se ajustan en la sección «Fiduciales»)
+        auto f = model_->calibration().fiducials;
+        f.positions = board::suggestFiducials(model_->board(), 4, f.diameter);
+        model_->defineFiducials(f);
+    }
     const int i = model_->addOperation(spec);
     selectOperation(i);
     return i;

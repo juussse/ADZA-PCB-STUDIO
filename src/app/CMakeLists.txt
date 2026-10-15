@@ -5,6 +5,7 @@ add_library(adza_app_services STATIC
     services/MachineProfileStore.h  services/MachineProfileStore.cpp
     services/ProjectModel.h         services/ProjectModel.cpp
     services/ProjectFile.h          services/ProjectFile.cpp
+    services/UndoHistory.h          services/UndoHistory.cpp
     services/ToolLibraryStore.h     services/ToolLibraryStore.cpp
     services/CamContextBuilder.h    services/CamContextBuilder.cpp
     services/ToolpathGraphics.h     services/ToolpathGraphics.cpp
@@ -55,6 +56,7 @@ add_library(adza_app_ui STATIC
     ui/GrblSettingsDialog.h    ui/GrblSettingsDialog.cpp
     ui/JogKeysDialog.h         ui/JogKeysDialog.cpp
     ui/FlipDialog.h            ui/FlipDialog.cpp
+    ui/FiducialEditor.h        ui/FiducialEditor.cpp
 )
 target_link_libraries(adza_app_ui PUBLIC adza_app_services Qt6::Widgets Qt6::Concurrent)
 target_compile_definitions(adza_app_ui PRIVATE ADZA_VERSION="${PROJECT_VERSION}")

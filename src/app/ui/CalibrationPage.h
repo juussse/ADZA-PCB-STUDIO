@@ -72,6 +72,16 @@ public:
     /// Índice de la sonda del perfil que se usa (-1 = ninguna).
     void selectProbe(int index);
 
+    /// Vuelve a leer el proyecto y el perfil de máquina (sondas incluidas).
+    void refresh();
+    /// Lista de sondas = las del perfil de máquina actual (cambia al editar el perfil).
+    void syncProbes();
+
+protected:
+    void showEvent(QShowEvent *e) override;
+
+public:
+
     // Acciones (también las usan las pruebas)
     void jog(double dx, double dy, double dz);
     void goTo(double x, double y);
@@ -112,12 +122,13 @@ signals:
     void zoomToToolRequested(bool on);
     /// Último paso del asistente: revisar y activar las correcciones.
     void reviewRequested();
+    /// «Definir posiciones en Operaciones»: abrir la operación «Agujeros fiduciales».
+    void editFiducialsRequested();
 
 private:
-    void refresh();
+
     void updateSteps();
     void refreshFiducialTables();
-    void storeFiducialDefinition();
     void updateFit(calib::SideCalibration &sc);
     calib::SideCalibration sideData() const;
     void commit(const calib::SideCalibration &sc);
@@ -163,10 +174,9 @@ private:
     std::vector<int> planConflicts_;
     QLabel *hInfo_;
     // Fiduciales
-    QComboBox *fKind_;
-    QDoubleSpinBox *fDia_;
-    QSpinBox *fCount_;
-    QTableWidget *fDef_, *fMeas_;
+    QLabel *fDefInfo_ = nullptr;     ///< resumen de los fiduciales definidos en Operaciones
+    QString fiducialSig_;            ///< posiciones y diámetro vistos la última vez
+    QTableWidget *fMeas_;
     QLabel *fInfo_;
     // Bordes
     QDoubleSpinBox *eX_, *eY_, *eW_, *eH_, *eStep_, *eCorner_;

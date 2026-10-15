@@ -133,6 +133,7 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
         vl->addWidget(b);
     vbar->adjustSize();
     vbar->move(12, 12 + pill->height() + 10);
+    view_->setViewCubeOrigin(QPointF(12 + vbar->width() + 10, 12 + pill->height() + 10));
 
     // --- Ventana flotante: G-code, datos de la línea, archivos y opciones --------------
     codePanel_ = new FloatingPanel(QStringLiteral("G-code"), QStringLiteral("code"), true, area);

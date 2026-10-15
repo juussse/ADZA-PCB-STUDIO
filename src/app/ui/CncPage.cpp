@@ -28,6 +28,7 @@
 #include <QKeySequenceEdit>
 #include <QSettings>
 #include <QButtonGroup>
+#include <QToolButton>
 #include <QCheckBox>
 #include <QFrame>
 #include <QProgressBar>
@@ -167,23 +168,6 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         auto *w = new QWidget;
         auto *v = new QVBoxLayout(w);
         v->setContentsMargins(0, 0, 0, 0);
-        auto *bar = new QHBoxLayout;
-        viewMode_ = new QComboBox;
-        viewMode_->setObjectName(QStringLiteral("vistaCnc"));
-        viewMode_->addItems({QStringLiteral("Planta"), QStringLiteral("3D")});
-        follow_ = new QCheckBox(QStringLiteral("Seguir la herramienta"));
-        zoomTool_ = new QCheckBox(QStringLiteral("Ampliar en la herramienta"));
-        zoomTool_->setObjectName(QStringLiteral("ampliarHerramienta"));
-        zoomTool_->setToolTip(QStringLiteral("Planta de 12 mm centrada en la herramienta: para alinear a ojo"));
-        auto *fit = new QPushButton(icons::icon(QStringLiteral("fit")), QString());
-        fit->setToolTip(QStringLiteral("Ajustar a la vista"));
-        bar->addWidget(new QLabel(QStringLiteral("Vista:")));
-        bar->addWidget(viewMode_);
-        bar->addWidget(follow_);
-        bar->addWidget(zoomTool_);
-        bar->addStretch();
-        bar->addWidget(fit);
-        v->addLayout(bar);
         view_ = new SimulationView;
         view_->setMinimumSize(240, 140);
         view_->setObjectName(QStringLiteral("visualizadorCnc"));
@@ -193,19 +177,59 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
             calib_->paintOverlay(p, map, ppm, threeD);
         });
         v->addWidget(view_, 1);
+        // Barra vertical de vista sobre el visualizador (la misma que en Simular)
+        auto *vbar = new QFrame(w);
+        vbar->setObjectName(QStringLiteral("pildoraVisor"));
+        auto *vl = new QVBoxLayout(vbar);
+        vl->setContentsMargins(4, 6, 4, 6);
+        vl->setSpacing(2);
+        auto overlayBtn = [](const QString &icon, const QString &tip, const QString &name) {
+            auto *b = new QToolButton;
+            b->setIcon(icons::icon(icon));
+            b->setIconSize(QSize(18, 18));
+            b->setToolTip(tip);
+            b->setObjectName(name);
+            return b;
+        };
+        planBtn_ = overlayBtn(QStringLiteral("grid"), QStringLiteral("Vista en planta"), QStringLiteral("vistaPlantaCnc"));
+        threeDBtn_ = overlayBtn(QStringLiteral("cube"), QStringLiteral("Vista 3D"), QStringLiteral("vista3DCnc"));
+        follow_ = overlayBtn(QStringLiteral("follow"), QStringLiteral("Seguir la herramienta"), QStringLiteral("seguirHerramientaCnc"));
+        zoomTool_ = overlayBtn(QStringLiteral("target"), QStringLiteral("Ampliar en la herramienta: planta de 12 mm centrada en ella, para alinear a ojo"),
+                               QStringLiteral("ampliarHerramienta"));
+        auto *fit = overlayBtn(QStringLiteral("fit"), QStringLiteral("Ajustar a la vista"), QStringLiteral("ajustarVistaCnc"));
+        for (auto *b : {planBtn_, threeDBtn_, follow_, zoomTool_})
+            b->setCheckable(true);
+        auto *viewGroup = new QButtonGroup(this);
+        viewGroup->addButton(planBtn_);
+        viewGroup->addButton(threeDBtn_);
+        planBtn_->setChecked(true);
+        for (QToolButton *b : {planBtn_, threeDBtn_, follow_, zoomTool_, fit})
+            vl->addWidget(b);
+        vbar->adjustSize();
+        vbar->move(12, 12);
+        vbar->raise();
+        view_->setViewCubeOrigin(QPointF(12 + vbar->width() + 10, 8));
         leftSplit->addWidget(w);
-        connect(viewMode_, &QComboBox::currentIndexChanged, this, [this](int i) {
-            view_->setMode(i == 0 ? SimulationView::Mode::Plan : SimulationView::Mode::ThreeD);
+        connect(planBtn_, &QToolButton::toggled, this, [this](bool on) {
+            if (on)
+                view_->setMode(SimulationView::Mode::Plan);
         });
-        connect(follow_, &QCheckBox::toggled, this, [this](bool on) {
+        connect(threeDBtn_, &QToolButton::toggled, this, [this](bool on) {
+            if (!on)
+                return;
+            if (zoomTool_->isChecked())
+                zoomTool_->setChecked(false);   // la ampliación es en planta
+            view_->setMode(SimulationView::Mode::ThreeD);
+        });
+        connect(follow_, &QToolButton::toggled, this, [this](bool on) {
             view_->setCameraMode(on ? SimulationView::CameraMode::FollowTool : SimulationView::CameraMode::Standard);
         });
-        connect(zoomTool_, &QCheckBox::toggled, this, [this](bool on) {
-            if (on && viewMode_->currentIndex() != 0)
-                viewMode_->setCurrentIndex(0);
+        connect(zoomTool_, &QToolButton::toggled, this, [this](bool on) {
+            if (on && !planBtn_->isChecked())
+                planBtn_->setChecked(true);
             view_->setToolZoom(on ? std::max(20.0, view_->height() / 12.0) : 0.0);
         });
-        connect(fit, &QPushButton::clicked, view_, &SimulationView::fit);
+        connect(fit, &QToolButton::clicked, view_, &SimulationView::fit);
     }
     {
         auto *g = new QGroupBox(QStringLiteral("Programa"));
@@ -684,7 +708,8 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
             pushJobToView();
         view_->update();
     });
-    connect(calib_, &CalibrationPage::zoomToToolRequested, zoomTool_, &QCheckBox::setChecked);
+    connect(calib_, &CalibrationPage::editFiducialsRequested, this, &CncPage::editFiducialsRequested);
+    connect(calib_, &CalibrationPage::zoomToToolRequested, zoomTool_, &QToolButton::setChecked);
     connect(calib_, &CalibrationPage::reviewRequested, this, [this] { panelTabs_->setCurrentIndex(2); });
     connect(model_, &ProjectModel::boardChanged, this, &CncPage::pushJobToView);
     sender_->setSpeed(speed_->currentData().toDouble());

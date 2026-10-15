@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 #include "Controls.h"
 #include <QScrollBar>
+#include <QAbstractSlider>
+#include <QAbstractSpinBox>
+#include <QApplication>
+#include <QComboBox>
+#include <QWheelEvent>
 
 #include "Theme.h"
 
@@ -24,6 +29,52 @@ namespace adza::app {
 // ===========================================================================
 // JogPad
 // ===========================================================================
+namespace {
+class WheelGuard : public QObject {
+public:
+    using QObject::QObject;
+    bool eventFilter(QObject *o, QEvent *e) override
+    {
+        if ((e->type() != QEvent::Wheel && e->type() != QEvent::Polish) || !o->isWidgetType())
+            return false;
+        auto *w = static_cast<QWidget *>(o);
+        const bool valueWidget = qobject_cast<QAbstractSpinBox *>(w) || qobject_cast<QComboBox *>(w)
+                                 || (qobject_cast<QAbstractSlider *>(w) && !qobject_cast<QScrollBar *>(w));
+        if (!valueWidget)
+            return false;
+        if (e->type() == QEvent::Polish) {
+            // Que la rueda no les dé el foco (Qt lo haría antes de entregarla): solo el clic o el tabulador
+            if ((w->focusPolicy() & Qt::WheelFocus) == Qt::WheelFocus)
+                w->setFocusPolicy(Qt::StrongFocus);
+            return false;
+        }
+        if (w->hasFocus())
+            return false;
+        // Sin foco: la rueda va al área desplazable que lo contiene (si hay)
+        for (QWidget *p = w->parentWidget(); p; p = p->parentWidget()) {
+            if (auto *area = qobject_cast<QAbstractScrollArea *>(p)) {
+                auto *we = static_cast<QWheelEvent *>(e);
+                const QPointF pos = area->viewport()->mapFromGlobal(we->globalPosition());
+                QWheelEvent copy(pos, we->globalPosition(), we->pixelDelta(), we->angleDelta(), we->buttons(),
+                                 we->modifiers(), we->phase(), we->inverted(), we->source());
+                QCoreApplication::sendEvent(area->viewport(), &copy);
+                return true;
+            }
+        }
+        return true;   // nada que desplazar: simplemente no cambia el valor
+    }
+};
+} // namespace
+
+void installWheelGuard()
+{
+    static WheelGuard *guard = nullptr;
+    if (guard || !qApp)
+        return;
+    guard = new WheelGuard(qApp);
+    qApp->installEventFilter(guard);
+}
+
 GeometryShield::GeometryShield(QLabel *child, const QString &sample, QWidget *parent)
     : QWidget(parent), label_(child), sample_(sample)
 {

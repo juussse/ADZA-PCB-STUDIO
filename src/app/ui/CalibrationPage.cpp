@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CalibrationPage.h"
 #include "Controls.h"
+#include "Icons.h"
 
 #include "SafetyDialogs.h"
 #include "board/Placement.h"
@@ -234,34 +235,16 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
             "3 o 4 agujeros pasantes de referencia. <b>Finos</b>: ponga la herramienta encima a ojo y asigne la "
             "posición (rápido, impreciso). <b>Anchos</b> (&gt; 2 mm): la bola de la sonda 3D toca la pared en 3 "
             "puntos y se calcula el centro. Taládrelos con la operación «Agujeros fiduciales» antes de mover la placa.")));
-        auto *f = new QFormLayout;
-        fKind_ = new QComboBox;
-        fKind_->setObjectName(QStringLiteral("tipoFiduciales"));
-        fKind_->addItem(QString::fromUtf8(board::fiducialKindName(board::FiducialKind::Fine)));
-        fKind_->addItem(QString::fromUtf8(board::fiducialKindName(board::FiducialKind::Wide)));
-        fDia_ = spin(0.3, 6, 3.0, 2);
-        fDia_->setObjectName(QStringLiteral("diametroFiduciales"));
-        fCount_ = ispin(board::kMinFiducials, board::kMaxFiducials, 3);
-        fCount_->setObjectName(QStringLiteral("numFiduciales"));
-        f->addRow(QStringLiteral("Tipo:"), fKind_);
-        f->addRow(QStringLiteral("Diámetro:"), fDia_);
-        f->addRow(QStringLiteral("Cantidad:"), fCount_);
-        v->addLayout(f);
-        fDef_ = new QTableWidget(0, 2);
-        fDef_->setObjectName(QStringLiteral("tablaFiduciales"));
-        fDef_->setHorizontalHeaderLabels({QStringLiteral("X (diseño)"), QStringLiteral("Y (diseño)")});
-        fDef_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
-        fDef_->setMaximumHeight(140);
-        v->addWidget(fDef_);
-        auto *rd = new QHBoxLayout;
-        auto *bSuggest = new QPushButton(QStringLiteral("Sugerir posiciones"));
-        connect(bSuggest, &QPushButton::clicked, this, &CalibrationPage::suggestFiducials);
-        auto *bOp = new QPushButton(QStringLiteral("Añadir la operación de taladrado"));
-        bOp->setObjectName(QStringLiteral("anadirOperacionFiduciales"));
-        connect(bOp, &QPushButton::clicked, this, &CalibrationPage::addFiducialOperation);
-        rd->addWidget(bSuggest);
-        rd->addWidget(bOp);
-        v->addLayout(rd);
+        // Las posiciones, el tipo y el diámetro se definen en Operaciones (operación
+        // «Agujeros fiduciales»); aquí solo se miden
+        fDefInfo_ = note(QString());
+        fDefInfo_->setObjectName(QStringLiteral("definicionFiduciales"));
+        v->addWidget(fDefInfo_);
+        auto *bEdit = new QPushButton(icons::icon(QStringLiteral("edit")), QStringLiteral("Definir posiciones en Operaciones"));
+        bEdit->setObjectName(QStringLiteral("editarFiduciales"));
+        bEdit->setToolTip(QStringLiteral("Abre la operación «Agujeros fiduciales» (la crea si no existe)"));
+        connect(bEdit, &QPushButton::clicked, this, &CalibrationPage::editFiducialsRequested);
+        v->addWidget(bEdit);
         v->addWidget(note(QStringLiteral("<b>Medición en la cara elegida</b> (coordenadas de trabajo):")));
         fMeas_ = new QTableWidget(0, 4);
         fMeas_->setObjectName(QStringLiteral("medicionFiduciales"));
@@ -395,34 +378,8 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         resetSimulatedBoard();
         refresh();
     });
-    connect(fKind_, &QComboBox::currentIndexChanged, this, [this](int i) {
-        if (updating_)
-            return;
-        setFiducialKind(i == 0 ? board::FiducialKind::Fine : board::FiducialKind::Wide);
-    });
-    connect(fDia_, &QDoubleSpinBox::valueChanged, this, [this] {
-        if (!updating_)
-            storeFiducialDefinition();
-    });
-    connect(fCount_, &QSpinBox::valueChanged, this, [this](int n) {
-        if (updating_)
-            return;
-        auto f = model_->calibration().fiducials;
-        if (static_cast<int>(f.positions.size()) != n) {
-            f.positions = board::suggestFiducials(model_->board(), n, f.diameter);
-            updating_ = true;
-            model_->setFiducials(f);
-            updating_ = false;
-            refresh();
-        }
-    });
-    connect(fDef_, &QTableWidget::itemChanged, this, [this] {
-        if (!updating_)
-            storeFiducialDefinition();
-    });
-    for (const auto &p : machine_.probes)
-        probe_->addItem(QString::fromStdString(p.name));
-    probe_->setCurrentIndex(machine_.activeProbe);
+
+    syncProbes();
     refreshMachineInfo();
     resetSimulatedBoard();
     refresh();
@@ -442,6 +399,26 @@ void CalibrationPage::paintOverlay(QPainter &p, const std::function<bool(double,
             out << q;
         }
         return true;
+    };
+    // Círculo de radio real (mm) sobre la superficie de la placa: en 3D se proyecta (elipse
+    // en perspectiva, apoyada en la placa) en vez de dibujarse plano frente a la cámara
+    auto circle = [&](double cx, double cy, double rMm, double minPx) {
+        if (!threeD) {
+            QPointF a;
+            if (pt(cx, cy, a))
+                p.drawEllipse(a, std::max(minPx, rMm * s), std::max(minPx, rMm * s));
+            return;
+        }
+        QPolygonF c;
+        constexpr int n = 40;
+        for (int k = 0; k < n; ++k) {
+            const double t = 2 * 3.14159265358979 * k / n;
+            QPointF q;
+            if (!pt(cx + rMm * std::cos(t), cy + rMm * std::sin(t), q))
+                return;
+            c << q;
+        }
+        p.drawPolygon(c);
     };
     const double W = model_->board().stockWidth, H = model_->board().stockHeight;
     const std::vector<geo::Point> nominalRect = {geo::Point(0.0, 0.0), geo::Point(W, 0.0), geo::Point(W, H), geo::Point(0.0, H)};
@@ -464,9 +441,7 @@ void CalibrationPage::paintOverlay(QPainter &p, const std::function<bool(double,
         p.setPen(QPen(QColor(255, 170, 60), 1));
         for (const auto &h : w.holes) {
             const geo::Point c0 = toWork(h.u, h.v);
-            QPointF a;
-            if (pt(c0.x, c0.y, a))
-                p.drawEllipse(a, std::max(1.5, h.diameter / 2 * s), std::max(1.5, h.diameter / 2 * s));
+            circle(c0.x, c0.y, h.diameter / 2, 1.5);
         }
     }
     // Placa estimada con el ajuste vigente
@@ -618,7 +593,7 @@ void CalibrationPage::paintOverlay(QPainter &p, const std::function<bool(double,
         const double r = std::max(3.0, fd / 2 * s);
         p.setPen(QPen(static_cast<int>(i) == selectedFiducial_ ? QColor(255, 235, 90) : QColor(230, 200, 90), 1.2, Qt::DashLine));
         p.setBrush(Qt::NoBrush);
-        p.drawEllipse(a, r, r);
+        circle(nominal[i].x, nominal[i].y, fd / 2, 3.0);
         p.setPen(QColor(255, 235, 140));
         p.drawText(a + QPointF(r + 3, -r - 2), QString::number(i + 1));
         if (i < cache_.fiducials.size() && cache_.fiducials[i].measured) {
@@ -816,12 +791,38 @@ void CalibrationPage::setSide(MachiningSide s)
 void CalibrationPage::selectProbe(int index)
 {
     machine_ = machineFn_();
-    if (probe_->count() != static_cast<int>(machine_.probes.size())) {
-        probe_->clear();
-        for (const auto &p : machine_.probes)
-            probe_->addItem(QString::fromStdString(p.name));
-    }
+    syncProbes();
     probe_->setCurrentIndex(index);
+}
+
+void CalibrationPage::syncProbes()
+{
+    QStringList names;
+    for (const auto &p : machine_.probes)
+        names << QString::fromStdString(p.name) + (p.enabled ? QString() : QStringLiteral(" (no disponible)"));
+    QStringList have;
+    for (int i = 0; i < probe_->count(); ++i)
+        have << probe_->itemText(i);
+    if (names == have)
+        return;
+    // El perfil cambió (o se cargó después de crear esta pestaña): se rehace la lista,
+    // conservando la sonda elegida si sigue existiendo
+    const QString current = probe_->currentText();
+    const QSignalBlocker block(probe_);
+    probe_->clear();
+    probe_->addItems(names);
+    int idx = names.indexOf(current);
+    if (idx < 0)
+        idx = std::clamp(machine_.activeProbe, -1, static_cast<int>(names.size()) - 1);
+    probe_->setCurrentIndex(idx);
+}
+
+void CalibrationPage::showEvent(QShowEvent *e)
+{
+    QWidget::showEvent(e);
+    machine_ = machineFn_();
+    syncProbes();
+    refreshMachineInfo();
 }
 
 const machine::ProbeConfig *CalibrationPage::probe() const
@@ -1128,19 +1129,9 @@ void CalibrationPage::goToReference()
 void CalibrationPage::suggestFiducials()
 {
     auto f = model_->calibration().fiducials;
-    f.positions = board::suggestFiducials(model_->board(), fCount_->value(), f.diameter);
-    updating_ = true;
-    model_->setFiducials(f);
-    // Las mediciones anteriores ya no corresponden
-    for (auto s : {MachiningSide::Top, MachiningSide::Bottom}) {
-        auto sc = model_->calibration().side(s);
-        sc.fiducials.clear();
-        sc.fiducialFit = calib::RigidFit{};
-        model_->setSideCalibration(s, sc);
-    }
-    updating_ = false;
-    resetSimulatedBoard();
-    refresh();
+    const int n = f.positions.size() >= static_cast<size_t>(board::kMinFiducials) ? static_cast<int>(f.positions.size()) : 3;
+    f.positions = board::suggestFiducials(model_->board(), n, f.diameter);
+    model_->defineFiducials(f);   // borra las mediciones que ya no corresponden
 }
 
 void CalibrationPage::setFiducialKind(board::FiducialKind k)
@@ -1149,50 +1140,8 @@ void CalibrationPage::setFiducialKind(board::FiducialKind k)
     f.kind = k;
     f.diameter = board::defaultFiducialDiameter(k);
     if (f.positions.empty())
-        f.positions = board::suggestFiducials(model_->board(), fCount_->value(), f.diameter);
-    updating_ = true;
-    model_->setFiducials(f);
-    updating_ = false;
-    resetSimulatedBoard();
-    refresh();
-}
-
-void CalibrationPage::storeFiducialDefinition()
-{
-    auto f = model_->calibration().fiducials;
-    f.diameter = fDia_->value();
-    if (f.kind == board::FiducialKind::Wide && f.diameter < board::kWideFiducialMin)
-        result_->setText(QStringLiteral("<span style='color:#b9770e'>Los fiduciales anchos deben medir más de 2 mm "
-                                        "para que entre la bola de la sonda.</span>"));
-    auto val = [](const QTableWidgetItem *it) {
-        if (!it)
-            return 0.0;
-        bool ok = false;
-        double v = QLocale().toDouble(it->text(), &ok);
-        if (!ok)
-            v = it->text().toDouble(&ok);
-        return ok ? v : 0.0;
-    };
-    std::vector<geo::Point> pos;
-    for (int r = 0; r < fDef_->rowCount(); ++r)
-        pos.push_back(geo::Point(val(fDef_->item(r, 0)), val(fDef_->item(r, 1))));
-    const bool moved = pos.size() != f.positions.size()
-                       || !std::equal(pos.begin(), pos.end(), f.positions.begin(), [](const geo::Point &a, const geo::Point &b) {
-                              return std::hypot(a.x - b.x, a.y - b.y) < 1e-6;
-                          });
-    f.positions = pos;
-    updating_ = true;
-    model_->setFiducials(f);
-    if (moved)
-        for (auto s : {MachiningSide::Top, MachiningSide::Bottom}) {
-            auto sc = model_->calibration().side(s);
-            sc.fiducials.clear();
-            sc.fiducialFit = calib::RigidFit{};
-            model_->setSideCalibration(s, sc);
-        }
-    updating_ = false;
-    resetSimulatedBoard();
-    refresh();
+        f.positions = board::suggestFiducials(model_->board(), 3, f.diameter);
+    model_->defineFiducials(f);
 }
 
 void CalibrationPage::addFiducialOperation()
@@ -1425,6 +1374,7 @@ void CalibrationPage::refresh()
 {
     updating_ = true;
     machine_ = machineFn_();
+    syncProbes();
     cache_ = sideData();
     updateSteps();
     const auto &cal = model_->calibration();
@@ -1446,10 +1396,30 @@ void CalibrationPage::refresh()
         hInfo_->setText(QStringLiteral("<span style='color:#b9770e'>Sin medir en esta cara.</span>"));
     }
     // Fiduciales
-    fKind_->setCurrentIndex(f.kind == board::FiducialKind::Fine ? 0 : 1);
-    fDia_->setValue(f.diameter);
-    if (!f.positions.empty())
-        fCount_->setValue(static_cast<int>(f.positions.size()));
+    {
+        // El simulador taladra los fiduciales donde estén definidos: si cambian, se rehace
+        QString sig = QString::number(f.diameter);
+        for (const auto &p : f.positions)
+            sig += QStringLiteral(";%1,%2").arg(p.x).arg(p.y);
+        if (sig != fiducialSig_) {
+            const bool first = fiducialSig_.isEmpty();
+            fiducialSig_ = sig;
+            if (!first)
+                resetSimulatedBoard();
+        }
+        int ops = 0;
+        for (int i = 0; i < model_->operationCount(); ++i)
+            ops += model_->operation(i).spec.type == cam::OperationType::Fiducials;
+        fDefInfo_->setText(f.positions.empty()
+                               ? QStringLiteral("<span style='color:#b9770e'>Sin fiduciales definidos.</span> Añada la "
+                                                "operación «Agujeros fiduciales» en Operaciones y elija allí sus posiciones.")
+                               : QStringLiteral("<b>%1 fiduciales %2</b> de Ø %3 mm%4. Se definen en Operaciones → «Agujeros "
+                                                "fiduciales»; aquí se miden en la cara elegida.")
+                                     .arg(f.positions.size())
+                                     .arg(f.kind == board::FiducialKind::Fine ? QStringLiteral("finos") : QStringLiteral("anchos"))
+                                     .arg(num(f.diameter, 2))
+                                     .arg(ops ? QString() : QStringLiteral(" (falta la operación que los taladra)")));
+    }
     refreshFiducialTables();
     // Bordes
     if (cache_.edges.measured) {
@@ -1468,11 +1438,6 @@ void CalibrationPage::refresh()
 void CalibrationPage::refreshFiducialTables()
 {
     const auto &f = model_->calibration().fiducials;
-    fDef_->setRowCount(static_cast<int>(f.positions.size()));
-    for (int r = 0; r < fDef_->rowCount(); ++r) {
-        fDef_->setItem(r, 0, new QTableWidgetItem(QString::number(f.positions[static_cast<size_t>(r)].x, 'f', 3)));
-        fDef_->setItem(r, 1, new QTableWidgetItem(QString::number(f.positions[static_cast<size_t>(r)].y, 'f', 3)));
-    }
     const auto nominal = nominalFiducials();
     const int keep = fMeas_->currentRow();
     fMeas_->setRowCount(static_cast<int>(nominal.size()));
@@ -1514,7 +1479,7 @@ void CalibrationPage::refreshFiducialTables()
                                      ? QStringLiteral("<br><span style='color:#b9770e'>Alineación a ojo: precisión limitada por el operador.</span>")
                                      : QString()));
     } else if (nominal.empty()) {
-        fInfo_->setText(QStringLiteral("<span style='color:#b9770e'>Defina 3 o 4 fiduciales («Sugerir posiciones»).</span>"));
+        fInfo_->setText(QStringLiteral("<span style='color:#b9770e'>Defina 3 o 4 fiduciales en Operaciones → «Agujeros fiduciales».</span>"));
     } else {
         fInfo_->setText(QStringLiteral("%1 de %2 medidos (hacen falta al menos 2; mejor todos).").arg(measured).arg(nominal.size()));
     }

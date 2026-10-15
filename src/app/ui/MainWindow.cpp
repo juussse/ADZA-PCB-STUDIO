@@ -24,6 +24,7 @@
 #include "services/ToolLibraryStore.h"
 #include "services/MachineProfileStore.h"
 #include "services/ProjectModel.h"
+#include "services/UndoHistory.h"
 
 #include <QAction>
 #include <QActionGroup>
@@ -48,6 +49,7 @@
 #include <QStyle>
 #include <QSettings>
 #include <QSplitter>
+#include <QTimer>
 #include <QStackedWidget>
 #include <QTreeWidget>
 #include <QStatusBar>
@@ -82,6 +84,8 @@ MainWindow::MainWindow(QWidget *parent)
       store_(std::make_unique<MachineProfileStore>()),
       toolStore_(std::make_unique<ToolLibraryStore>())
 {
+    installWheelGuard();   // la rueda no cambia valores sin hacer clic antes
+    history_ = new UndoHistory(model_, this);
     setWindowTitle(QStringLiteral("Adza PCB Studio"));
     setAcceptDrops(true);
     resize(1400, 880);
@@ -130,6 +134,7 @@ MainWindow::MainWindow(QWidget *parent)
     setCentralWidget(central);
     connect(simPage_, &SimulationPage::reloadRequested, opsPage_, &OperationsPage::simulate);
     connect(cncPage_, &CncPage::exportRequested, opsPage_, &OperationsPage::exportGcode);
+    connect(cncPage_, &CncPage::editFiducialsRequested, this, &MainWindow::editFiducials);
 
     // Panel de mensajes
     messages_ = new MessagesPanel;
@@ -189,6 +194,9 @@ MainWindow::MainWindow(QWidget *parent)
         messagesDock_->setFloating(false);
         addDockWidget(Qt::BottomDockWidgetArea, messagesDock_);
     }
+    // El historial empieza con la ventana ya preparada (lo de arriba no se deshace)
+    history_->clear();
+    QTimer::singleShot(0, history_, &UndoHistory::clear);
 }
 
 MainWindow::~MainWindow()
@@ -696,6 +704,26 @@ QWidget *MainWindow::buildPlaceholder(const QString &title, const QString &stage
     return w;
 }
 
+void MainWindow::editFiducials()
+{
+    // Operación «Agujeros fiduciales» (se crea, al principio de la secuencia, si no hay)
+    auto find = [this] {
+        for (int i = 0; i < model_->operationCount(); ++i)
+            if (model_->operation(i).spec.type == cam::OperationType::Fiducials)
+                return i;
+        return -1;
+    };
+    int i = find();
+    if (i < 0) {
+        if (auto *cal = calibrationPage())
+            cal->addFiducialOperation();
+        i = find();
+    }
+    showTab(TabOperations);
+    if (i >= 0)
+        opsPage_->selectOperation(i);
+}
+
 CalibrationPage *MainWindow::calibrationPage() const
 {
     return cncPage_ ? cncPage_->calibration() : nullptr;
@@ -715,6 +743,25 @@ void MainWindow::buildMenus()
     mFile->addAction(QStringLiteral("Quitar todas las capas"), this, [this] { model_->clear(); });
     mFile->addSeparator();
     mFile->addAction(QStringLiteral("Salir"), QKeySequence::Quit, this, &QWidget::close);
+
+    // Edición: deshacer / rehacer cambios del proyecto. En un campo de texto con el foco,
+    // Ctrl+Z deshace lo escrito en ese campo (Qt le da prioridad).
+    auto *mEdit = menuBar()->addMenu(QStringLiteral("&Edición"));
+    actUndo_ = mEdit->addAction(icons::icon(QStringLiteral("prev")), QStringLiteral("Deshacer"), QKeySequence::Undo, history_,
+                                &UndoHistory::undo);
+    actUndo_->setObjectName(QStringLiteral("deshacer"));
+    actRedo_ = mEdit->addAction(icons::icon(QStringLiteral("next")), QStringLiteral("Rehacer"), history_, &UndoHistory::redo);
+    actRedo_->setShortcuts({QKeySequence(Qt::CTRL | Qt::Key_Y), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z)});
+    actRedo_->setObjectName(QStringLiteral("rehacer"));
+    auto updateUndo = [this] {
+        actUndo_->setEnabled(history_->canUndo());
+        actRedo_->setEnabled(history_->canRedo());
+        const QString u = history_->undoText(), r = history_->redoText();
+        actUndo_->setText(u.isEmpty() ? QStringLiteral("Deshacer") : QStringLiteral("Deshacer: %1").arg(u));
+        actRedo_->setText(r.isEmpty() ? QStringLiteral("Rehacer") : QStringLiteral("Rehacer: %1").arg(r));
+    };
+    connect(history_, &UndoHistory::changed, this, updateUndo);
+    updateUndo();
 
     auto *mView = menuBar()->addMenu(QStringLiteral("&Ver"));
     mView->addAction(QStringLiteral("Ajustar a la vista"), viewer_, &PcbViewer::fitToContent);
@@ -904,6 +951,8 @@ void MainWindow::setActiveMachine(const QString &name)
     }
     store_->setActiveName(name);
     machine_ = p;
+    if (auto *cal = calibrationPage())
+        cal->refresh();   // sondas del perfil en Dispositivo → Calibración
     viewer_->setMachine(p);
     boardPanel_->setMachine(p);
     const auto *probe = p.activeProbeConfig();

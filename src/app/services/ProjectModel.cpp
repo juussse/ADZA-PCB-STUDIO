@@ -610,6 +610,38 @@ void ProjectModel::reset(const QList<LayerItem> &layers, const board::BoardSetup
     emit sequenceSettingsChanged();
     emit calibrationChanged();
     setModified(false);
+    emit documentReset();
+}
+
+ProjectSnapshot ProjectModel::snapshot() const
+{
+    return {layers_, board_, placement_, ops_, seq_, calib_};
+}
+
+void ProjectModel::restore(const ProjectSnapshot &s)
+{
+    layers_ = s.layers;
+    board_ = s.board;
+    placement_ = s.placement;
+    seq_ = s.seq;
+    calib_ = s.calib;
+    ops_ = s.ops;
+    revisionBase_ += 1'000'000;   // por encima de cualquier revisión anterior (incluidas las ediciones)
+    quint64 k = 0;
+    for (auto &op : ops_) {
+        // Lo que se estuviera calculando ya no corresponde
+        op.revision = revisionBase_ + ++k;
+        if (op.status == OpStatus::Generating)
+            op.status = op.result ? OpStatus::Stale : OpStatus::NotGenerated;
+    }
+    recomputePlacedBounds();
+    emit layersReset();
+    emit boardChanged();
+    emit placementChanged();
+    emit operationsChanged();
+    emit sequenceSettingsChanged();
+    emit calibrationChanged();
+    setModified(true);
 }
 
 void ProjectModel::setFiducials(const board::FiducialSet &f)
@@ -626,6 +658,20 @@ void ProjectModel::setFiducials(const board::FiducialSet &f)
     }
     setModified(true);
     emit calibrationChanged();
+}
+
+void ProjectModel::defineFiducials(const board::FiducialSet &f)
+{
+    const auto &old = calib_.fiducials;
+    bool moved = old.positions.size() != f.positions.size();
+    for (size_t i = 0; !moved && i < f.positions.size(); ++i)
+        moved = std::hypot(old.positions[i].x - f.positions[i].x, old.positions[i].y - f.positions[i].y) > 1e-6;
+    if (moved)
+        for (auto s : {board::MachiningSide::Top, board::MachiningSide::Bottom}) {
+            calib_.side(s).fiducials.clear();
+            calib_.side(s).fiducialFit = calib::RigidFit{};
+        }
+    setFiducials(f);
 }
 
 void ProjectModel::setSideCalibration(board::MachiningSide side, const calib::SideCalibration &c)

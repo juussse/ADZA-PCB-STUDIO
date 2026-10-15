@@ -25,6 +25,8 @@ class QTreeWidget;
 
 namespace adza::app {
 
+class UndoHistory;
+
 class BoardSetupPanel;
 class CalibrationPage;
 class CncPage;
@@ -84,6 +86,9 @@ public:
     OperationsPage *operationsPage() const { return opsPage_; }
     SimulationPage *simulationPage() const { return simPage_; }
     CalibrationPage *calibrationPage() const;
+    UndoHistory *history() const { return history_; }
+    /// Abre en Operaciones la operación «Agujeros fiduciales» (posiciones de los fiduciales).
+    void editFiducials();
     CncPage *cncPage() const { return cncPage_; }
     /// Perfil de la máquina activa.
     const machine::MachineProfile &machine() const { return machine_; }
@@ -173,6 +178,8 @@ private:
     QLabel *statusCnc_;
     QLabel *statusMeasure_;
 
+    class UndoHistory *history_ = nullptr;
+    QAction *actUndo_ = nullptr, *actRedo_ = nullptr;
     QAction *actImport_;
     QAction *actImportZip_;
 
