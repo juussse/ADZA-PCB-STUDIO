@@ -24,6 +24,35 @@ namespace adza::app {
 // ===========================================================================
 // JogPad
 // ===========================================================================
+GeometryShield::GeometryShield(QLabel *child, const QString &sample, QWidget *parent)
+    : QWidget(parent), label_(child), sample_(sample)
+{
+    child->setParent(this);
+    setSizePolicy(child->sizePolicy());
+    child->setGeometry(rect());
+}
+
+QSize GeometryShield::sizeHint() const
+{
+    const QFontMetrics fm = label_->fontMetrics();
+    const QMargins m = label_->contentsMargins();
+    const int fw = 2 * label_->frameWidth() + 2 * std::max(0, label_->margin());
+    const int w = fm.horizontalAdvance(sample_.isEmpty() ? QStringLiteral("—") : sample_) + m.left() + m.right() + fw + 2;
+    const int h = fm.height() + m.top() + m.bottom() + fw;
+    return {w, h};
+}
+
+QSize GeometryShield::minimumSizeHint() const
+{
+    const QSize h = sizeHint();
+    return sizePolicy().horizontalPolicy() == QSizePolicy::Ignored ? QSize(10, h.height()) : h;
+}
+
+void GeometryShield::resizeEvent(QResizeEvent *)
+{
+    label_->setGeometry(rect());
+}
+
 FitScrollArea::FitScrollArea(QWidget *content, int minHeight, QWidget *parent)
     : QScrollArea(parent), minHeight_(minHeight)
 {
@@ -204,9 +233,23 @@ void JobTimeline::setSegments(const std::vector<Segment> &s)
 
 void JobTimeline::setPosition(int file, double seconds)
 {
+    // En la reproducción llega en cada fotograma: solo se repinta si el cabezal se mueve
+    // al menos un píxel (y solo alrededor de él), o si cambia el archivo en curso.
+    const QRectF b = bar();
+    const double before = b.left() + b.width() * fraction();
+    const bool fileChanged = file != file_;
     file_ = file;
     t_ = seconds;
-    update();
+    const double after = b.left() + b.width() * fraction();
+    if (fileChanged) {
+        update();
+        return;
+    }
+    if (std::abs(after - before) < 0.5)
+        return;
+    const int x0 = static_cast<int>(std::floor(std::min(before, after))) - 4;
+    const int x1 = static_cast<int>(std::ceil(std::max(before, after))) + 4;
+    update(QRect(x0, 0, x1 - x0, height()));
 }
 
 double JobTimeline::totalSeconds() const

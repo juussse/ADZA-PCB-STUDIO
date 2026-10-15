@@ -3,48 +3,28 @@
 // de Y se hace aquí, en la transformación de pantalla.
 #pragma once
 
+#include "ViewerTiles.h"
 #include "machine/MachineProfile.h"
 
 #include <QFutureWatcher>
+#include <QHash>
 #include <QImage>
 #include <QPainterPath>
 #include <QPointF>
-#include <QTimer>
-
-#include <memory>
 #include <QRectF>
+#include <QSet>
+#include <QThreadPool>
 #include <QTransform>
 #include <QWidget>
+
+#include <atomic>
+#include <memory>
+#include <vector>
 
 namespace adza::app {
 
 class ProjectModel;
 struct ToolpathGraphics;
-
-/// Lo que se dibuja de las capas y trayectorias (copia barata: los caminos se
-/// comparten). Se pinta en una imagen aparte, en otro hilo, y se guarda: mover
-/// el ratón o la medición no vuelven a dibujar miles de pistas.
-struct ViewerScene {
-    QSize size;
-    qreal dpr = 1;
-    QTransform view, placement;
-    struct Layer {
-        QPainterPath fill, hairlines;
-        QColor color;
-        double opacity = 1;
-        bool drill = false;
-    };
-    QVector<Layer> layers;
-    struct Op {
-        std::shared_ptr<const ToolpathGraphics> g;
-        QColor color;
-        bool selected = false, stale = false;
-        int index = 0;
-    };
-    QVector<Op> ops;
-    bool showToolWidth = false;
-};
-QImage renderViewerScene(const ViewerScene &s);
 
 class PcbViewer : public QWidget {
     Q_OBJECT
@@ -56,6 +36,11 @@ public:
     enum class ViewSide { Top, Bottom };
 
     explicit PcbViewer(ProjectModel *model, QWidget *parent = nullptr);
+    ~PcbViewer() override;
+    /// Espera a que la vista esté dibujada del todo (capturas y pruebas).
+    void waitForRender();
+    /// Parte de la vista (0–1) ya dibujada nítida a la escala actual (diagnóstico).
+    double sharpFraction() const;
 
     void setMachine(const machine::MachineProfile &m);
     void setShowGrid(bool on);
@@ -106,14 +91,51 @@ private:
     void drawMeasurement(QPainter &p);
     void drawOverlay(QPainter &p);
     void zoomAt(const QPointF &screen, double factor);
-    /// Cambió lo que se dibuja (capas, trayectorias, selección): hay que volver a pintar la imagen.
+    /// Cambió lo que se dibuja (capas, trayectorias, selección): se recompone la escena.
     void invalidateScene();
-    /// Cambió solo la vista (desplazar, ampliar): mientras dura el gesto se reutiliza
-    /// la imagen anterior transformada y al terminar se vuelve a pintar.
+    /// Cambió solo la vista (desplazar, ampliar): los mosaicos ya hechos siguen valiendo.
     void viewChanged();
-    ViewerScene buildScene() const;
-    void startRender(bool sync);
     QString measurementText() const;
+
+    // --- Dibujo por mosaicos (ver ViewerTiles.h) ---------------------------------
+    struct TileKey {
+        double scale;     ///< píxeles de dispositivo por mm
+        int mirror;       ///< 1 vista superior, −1 inferior
+        int tx, ty;
+        bool operator==(const TileKey &o) const
+        {
+            return scale == o.scale && mirror == o.mirror && tx == o.tx && ty == o.ty;
+        }
+        friend size_t qHash(const TileKey &k, size_t seed = 0)
+        {
+            return qHashMulti(seed, k.scale, k.mirror, k.tx, k.ty);
+        }
+    };
+    struct Tile {
+        QImage img;          ///< nula = mosaico vacío (fuera de la geometría)
+        quint64 gen = 0;     ///< generación de la escena con la que se dibujó
+        quint64 used = 0;
+    };
+    struct LayerCache {
+        QPainterPath fill, hair;
+        std::shared_ptr<const tiles::LayerGeom> g;
+    };
+    struct OpCache {
+        std::weak_ptr<const ToolpathGraphics> src;
+        std::shared_ptr<const tiles::OpGeom> g;
+    };
+    struct GeomBuild {
+        std::vector<LayerCache> layers;
+        std::vector<OpCache> ops;
+    };
+    /// Escena con la geometría en caché; si falta alguna, se calcula en otro hilo y se recompone.
+    void composeScene();
+    void geometryBuilt();
+    void paintTiles(QPainter &p);
+    void requestTiles(const QList<TileKey> &wanted);
+    void tileReady(const TileKey &k, quint64 gen, const QImage &img, bool skipped);
+    void requestOverview();
+    void evictTiles();
 
     ProjectModel *model_;
     machine::MachineProfile machine_;
@@ -135,14 +157,27 @@ private:
     bool panning_ = false;
     QPoint lastMouse_;
 
-    // Imagen de las capas y trayectorias (ver ViewerScene)
-    QImage scene_;
-    QTransform sceneView_;       ///< vista con la que se pintó
-    bool sceneValid_ = false;
-    quint64 sceneGen_ = 0, renderingGen_ = 0;
-    QFutureWatcher<QImage> render_;
-    QTimer settle_;              ///< fin del gesto de desplazar o ampliar
-    QTransform pendingView_;
+    std::shared_ptr<const tiles::Scene> scene_;
+    quint64 sceneGen_ = 0;
+    bool sceneDirty_ = true;
+    std::vector<LayerCache> layerCache_;
+    std::vector<OpCache> opCache_;
+    QFutureWatcher<GeomBuild> geomBuild_;
+    QHash<TileKey, Tile> tiles_;
+    QSet<TileKey> inFlight_;
+    QThreadPool pool_;
+    std::shared_ptr<std::atomic<quint64>> levelSerial_;   ///< sube al cambiar de escala: lo pendiente de otra se omite
+    double lastLevel_ = 0;
+    int lastMirror_ = 1;
+    quint64 useStamp_ = 0;
+    // Vista general (toda la escena a baja resolución): lo que se ve mientras llegan los mosaicos
+    QImage overview_;
+    double overviewScale_ = 0;
+    int overviewMirror_ = 1;
+    QRect overviewDev_;
+    quint64 overviewGen_ = 0;
+    bool overviewBusy_ = false;
+    bool everPainted_ = false;
 
     enum class MeasureState { Idle, Dragging, Fixed } measure_ = MeasureState::Idle;
     QPointF m0_, m1_;             // mm

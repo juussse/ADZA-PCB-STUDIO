@@ -4,7 +4,9 @@
 
 #include "sim/MaterialSim.h"
 
+#include <algorithm>
 #include <cmath>
+#include <vector>
 
 using namespace adza;
 
@@ -80,4 +82,64 @@ TEST_CASE("Material: fresa recta, broca que atraviesa, láser y movimientos en e
     // Perfiles
     CHECK(sim::toolRadiusAt(vbit(), 0) == doctest::Approx(0.05));
     CHECK(sim::toolHeightForRadius(vbit(), 0.05 + std::tan(15 * 3.14159265358979 / 180)) == doctest::Approx(1.0));
+}
+
+TEST_CASE("HeightMap: el corte por filas da lo mismo que recorrer todo el rectángulo")
+{
+    // Referencia: misma fórmula, celda a celda en todo el rectángulo envolvente
+    auto brute = [](sim::HeightMap &m, const cam::Point3 &a, const cam::Point3 &b, const tools::Tool &tool,
+                    std::vector<float> &z) {
+        const double c = m.cell();
+        const double zMin = std::min(a.z, b.z);
+        const double reach = sim::toolRadiusAt(tool, -zMin);
+        const double dx = b.x - a.x, dy = b.y - a.y, len2 = dx * dx + dy * dy;
+        for (int j = 0; j < m.ny(); ++j)
+            for (int i = 0; i < m.nx(); ++i) {
+                const double cx = (i + 0.5) * c, cy = (j + 0.5) * c;
+                double t = len2 > 1e-18 ? ((cx - a.x) * dx + (cy - a.y) * dy) / len2 : 0.0;
+                t = std::clamp(t, 0.0, 1.0);
+                const double d = std::hypot(cx - (a.x + t * dx), cy - (a.y + t * dy));
+                if (d > reach)
+                    continue;
+                const double hz = sim::toolHeightForRadius(tool, d);
+                if (hz < 0)
+                    continue;
+                const double ztip = len2 > 1e-12 ? a.z + t * (b.z - a.z) : zMin;
+                const float v = std::max(-static_cast<float>(m.thickness()), static_cast<float>(ztip + hz));
+                float &zz = z[static_cast<size_t>(j) * m.nx() + i];
+                zz = std::min(zz, v);
+            }
+    };
+    tools::Tool v;
+    v.type = tools::ToolType::VBit;
+    v.angleDeg = 30;
+    v.tipDiameter = 0.1;
+    v.diameter = 3.175;
+    tools::Tool e;
+    e.type = tools::ToolType::EndMill;
+    e.diameter = 0.8;
+    unsigned seed = 12345;
+    auto rnd = [&seed](double lo, double hi) {
+        seed = seed * 1103515245u + 12345u;
+        return lo + (hi - lo) * ((seed >> 8) & 0xffff) / 65535.0;
+    };
+    sim::HeightMap m;
+    m.reset(20, 15, 1.6, 0.05);
+    std::vector<float> ref(static_cast<size_t>(m.nx()) * m.ny(), 0.0f);
+    for (int k = 0; k < 60; ++k) {
+        const tools::Tool &t = k % 2 ? v : e;
+        cam::Point3 a{rnd(-2, 22), rnd(-2, 17), rnd(-0.3, -0.02)};
+        cam::Point3 b = k % 7 == 0 ? a : cam::Point3{rnd(-2, 22), rnd(-2, 17), rnd(-0.3, -0.02)};
+        if (k % 5 == 0)
+            b.x = a.x;   // vertical
+        if (k % 6 == 0)
+            b.y = a.y;   // horizontal
+        m.cut(a, b, t);
+        brute(m, a, b, t, ref);
+    }
+    int diff = 0;
+    for (int j = 0; j < m.ny(); ++j)
+        for (int i = 0; i < m.nx(); ++i)
+            diff += std::fabs(m.at(i, j) - ref[static_cast<size_t>(j) * m.nx() + i]) > 1e-6f;
+    CHECK(diff == 0);
 }

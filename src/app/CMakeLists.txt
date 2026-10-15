@@ -28,6 +28,7 @@ set_target_properties(adza_app_services PROPERTIES AUTOMOC ON)
 add_library(adza_app_ui STATIC
     ui/MainWindow.h            ui/MainWindow.cpp
     ui/PcbViewer.h             ui/PcbViewer.cpp
+    ui/ViewerTiles.h           ui/ViewerTiles.cpp
     ui/LayerPanel.h            ui/LayerPanel.cpp
     ui/MessagesPanel.h         ui/MessagesPanel.cpp
     ui/MachineProfileDialog.h  ui/MachineProfileDialog.cpp
@@ -58,6 +59,12 @@ add_library(adza_app_ui STATIC
 target_link_libraries(adza_app_ui PUBLIC adza_app_services Qt6::Widgets Qt6::Concurrent)
 target_compile_definitions(adza_app_ui PRIVATE ADZA_VERSION="${PROJECT_VERSION}")
 set_target_properties(adza_app_ui PROPERTIES AUTOMOC ON)
+# Dibujo de la placa y de la simulación: bucles por píxel y por celda que sin
+# optimizar (Debug) van varias veces más lentos. Se optimizan también en Debug.
+if(ADZA_OPTIMIZE_CORE_IN_DEBUG AND NOT MSVC)
+    set_source_files_properties(ui/ViewerTiles.cpp ui/SimulationView.cpp ui/Render3D.cpp ui/PcbViewer3D.cpp
+        PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
+endif()
 
 # Ejecutable
 qt_add_executable(Adza_pcb_studio main.cpp)

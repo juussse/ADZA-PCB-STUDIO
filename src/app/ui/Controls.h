@@ -22,6 +22,26 @@ class QToolButton;
 
 namespace adza::app {
 
+/// Contenedor para un texto que cambia muy a menudo (posición, línea en curso…).
+/// En Qt, cada setText() de una etiqueta dentro de un layout acaba recolocando la
+/// ventana entera (y todas sus etiquetas con formato); aquí la etiqueta no tiene
+/// layout encima, así que solo se repinta ella. El tamaño pedido sale de `sample`
+/// (el texto más ancho esperado) y no cambia con el texto.
+class GeometryShield : public QWidget {
+public:
+    GeometryShield(QLabel *child, const QString &sample, QWidget *parent = nullptr);
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+    QLabel *label() const { return label_; }
+
+protected:
+    void resizeEvent(QResizeEvent *) override;
+
+private:
+    QLabel *label_;
+    QString sample_;
+};
+
 /// Área de desplazamiento que pide el tamaño completo de su contenido, pero que, si no
 /// cabe, se desplaza en vez de comprimirlo (los botones nunca quedan encimados).
 class FitScrollArea : public QScrollArea {

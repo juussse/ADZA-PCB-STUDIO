@@ -561,6 +561,7 @@ TEST_CASE("Etapa E: transformaciones en Previsualización, pausas, exportación 
             QApplication::sendEvent(view, &wheel);
             view->grab();
             view->refreshDetail();
+            view->waitForDetail();
             return view->detailFactor();
         };
         const int k1 = zoomIn();
@@ -575,6 +576,7 @@ TEST_CASE("Etapa E: transformaciones en Previsualización, pausas, exportación 
         sim->seek(sim->totalTime() / 2);
         view->grab();
         view->refreshDetail();
+        view->waitForDetail();
         view->grab();
         double yaw = 0, pitch = 0;
         CHECK_FALSE(viewcube::pick(view->camera(), viewcube::area(), QPointF(500, 500), yaw, pitch));

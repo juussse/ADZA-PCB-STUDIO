@@ -163,8 +163,11 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
             grid->addWidget(k, 4, 0);
             grid->addWidget(v, 4, 1, 1, 3);
         } else {
+            // Cambian en cada fotograma: aisladas para no recolocar la ventana
+            static const char *samples[] = {"000000", "Rápido (G0)", "-0000.000", "-0000.000", "-0000.000",
+                                            "00000 mm/min", "láser S00000"};
             grid->addWidget(k, i / 2, (i % 2) * 2);
-            grid->addWidget(v, i / 2, (i % 2) * 2 + 1);
+            grid->addWidget(new GeometryShield(v, QString::fromUtf8(samples[i])), i / 2, (i % 2) * 2 + 1);
         }
         lineInfo_.push_back(v);
     }
@@ -272,7 +275,7 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
     timeLabel_ = new QLabel(QStringLiteral("0:00:00 / 0:00:00"));
     timeLabel_->setFont(mono);
     status_ = new QLabel;
-    status_->setTextFormat(Qt::RichText);
+    status_->setTextFormat(Qt::AutoText);   // texto plano casi siempre (sin documento de texto enriquecido)
     status_->setObjectName(QStringLiteral("estadoSimulacion"));
     status_->setMinimumWidth(10);
     status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
@@ -280,9 +283,9 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
     bar->addWidget(btnPlay_);
     bar->addWidget(btnNextPause_);
     bar->addSpacing(8);
-    bar->addWidget(timeLabel_);
+    bar->addWidget(new GeometryShield(timeLabel_, QStringLiteral("00:00:00 / 00:00:00")));
     bar->addSpacing(12);
-    bar->addWidget(status_, 1);
+    bar->addWidget(new GeometryShield(status_, QString()), 1);
     bar->addWidget(slider_);
     bar->addWidget(new QLabel(QStringLiteral("Velocidad")));
     bar->addWidget(speed_);
@@ -307,7 +310,7 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
     });
     codePanel_->placeAt(Qt::TopRightCorner);
 
-    timer_.setInterval(33);
+    timer_.setInterval(16);   // ~60 fotogramas por segundo (el avance usa el tiempo real transcurrido)
     connect(&timer_, &QTimer::timeout, this, &SimulationPage::tick);
     connect(btnPlay_, &QPushButton::clicked, this, [this] { isPlaying() ? pause() : play(); });
     connect(btnRestart_, &QPushButton::clicked, this, [this] {
@@ -641,7 +644,7 @@ void SimulationPage::pause()
     timer_.stop();
     view_->setInteractive(false);
     btnPlay_->setText(QStringLiteral("Reproducir"));
-    btnPlay_->setIcon(icons::icon(QStringLiteral("play"), Qt::white));
+    btnPlay_->setIcon(icons::icon(QStringLiteral("play"), Qt::white));    refreshTime();   // los textos quedan con la posición exacta
 }
 
 void SimulationPage::seek(double s)
@@ -722,11 +725,16 @@ void SimulationPage::refreshTime()
 {
     const double total = totalTime();
     view_->setTime(t_);
+    timeline_->setPosition(current_, t_);
+    // Durante la reproducción los textos y la línea resaltada del G-code se refrescan
+    // unas 10 veces por segundo; la vista y la línea de tiempo, en cada fotograma.
+    if (isPlaying() && textClock_.isValid() && textClock_.elapsed() < 100)
+        return;
+    textClock_.start();
     slider_->blockSignals(true);
     slider_->setValue(total > 0 ? static_cast<int>(std::lround(t_ / total * kSliderSteps)) : 0);
     slider_->blockSignals(false);
     timeLabel_->setText(QStringLiteral("%1 / %2").arg(hms(t_), hms(total)));
-    timeline_->setPosition(current_, t_);
     if (!prog_ || prog_->moves.empty()) {
         status_->setText(stopMessage_);
         for (auto *l : lineInfo_)

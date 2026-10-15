@@ -4,11 +4,14 @@
 
 #include "services/ProjectModel.h"
 
+#include <QCoreApplication>
 #include <QKeyEvent>
+#include <QThread>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QWheelEvent>
+#include <QtConcurrent/QtConcurrentMap>
 #include <QtConcurrent/QtConcurrentRun>
 
 #include "services/ToolpathGraphics.h"
@@ -27,28 +30,31 @@ const QColor kMachine(120, 170, 255);
 const QColor kMeasure(255, 220, 90);
 
 QString mm(double v, int dec = 3) { return QString::number(v, 'f', dec); }
+
+/// Escalas de una rejilla fija (2^(k/32), pasos de ~2 %): al acercar y volver a alejar
+/// se repiten exactamente las mismas y los mosaicos ya hechos se reutilizan.
+double snapScale(double s, bool down = false)
+{
+    const double k = std::log2(std::max(s, 1e-9)) * 32;
+    return std::exp2((down ? std::floor(k) : std::round(k)) / 32);
+}
+
+constexpr int kTile = 256;           // lado de un mosaico (píxeles de dispositivo)
+constexpr int kMaxTiles = 360;       // ~90 MB como mucho
+constexpr int kOverviewPx = 1536;    // lado mayor de la vista general
 } // namespace
 
 PcbViewer::PcbViewer(ProjectModel *model, QWidget *parent)
-    : QWidget(parent), model_(model)
+    : QWidget(parent), model_(model), levelSerial_(std::make_shared<std::atomic<quint64>>(0))
 {
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
     setMinimumSize(320, 240);
     setAttribute(Qt::WA_OpaquePaintEvent);
-    settle_.setSingleShot(true);
-    settle_.setInterval(140);
-    connect(&settle_, &QTimer::timeout, this, [this] { update(); });
-    connect(&render_, &QFutureWatcher<QImage>::finished, this, [this] {
-        if (renderingGen_ != sceneGen_ || render_.isCanceled()) {
-            update();   // llegó tarde: se pide otra al pintar
-            return;
-        }
-        scene_ = render_.result();
-        sceneView_ = pendingView_;
-        sceneValid_ = sceneView_ == worldToScreen() && scene_.size() == size() * devicePixelRatioF();
-        update();
-    });
+    // Hilos propios para los mosaicos (uno libre para la interfaz)
+    pool_.setMaxThreadCount(std::max(1, QThread::idealThreadCount() - 1));
+    pool_.setExpiryTimeout(5000);
+    connect(&geomBuild_, &QFutureWatcher<GeomBuild>::finished, this, &PcbViewer::geometryBuilt);
     connect(model_, &ProjectModel::layersReset, this, [this] {
         if (!fittedOnce_ && model_->count() > 0) {
             fittedOnce_ = true;
@@ -63,28 +69,86 @@ PcbViewer::PcbViewer(ProjectModel *model, QWidget *parent)
     connect(model_, &ProjectModel::operationChanged, this, [this](int) { invalidateScene(); });
 }
 
+PcbViewer::~PcbViewer()
+{
+    pool_.clear();
+    pool_.waitForDone();
+    geomBuild_.waitForFinished();
+}
+
 void PcbViewer::invalidateScene()
 {
-    sceneValid_ = false;
-    ++sceneGen_;
-    update();
+    sceneDirty_ = true;
+    update();   // se recompone al pintar (una vista oculta no gasta nada)
 }
 
 void PcbViewer::viewChanged()
 {
-    sceneValid_ = false;
-    ++sceneGen_;
-    settle_.start();   // mientras se mueve, la imagen anterior transformada
     update();
 }
 
-ViewerScene PcbViewer::buildScene() const
+void PcbViewer::waitForRender()
 {
-    ViewerScene s;
-    s.size = size();
-    s.dpr = devicePixelRatioF();
-    s.view = worldToScreen();
-    s.placement = model_->placementTransform();
+    for (int guard = 0; guard < 200; ++guard) {
+        if (sceneDirty_ && !geomBuild_.isRunning())
+            composeScene();
+        if (geomBuild_.isRunning()) {
+            geomBuild_.waitForFinished();
+            QCoreApplication::processEvents();
+            continue;
+        }
+        repaint();
+        pool_.waitForDone();
+        QCoreApplication::processEvents();
+        if (!sceneDirty_ && inFlight_.isEmpty() && !geomBuild_.isRunning()) {
+            repaint();
+            if (inFlight_.isEmpty())
+                return;
+        }
+    }
+}
+
+double PcbViewer::sharpFraction() const
+{
+    if (!scene_)
+        return 0;
+    const double dpr = devicePixelRatioF();
+    const double s = scale_ * dpr;
+    const int mir = side_ == ViewSide::Bottom ? -1 : 1;
+    const QPoint off(qRound(origin_.x() * dpr), qRound(origin_.y() * dpr));
+    const int W = static_cast<int>(std::ceil(width() * dpr)), H = static_cast<int>(std::ceil(height() * dpr));
+    int all = 0, ok = 0;
+    for (int ty = static_cast<int>(std::floor(double(-off.y()) / kTile)); ty <= std::floor(double(H - 1 - off.y()) / kTile); ++ty)
+        for (int tx = static_cast<int>(std::floor(double(-off.x()) / kTile)); tx <= std::floor(double(W - 1 - off.x()) / kTile); ++tx) {
+            ++all;
+            auto it = tiles_.find(TileKey{s, mir, tx, ty});
+            ok += it != tiles_.end() && it->gen == sceneGen_;
+        }
+    return all ? double(ok) / all : 1;
+}
+
+void PcbViewer::composeScene()
+{
+    if (geomBuild_.isRunning())
+        return;   // al terminar se recompone
+    sceneDirty_ = false;
+    auto sc = std::make_shared<tiles::Scene>();
+    const QTransform placement = model_->placementTransform();
+    // Geometría ya calculada de una capa (mismos caminos: comparación inmediata si se comparten)
+    auto findLayer = [&](const QPainterPath &f, const QPainterPath &h) -> int {
+        for (size_t i = 0; i < layerCache_.size(); ++i)
+            if (layerCache_[i].fill == f && layerCache_[i].hair == h)
+                return static_cast<int>(i);
+        return -1;
+    };
+    GeomBuild need;
+    std::vector<bool> used(layerCache_.size(), false);
+    for (int i = 0; i < model_->count(); ++i) {   // también las ocultas: se conservan en caché
+        const LayerItem &l = model_->at(i);
+        const int c = findLayer(l.source.fill, l.source.hairlines);
+        if (c >= 0)
+            used[static_cast<size_t>(c)] = true;
+    }
     QList<int> order = model_->drawingOrder();
     if (side_ == ViewSide::Bottom)
         std::reverse(order.begin(), order.end());   // desde abajo, la cara inferior queda encima
@@ -92,15 +156,22 @@ ViewerScene PcbViewer::buildScene() const
         const LayerItem &l = model_->at(i);
         if (!l.visible)
             continue;
-        ViewerScene::Layer L;
-        L.fill = l.source.fill;
-        L.hairlines = l.source.hairlines;
+        const int c = findLayer(l.source.fill, l.source.hairlines);
+        if (c < 0) {
+            need.layers.push_back({l.source.fill, l.source.hairlines, nullptr});
+            continue;
+        }
+        tiles::Scene::Layer L;
+        L.g = layerCache_[static_cast<size_t>(c)].g;
+        L.placement = placement;
         L.color = l.color;
         // Las capas que no se fabrican con la configuración actual se atenúan
         L.opacity = (model_->isFabricated(i) ? l.opacity : l.opacity * 0.18) * layerDim_;
         L.drill = layers::isDrill(l.function);
-        s.layers << L;
+        sc->layers.push_back(L);
     }
+    opCache_.erase(std::remove_if(opCache_.begin(), opCache_.end(), [](const OpCache &c) { return c.src.expired(); }),
+                   opCache_.end());
     if (showOps_) {
         const auto &ops = model_->operations();
         QList<int> o;
@@ -113,115 +184,274 @@ ViewerScene PcbViewer::buildScene() const
             const auto &op = ops[i];
             if (!op.graphics || (!op.spec.enabled && i != selectedOp_) || (onlySelected_ && i != selectedOp_))
                 continue;
-            ViewerScene::Op O;
-            O.g = op.graphics;
+            std::shared_ptr<const tiles::OpGeom> g;
+            for (const auto &c : opCache_)
+                if (c.src.lock() == op.graphics) {
+                    g = c.g;
+                    break;
+                }
+            if (!g) {
+                need.ops.push_back({op.graphics, nullptr});
+                continue;
+            }
+            tiles::Scene::Op O;
+            O.g = g;
             O.selected = i == selectedOp_;
             O.stale = op.status == OpStatus::Stale;
             QColor col = operationColor(op.spec.type);
             col.setAlpha(O.stale ? 70 : (O.selected || selectedOp_ < 0 ? 230 : 110));
             O.color = col;
             O.index = i;
-            s.ops << O;
+            sc->ops.push_back(O);
         }
     }
-    s.showToolWidth = showToolWidth_;
-    return s;
-}
-
-QImage renderViewerScene(const ViewerScene &s)
-{
-    QImage img(s.size * s.dpr, QImage::Format_ARGB32_Premultiplied);
-    img.setDevicePixelRatio(s.dpr);
-    img.fill(Qt::transparent);
-    if (s.size.isEmpty())
-        return img;
-    QPainter p(&img);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    for (const auto &l : s.layers) {
-        p.save();
-        p.setTransform(s.placement * s.view, false);
-        p.setOpacity(l.opacity);
-        if (!l.fill.isEmpty()) {
-            p.setPen(Qt::NoPen);
-            if (l.drill) {
-                // Taladros: relleno oscuro (agujero) con borde de color
-                p.setBrush(QColor(12, 12, 14));
-                QPen edge(l.color, 1.2);
-                edge.setCosmetic(true);
-                p.setPen(edge);
-                p.drawPath(l.fill);
-            } else {
-                p.fillPath(l.fill, l.color);
-            }
-        }
-        if (!l.hairlines.isEmpty()) {
-            QPen pen(l.color, 1.2);
-            pen.setCosmetic(true);
-            p.setPen(pen);
-            p.setBrush(Qt::NoBrush);
-            p.drawPath(l.hairlines);
-        }
-        p.restore();
-    }
-    for (const auto &o : s.ops) {
-        const auto &g = *o.g;
-        const QColor c = o.color;
-        p.save();
-        p.setTransform(s.view, false);
-        p.setBrush(Qt::NoBrush);
-        // Ancho barrido por la herramienta (en mm reales)
-        if (s.showToolWidth && g.toolWidth > 0 && !g.cuts.isEmpty()) {
-            QColor w = c;
-            w.setAlpha(o.selected ? 70 : 35);
-            p.setPen(QPen(w, g.toolWidth, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            p.drawPath(g.cuts);
-        }
-        QPen pen(c, o.selected ? 1.8 : 1.0, o.stale ? Qt::DashLine : Qt::SolidLine);
-        pen.setCosmetic(true);
-        p.setPen(pen);
-        p.drawPath(g.cuts);
-        p.drawPath(g.drills);
-        // Zonas problemáticas
-        p.setPen(Qt::NoPen);
-        if (!g.conflicts.isEmpty())
-            p.fillPath(g.conflicts, QColor(255, 40, 40, 170));
-        if (!g.residual.isEmpty())
-            p.fillPath(g.residual, QColor(255, 150, 0, 150));
-        if (!g.outOfBounds.isEmpty())
-            p.fillPath(g.outOfBounds, QColor(255, 0, 255, 170));
-        p.restore();
-        // Cruces en los taladros y punto de inicio (en píxeles)
-        p.setPen(QPen(c, 1));
-        for (const QPointF &dc : g.drillCenters) {
-            const QPointF sp = s.view.map(dc);
-            p.drawLine(sp + QPointF(-3, 0), sp + QPointF(3, 0));
-            p.drawLine(sp + QPointF(0, -3), sp + QPointF(0, 3));
-        }
-        if (o.selected && g.hasFirstPoint) {
-            const QPointF sp = s.view.map(g.firstPoint);
-            p.setBrush(c);
-            p.drawEllipse(sp, 4, 4);
-            p.setBrush(Qt::NoBrush);
-            p.drawText(sp + QPointF(7, -7), QStringLiteral("inicio (paso %1)").arg(o.index + 1));
-        }
-    }
-    return img;
-}
-
-void PcbViewer::startRender(bool sync)
-{
-    ViewerScene s = buildScene();
-    pendingView_ = s.view;
-    renderingGen_ = sceneGen_;
-    if (sync) {
-        scene_ = renderViewerScene(s);
-        sceneView_ = s.view;
-        sceneValid_ = true;
+    if (!need.layers.empty() || !need.ops.empty()) {
+        // Falta geometría: se calcula en otro hilo (las capas a la vez) y se vuelve aquí.
+        // Mientras tanto se sigue viendo la escena anterior.
+        sceneDirty_ = true;
+        geomBuild_.setFuture(QtConcurrent::run([need = std::move(need)]() mutable {
+            QtConcurrent::blockingMap(need.layers, [](LayerCache &c) { c.g = tiles::buildLayer(c.fill, c.hair); });
+            for (auto &o : need.ops)
+                if (auto src = o.src.lock())
+                    o.g = tiles::buildOp(*src);
+            return std::move(need);
+        }));
         return;
     }
-    if (render_.isRunning())
-        return;   // al terminar se compara la generación y, si hace falta, se pide otra
-    render_.setFuture(QtConcurrent::run([s] { return renderViewerScene(s); }));
+    // Capas que ya no existen: fuera de la caché
+    for (size_t i = used.size(); i-- > 0;)
+        if (!used[i])
+            layerCache_.erase(layerCache_.begin() + static_cast<std::ptrdiff_t>(i));
+    sc->showToolWidth = showToolWidth_;
+    QRectF b;
+    for (const auto &l : sc->layers) {
+        QRectF lb = l.g->fill.bounds();
+        if (!l.g->lines.empty())
+            lb = lb.isNull() ? l.g->lines.bounds() : lb.united(l.g->lines.bounds());
+        if (lb.isNull())
+            continue;
+        lb = l.placement.mapRect(lb);
+        b = b.isNull() ? lb : b.united(lb);
+    }
+    for (const auto &o : sc->ops) {
+        if (!o.g->bounds.isNull())
+            b = b.isNull() ? o.g->bounds : b.united(o.g->bounds);
+        sc->maxToolWidth = std::max(sc->maxToolWidth, o.g->toolWidth);
+    }
+    sc->bounds = b;
+    scene_ = sc;
+    ++sceneGen_;
+    levelSerial_->fetch_add(1);   // lo pendiente de la escena anterior ya no hace falta
+    requestOverview();
+    update();
+}
+
+void PcbViewer::geometryBuilt()
+{
+    GeomBuild r = geomBuild_.result();
+    for (auto &l : r.layers)
+        if (l.g)
+            layerCache_.push_back(std::move(l));
+    for (auto &o : r.ops)
+        if (o.g)
+            opCache_.push_back(std::move(o));
+    sceneDirty_ = true;
+    update();
+}
+
+void PcbViewer::requestOverview()
+{
+    if (!scene_ || scene_->bounds.isNull() || overviewBusy_)
+        return;
+    const double dpr = devicePixelRatioF();
+    const int mir = side_ == ViewSide::Bottom ? -1 : 1;
+    const QRectF b = scene_->bounds.adjusted(-1, -1, 1, 1);
+    const double so = std::min(kOverviewPx / b.width(), kOverviewPx / b.height());
+    const QRectF lb = QTransform(mir * so, 0, 0, -so, 0, 0).mapRect(b);
+    const QRect dev = lb.toAlignedRect();
+    overviewBusy_ = true;
+    const quint64 gen = sceneGen_;
+    auto sc = scene_;
+    QThreadPool *pool = &pool_;
+    pool->start(
+        [this, sc, so, mir, dev, dpr, gen] {
+            QImage img = tiles::renderRegion(*sc, so, mir, dev, dpr);
+            QMetaObject::invokeMethod(
+                this,
+                [this, img, so, mir, dev, gen] {
+                    overviewBusy_ = false;
+                    if (gen == sceneGen_ && mir == (side_ == ViewSide::Bottom ? -1 : 1)) {
+                        overview_ = img;
+                        overviewScale_ = so;
+                        overviewMirror_ = mir;
+                        overviewDev_ = dev;
+                        overviewGen_ = gen;
+                        update();
+                    } else {
+                        requestOverview();
+                    }
+                },
+                Qt::QueuedConnection);
+        },
+        1);   // antes que los mosaicos: es lo que se ve mientras llegan
+}
+
+void PcbViewer::requestTiles(const QList<TileKey> &wanted)
+{
+    if (!scene_)
+        return;
+    const int maxInFlight = pool_.maxThreadCount() * 2;
+    const double dpr = devicePixelRatioF();
+    for (const TileKey &k : wanted) {
+        if (inFlight_.size() >= maxInFlight)
+            break;
+        if (inFlight_.contains(k))
+            continue;
+        // Fuera de todo lo que se dibuja: vacío, sin trabajo
+        const QRect dev(k.tx * kTile, k.ty * kTile, kTile, kTile);
+        const double m = (scene_->showToolWidth ? scene_->maxToolWidth : 0) + 8 * dpr / k.scale;
+        if (!tiles::worldRect(dev, k.scale, k.mirror).intersects(scene_->bounds.adjusted(-m, -m, m, m))) {
+            tiles_[k] = Tile{QImage(), sceneGen_, ++useStamp_};
+            continue;
+        }
+        inFlight_.insert(k);
+        const quint64 gen = sceneGen_;
+        const quint64 serial = levelSerial_->load();
+        auto sc = scene_;
+        auto serialPtr = levelSerial_;
+        pool_.start([this, sc, k, dev, dpr, gen, serial, serialPtr] {
+            // Si mientras esperaba cambió la escala o la escena, ya no hace falta
+            const bool skip = serialPtr->load() != serial;
+            QImage img = skip ? QImage() : tiles::renderRegion(*sc, k.scale, k.mirror, dev, dpr);
+            QMetaObject::invokeMethod(
+                this, [this, k, gen, img, skip] { tileReady(k, gen, img, skip); }, Qt::QueuedConnection);
+        });
+    }
+}
+
+void PcbViewer::tileReady(const TileKey &k, quint64 gen, const QImage &img, bool skipped)
+{
+    inFlight_.remove(k);
+    if (!skipped) {
+        auto it = tiles_.find(k);
+        // Uno de una escena anterior solo se guarda si no hay nada mejor (sirve de respaldo)
+        if (gen == sceneGen_ || it == tiles_.end() || it->gen < gen)
+            tiles_[k] = Tile{img, gen, ++useStamp_};
+        evictTiles();
+    }
+    update();
+}
+
+void PcbViewer::evictTiles()
+{
+    if (tiles_.size() <= kMaxTiles)
+        return;
+    std::vector<std::pair<quint64, TileKey>> order;
+    order.reserve(static_cast<size_t>(tiles_.size()));
+    for (auto it = tiles_.cbegin(); it != tiles_.cend(); ++it)
+        order.emplace_back(it->used, it.key());
+    std::sort(order.begin(), order.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    const size_t drop = static_cast<size_t>(tiles_.size()) - kMaxTiles * 3 / 4;
+    for (size_t i = 0; i < drop && i < order.size(); ++i)
+        tiles_.remove(order[i].second);
+}
+
+void PcbViewer::paintTiles(QPainter &p)
+{
+    if (!scene_)
+        return;
+    const double dpr = devicePixelRatioF();
+    const double s = scale_ * dpr;
+    const int mir = side_ == ViewSide::Bottom ? -1 : 1;
+    if (s != lastLevel_ || mir != lastMirror_) {
+        lastLevel_ = s;
+        lastMirror_ = mir;
+        levelSerial_->fetch_add(1);   // los mosaicos pedidos a otra escala se omiten
+        if (overviewMirror_ != mir)
+            requestOverview();
+    }
+    // Posición en el dispositivo del origen del nivel (entera: mosaicos alineados a píxel)
+    const QPoint off(qRound(origin_.x() * dpr), qRound(origin_.y() * dpr));
+    const int W = static_cast<int>(std::ceil(width() * dpr)), H = static_cast<int>(std::ceil(height() * dpr));
+    const int tx0 = static_cast<int>(std::floor(double(-off.x()) / kTile));
+    const int tx1 = static_cast<int>(std::floor(double(W - 1 - off.x()) / kTile));
+    const int ty0 = static_cast<int>(std::floor(double(-off.y()) / kTile));
+    const int ty1 = static_cast<int>(std::floor(double(H - 1 - off.y()) / kTile));
+    p.save();
+    p.resetTransform();
+    p.scale(1 / dpr, 1 / dpr);
+    QRegion missing;
+    QList<TileKey> want;
+    std::vector<std::pair<QPoint, const QImage *>> ready;
+    for (int ty = ty0; ty <= ty1; ++ty)
+        for (int tx = tx0; tx <= tx1; ++tx) {
+            const TileKey k{s, mir, tx, ty};
+            const QPoint at(off.x() + tx * kTile, off.y() + ty * kTile);
+            auto it = tiles_.find(k);
+            if (it != tiles_.end() && it->gen == sceneGen_) {
+                it->used = ++useStamp_;
+                if (!it->img.isNull())
+                    ready.emplace_back(at, &it->img);
+                continue;
+            }
+            missing += QRect(at, QSize(kTile, kTile));
+            want << k;
+        }
+    if (!missing.isEmpty()) {
+        // Lo que falta, mientras llega: la vista general y los mosaicos de otras escalas
+        // (o de la escena anterior), escalados; de más lejana a más cercana
+        p.setClipRegion(missing);
+        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        if (!overview_.isNull() && overviewMirror_ == mir) {
+            const double f = s / overviewScale_;
+            p.drawImage(QRectF(off.x() + overviewDev_.left() * f, off.y() + overviewDev_.top() * f,
+                               overviewDev_.width() * f, overviewDev_.height() * f),
+                        overview_);
+        }
+        const QRect bound = missing.boundingRect();
+        std::vector<std::pair<double, std::pair<QRectF, const QImage *>>> backup;
+        for (auto it = tiles_.cbegin(); it != tiles_.cend(); ++it) {
+            const TileKey &k = it.key();
+            if (k.mirror != mir || it->img.isNull() || (k.scale == s && it->gen == sceneGen_))
+                continue;
+            const double f = s / k.scale;
+            if (f > 8 || f < 0.125)
+                continue;
+            const QRectF r(off.x() + k.tx * kTile * f, off.y() + k.ty * kTile * f, kTile * f, kTile * f);
+            if (!r.intersects(bound))
+                continue;
+            // Más cerca de la escala actual y de la escena actual = se dibuja después (encima)
+            const double score = std::fabs(std::log(f)) + (it->gen == sceneGen_ ? 0 : 0.01);
+            backup.push_back({score, {r, &it->img}});
+        }
+        std::sort(backup.begin(), backup.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+        for (const auto &bk : backup)
+            p.drawImage(bk.second.first, *bk.second.second);
+        p.setClipping(false);
+    }
+    p.setRenderHint(QPainter::SmoothPixmapTransform, false);
+    for (const auto &r : ready)
+        p.drawImage(r.first, *r.second);
+    p.restore();
+    // Primero lo visible (del centro hacia fuera); después un anillo alrededor, para desplazar
+    const QPointF c((tx0 + tx1) / 2.0, (ty0 + ty1) / 2.0);
+    std::sort(want.begin(), want.end(), [&](const TileKey &a, const TileKey &b) {
+        return std::hypot(a.tx - c.x(), a.ty - c.y()) < std::hypot(b.tx - c.x(), b.ty - c.y());
+    });
+    if (want.isEmpty()) {
+        for (int ty = ty0 - 1; ty <= ty1 + 1; ++ty)
+            for (int tx = tx0 - 1; tx <= tx1 + 1; ++tx) {
+                if (ty >= ty0 && ty <= ty1 && tx >= tx0 && tx <= tx1)
+                    continue;
+                const TileKey k{s, mir, tx, ty};
+                auto it = tiles_.find(k);
+                if (it == tiles_.end() || it->gen != sceneGen_)
+                    want << k;
+                else
+                    it->used = ++useStamp_;
+            }
+    }
+    requestTiles(want);
 }
 
 void PcbViewer::setShowOperations(bool on)
@@ -321,7 +551,7 @@ void PcbViewer::fitToContent()
     const double margin = 0.08;
     const double sx = width() / (r.width() * (1 + 2 * margin));
     const double sy = height() / (r.height() * (1 + 2 * margin));
-    scale_ = std::clamp(std::min(sx, sy), 0.05, 20000.0);
+    scale_ = snapScale(std::clamp(std::min(sx, sy), 0.05, 20000.0), true);
     const QPointF c = r.center();
     origin_ = QPointF(width() / 2.0 - mirror() * c.x() * scale_, height() / 2.0 + c.y() * scale_);
     viewChanged();
@@ -335,7 +565,10 @@ void PcbViewer::zoomBy(double factor)
 void PcbViewer::zoomAt(const QPointF &screen, double factor)
 {
     const QPointF w = toWorld(screen);
-    scale_ = std::clamp(scale_ * factor, 0.05, 20000.0);
+    double ns = snapScale(std::clamp(scale_ * factor, 0.05, 20000.0));
+    if (ns == scale_ && factor != 1)   // giro muy pequeño (panel táctil): al menos un paso
+        ns = std::clamp(snapScale(scale_ * (factor > 1 ? 1.0219 : 1 / 1.0219)), 0.05, 20000.0);
+    scale_ = ns;
     // Mantener el punto bajo el cursor fijo
     origin_ = QPointF(screen.x() - mirror() * w.x() * scale_, screen.y() + w.y() * scale_);
     viewChanged();
@@ -345,7 +578,32 @@ void PcbViewer::zoomAt(const QPointF &screen, double factor)
 void PcbViewer::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
-    p.fillRect(rect(), theme::viewportBackground());
+    const QColor bg = theme::viewportBackground();
+    p.fillRect(rect(), bg);
+    // Fondos del área de máquina y del material: colores ya mezclados con el fondo
+    // (opacos: rellenar es copiar; mezclar con transparencia toda la vista era lo que más costaba)
+    {
+        auto over = [](const QColor &base, const QColor &top) {
+            const double a = top.alphaF();
+            return QColor::fromRgbF(base.redF() * (1 - a) + top.redF() * a, base.greenF() * (1 - a) + top.greenF() * a,
+                                    base.blueF() * (1 - a) + top.blueF() * a);
+        };
+        const QColor machineFill(kMachine.red(), kMachine.green(), kMachine.blue(), 10);
+        const QColor stockFill(150, 120, 60, 30);
+        const auto &b = model_->board();
+        QRectF ma;
+        if (showMachineArea_ && hasMachine_) {
+            const QPointF o = b.stockDefined ? QPointF(b.stockOrigin.x, b.stockOrigin.y) : QPointF(0, 0);
+            ma = worldToScreen().mapRect(QRectF(o.x(), o.y(), machine_.travelX, machine_.travelY));
+            p.fillRect(ma, over(bg, machineFill));
+        }
+        if (b.stockDefined) {
+            const QRectF st = worldToScreen().mapRect(QRectF(b.stockOrigin.x, b.stockOrigin.y, b.stockWidth, b.stockHeight));
+            p.fillRect(st, over(bg, stockFill));
+            if (!ma.isNull())
+                p.fillRect(st.intersected(ma), over(over(bg, machineFill), stockFill));
+        }
+    }
     // Rejilla y área de máquina: líneas rectas, sin suavizado (mucho más rápido)
     p.setRenderHint(QPainter::Antialiasing, false);
     if (showGrid_)
@@ -354,31 +612,29 @@ void PcbViewer::paintEvent(QPaintEvent *)
         drawMachineArea(p);
     p.setRenderHint(QPainter::Antialiasing, true);
     drawStock(p);
-    // Capas y trayectorias: imagen guardada. Durante un gesto (o mientras se pinta la
-    // nueva en otro hilo) se usa la anterior transformada a la vista actual.
-    const QTransform view = worldToScreen();
-    const bool sizeOk = scene_.size() == size() * devicePixelRatioF();
-    if (!sceneValid_ && !settle_.isActive()) {
-        if (scene_.isNull() || !sizeOk) {
-            if (scene_.isNull())
-                startRender(true);   // la primera vez, al momento
-            else
-                startRender(false);
-        } else {
-            startRender(false);
-        }
+    // Capas y trayectorias: mosaicos (ver ViewerTiles.h)
+    if (sceneDirty_)
+        composeScene();
+    if (!scene_ && geomBuild_.isRunning() && !everPainted_) {
+        // La primera vez se espera: así una captura recién abierta ya muestra la placa
+        geomBuild_.waitForFinished();
+        geometryBuilt();
+        composeScene();
     }
-    if (!scene_.isNull()) {
-        p.save();
-        if (!(sceneValid_ && sceneView_ == view)) {
-            bool inv = false;
-            const QTransform back = sceneView_.inverted(&inv);
-            if (inv)
-                p.setTransform(back * view, false);
+    paintTiles(p);
+    everPainted_ = true;
+    // Punto de inicio de la operación seleccionada
+    if (scene_) {
+        for (const auto &o : scene_->ops) {
+            if (!o.selected || !o.g->hasFirstPoint)
+                continue;
+            const QPointF sp = worldToScreen().map(o.g->firstPoint);
+            p.setPen(QPen(o.color, 1));
+            p.setBrush(o.color);
+            p.drawEllipse(sp, 4, 4);
+            p.setBrush(Qt::NoBrush);
+            p.drawText(sp + QPointF(7, -7), QStringLiteral("inicio (paso %1)").arg(o.index + 1));
         }
-        p.setRenderHint(QPainter::SmoothPixmapTransform, !(sceneValid_ && sceneView_ == view));
-        p.drawImage(QPointF(0, 0), scene_);
-        p.restore();
     }
     drawMeasurement(p);
     drawOverlay(p);
@@ -413,19 +669,16 @@ void PcbViewer::drawGrid(QPainter &p)
     const double y0 = std::floor(br.y() / step) * step, y1 = tl.y();
     const auto t = worldToScreen();
 
-    QPen minor(kGridMinor, 1);
-    QPen maj(kGridMajor, 1);
+    // Líneas de 1 px como rectángulos: rellenar es mucho más rápido que trazar
     for (double x = x0; x <= x1; x += step) {
         const bool isMajor = std::fabs(std::remainder(x, major)) < step * 0.01;
-        p.setPen(isMajor ? maj : minor);
-        const double sx = std::round(t.map(QPointF(x, 0)).x());
-        p.drawLine(QPointF(sx, 0), QPointF(sx, height()));
+        const int sx = static_cast<int>(std::round(t.map(QPointF(x, 0)).x()));
+        p.fillRect(QRect(sx, 0, 1, height()), isMajor ? kGridMajor : kGridMinor);
     }
     for (double y = y0; y <= y1; y += step) {
         const bool isMajor = std::fabs(std::remainder(y, major)) < step * 0.01;
-        p.setPen(isMajor ? maj : minor);
-        const double sy = std::round(t.map(QPointF(0, y)).y());
-        p.drawLine(QPointF(0, sy), QPointF(width(), sy));
+        const int sy = static_cast<int>(std::round(t.map(QPointF(0, y)).y()));
+        p.fillRect(QRect(0, sy, width(), 1), isMajor ? kGridMajor : kGridMinor);
     }
     // Ejes del origen de coordenadas de los archivos
     const QPointF o = t.map(QPointF(0, 0));
@@ -453,7 +706,7 @@ void PcbViewer::drawMachineArea(QPainter &p)
     const QRectF s = worldToScreen().mapRect(area);
     QPen pen(kMachine, 1.2, Qt::DashLine);
     p.setPen(pen);
-    p.setBrush(QColor(kMachine.red(), kMachine.green(), kMachine.blue(), 10));
+    p.setBrush(Qt::NoBrush);   // el fondo ya se pintó (paintEvent)
     p.drawRect(s);
     p.setBrush(Qt::NoBrush);
     p.setPen(kMachine);
@@ -474,7 +727,7 @@ void PcbViewer::drawStock(QPainter &p)
     const QRectF stock(b.stockOrigin.x, b.stockOrigin.y, b.stockWidth, b.stockHeight);
     const QRectF s = worldToScreen().mapRect(stock);
     p.setPen(QPen(QColor(196, 160, 90), 1.2));
-    p.setBrush(QColor(150, 120, 60, 30));
+    p.setBrush(Qt::NoBrush);   // el fondo ya se pintó (paintEvent)
     p.drawRect(s);
     // Origen de trabajo: esquina inferior izquierda del material, Z=0 en el cobre
     const QPointF o = worldToScreen().map(QPointF(b.stockOrigin.x, b.stockOrigin.y));

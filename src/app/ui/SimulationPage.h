@@ -111,6 +111,7 @@ private:
 
     QTimer timer_;
     QElapsedTimer clock_;
+    QElapsedTimer textClock_;   ///< último refresco de los textos durante la reproducción
     SimulationView *view_;
     QComboBox *fileCombo_, *speed_;
     QPushButton *btnPlay_, *btnRestart_, *btnNextPause_, *btnRehearse_;

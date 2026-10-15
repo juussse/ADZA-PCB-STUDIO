@@ -23,8 +23,10 @@
 #include "sim/MaterialSim.h"
 #include "tools/Tool.h"
 
+#include <QFutureWatcher>
 #include <QImage>
 #include <QRectF>
+#include <QRegion>
 #include <QWidget>
 
 class QTimer;
@@ -123,9 +125,13 @@ public:
         scheduleDetail();
     }
 
+    /// Espera a que termine el detalle fino que se está calculando en segundo plano (pruebas).
+    void waitForDetail();
+
 public slots:
     void fit();
-    /// Rehace, si hace falta, el detalle fino de la zona a la vista.
+    /// Pide, si hace falta, el detalle fino de la zona a la vista. Se calcula en otro
+    /// hilo; mientras tanto se sigue viendo el anterior (o la imagen normal).
     void refreshDetail();
 
 protected:
@@ -142,12 +148,12 @@ private:
     const tools::Tool &tool() const;
     double mapZ(double z) const { return z < 0 ? z * zScale_ : z; }
     bool map(const cam::Point3 &p, QPointF &out) const;
-    QColor lineColor(const gcode::Move &m, bool done) const;
     void invalidateLines();
 
     // Material
     void rebuildBase();
-    void advanceMaterial();
+    /// Aplica los cortes hasta t_. Devuelve (opcional) la zona del mundo que cambió en la cara mecanizada.
+    void advanceMaterial(QRectF *dirtyWorld = nullptr, int *dirtyFace = nullptr);
     void updateTexture(int side);
     QRgb cellColor(const sim::HeightMap &m, bool copper, int i, int j) const;
     /// Rellena la imagen con el color de las celdas [i0,i1]×[j0,j1] (rápido y en paralelo).
@@ -168,14 +174,29 @@ private:
         QRectF wanted;              ///< zona pedida la última vez (evita rehacerla en bucle)
     };
     bool wantedDetail(int &face, int &k, QRectF &region, QPointF &focus) const;
-    void rebuildDetail(int face, int k, QRectF region);
+    void launchDetail(int face, int k, QRectF region, QRectF wanted);
+    void detailFinished();
     void detailCut(int side, const cam::Point3 &a, const cam::Point3 &b, const tools::Tool &t);
+    /// Igual que detailCut() pero sobre cualquier detalle (también desde otro hilo).
+    static void detailCutInto(Detail &d, int side, const cam::Point3 &a, const cam::Point3 &b, const tools::Tool &t,
+                              double baseCell, int baseNx, int baseNy, board::FlipAxis flip);
     void updateDetailTexture();
     void scheduleDetail();
+    /// El detalle deja de valer (estado del material distinto): se descarta también el que se esté calculando.
+    void dropDetail();
 
     // Dibujo
     void drawBoard(QPainter &p);
-    void drawLines(QPainter &p, size_t from, size_t to, bool done) const;
+    /// Trayectorias de los movimientos [from, to) que caen en `area` (coordenadas de la vista).
+    void drawLines(QPainter &p, size_t from, size_t to, bool done, const QRectF &area) const;
+    /// Estilo de cada movimiento (tipo y profundidad) para agrupar las líneas por color.
+    void rebuildMoveStyles();
+    /// Zona de la pantalla que ocupan la herramienta y los textos que cambian con ella.
+    QRegion dynamicRegion(const cam::Point3 &pos) const;
+    /// La vista cambia en cada paso (cámara que sigue a la herramienta).
+    bool followsTool() const { return camMode_ == CameraMode::FollowTool || (toolZoom_ > 0 && mode_ == Mode::Plan); }
+    /// Repinta solo lo que cambió desde el último fotograma (herramienta, textos y material cortado).
+    void updateChanged(const QRectF &dirtyWorld, int dirtyFace);
     void drawToolPlan(QPainter &p, const cam::Point3 &pos, bool on);
     void drawTool3D(QPainter &p, const cam::Point3 &pos, bool on);
     void updateFollow(const cam::Point3 &pos);
@@ -208,17 +229,29 @@ private:
     size_t cutUpTo_ = 0;          ///< movimientos del archivo actual ya aplicados por completo
     bool partialCut_ = false;     ///< el estado actual incluye un tramo parcial
     double lastCutT_ = 0;         ///< instante hasta el que se aplicó el corte
+    double appliedT_ = -1;        ///< instante ya aplicado por completo (evita repetir el tramo parcial)
     cam::Point3 partialTo_{};     ///< final del tramo parcial
     std::array<QImage, 2> tex_, texSmall_;
     std::array<bool, 2> texSmallDirty_{true, true};
     Detail detail_;
     QTimer *detailTimer_ = nullptr;
+    QFutureWatcher<std::shared_ptr<Detail>> *detailWatch_ = nullptr;
+    quint64 detailGen_ = 0, detailLaunchGen_ = 0;   ///< se descarta un resultado de otra generación
+    size_t detailSnapCut_ = 0;                      ///< movimientos aplicados cuando se lanzó el cálculo
+    QRectF detailWanted_;
+    bool detailAgain_ = false;                      ///< se pidió otro mientras se calculaba
     Render3D r3d_;
 
-    // Trayectorias en caché (cámara fija)
+    // Trayectorias en caché. En planta la imagen es más grande que la vista: al
+    // desplazarla (o al seguir a la herramienta) se reutiliza hasta salirse del margen.
     QImage lines_, done_;
+    QRect linesArea_;            ///< zona de la pantalla (en el momento de dibujarla) que cubre la imagen
+    QPointF linesOrigin_;        ///< origen de la planta con el que se dibujó
+    double linesScale_ = 0;
     size_t doneCount_ = 0;
     bool linesDirty_ = true;
+    std::vector<uint8_t> moveStyle_;   ///< ver rebuildMoveStyles()
+    QRegion lastDynamic_;              ///< herramienta y textos del último fotograma
 
     // En vivo
     bool live_ = false;

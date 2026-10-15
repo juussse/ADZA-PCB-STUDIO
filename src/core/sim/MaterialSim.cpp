@@ -125,16 +125,60 @@ void HeightMap::cut(const cam::Point3 &a, const cam::Point3 &b, const tools::Too
         return;
     const double dx = b.x - a.x, dy = b.y - a.y, len2 = dx * dx + dy * dy;
     const float bottom = -static_cast<float>(t_);
+    const double reach2 = reach * reach;
+    const double len = std::sqrt(len2);
     for (int j = j0; j <= j1; ++j) {
         const double cy = (j + 0.5) * cell_;
-        for (int i = i0; i <= i1; ++i) {
+        // Solo el tramo de la fila que toca la cápsula (segmento + radio): en un
+        // movimiento diagonal largo el rectángulo envolvente es casi todo vacío.
+        double xa = 1e300, xb = -1e300;
+        auto circle = [&](double ox, double oy) {
+            const double h = cy - oy;
+            if (h * h <= reach2) {
+                const double w = std::sqrt(reach2 - h * h);
+                xa = std::min(xa, ox - w);
+                xb = std::max(xb, ox + w);
+            }
+        };
+        circle(a.x, a.y);
+        circle(b.x, b.y);
+        if (len > 1e-12) {
+            // Banda: |(q−a)·n| ≤ r y 0 ≤ (q−a)·u ≤ len, con q = (x, cy)
+            const double ux = dx / len, uy = dy / len, nx = -uy, ny = ux;
+            double lo = -1e300, hi = 1e300;
+            auto clampLinear = [&](double c0, double c1, double vmin, double vmax) {
+                // vmin ≤ c0 + c1·x ≤ vmax
+                if (std::fabs(c1) < 1e-15) {
+                    if (c0 < vmin || c0 > vmax)
+                        lo = 1, hi = 0;
+                    return;
+                }
+                double p = (vmin - c0) / c1, q = (vmax - c0) / c1;
+                if (p > q)
+                    std::swap(p, q);
+                lo = std::max(lo, p);
+                hi = std::min(hi, q);
+            };
+            clampLinear(-a.x * nx + (cy - a.y) * ny, nx, -reach, reach);
+            clampLinear(-a.x * ux + (cy - a.y) * uy, ux, 0, len);
+            if (lo <= hi) {
+                xa = std::min(xa, lo);
+                xb = std::max(xb, hi);
+            }
+        }
+        if (xa > xb)
+            continue;
+        const int ia = std::max(i0, static_cast<int>(std::floor(xa / cell_)) - 1);
+        const int ib = std::min(i1, static_cast<int>(std::floor(xb / cell_)) + 1);
+        for (int i = ia; i <= ib; ++i) {
             const double cx = (i + 0.5) * cell_;
             double t = len2 > 1e-18 ? ((cx - a.x) * dx + (cy - a.y) * dy) / len2 : 0.0;
             t = std::clamp(t, 0.0, 1.0);
             const double px = a.x + t * dx, py = a.y + t * dy;
-            const double d = std::hypot(cx - px, cy - py);
-            if (d > reach)
+            const double d2 = (cx - px) * (cx - px) + (cy - py) * (cy - py);
+            if (d2 > reach2)
                 continue;
+            const double d = std::sqrt(d2);
             const size_t k = static_cast<size_t>(j) * nx_ + i;
             if (laser) {
                 if (!exposed_[k]) {
