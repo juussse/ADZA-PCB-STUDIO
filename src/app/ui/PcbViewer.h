@@ -5,7 +5,13 @@
 
 #include "machine/MachineProfile.h"
 
+#include <QFutureWatcher>
+#include <QImage>
+#include <QPainterPath>
 #include <QPointF>
+#include <QTimer>
+
+#include <memory>
 #include <QRectF>
 #include <QTransform>
 #include <QWidget>
@@ -13,6 +19,32 @@
 namespace adza::app {
 
 class ProjectModel;
+struct ToolpathGraphics;
+
+/// Lo que se dibuja de las capas y trayectorias (copia barata: los caminos se
+/// comparten). Se pinta en una imagen aparte, en otro hilo, y se guarda: mover
+/// el ratón o la medición no vuelven a dibujar miles de pistas.
+struct ViewerScene {
+    QSize size;
+    qreal dpr = 1;
+    QTransform view, placement;
+    struct Layer {
+        QPainterPath fill, hairlines;
+        QColor color;
+        double opacity = 1;
+        bool drill = false;
+    };
+    QVector<Layer> layers;
+    struct Op {
+        std::shared_ptr<const ToolpathGraphics> g;
+        QColor color;
+        bool selected = false, stale = false;
+        int index = 0;
+    };
+    QVector<Op> ops;
+    bool showToolWidth = false;
+};
+QImage renderViewerScene(const ViewerScene &s);
 
 class PcbViewer : public QWidget {
     Q_OBJECT
@@ -71,11 +103,16 @@ private:
     void drawMachineArea(QPainter &p);
     void drawStock(QPainter &p);
     double mirror() const { return side_ == ViewSide::Bottom ? -1.0 : 1.0; }
-    void drawLayers(QPainter &p);
-    void drawOperations(QPainter &p);
     void drawMeasurement(QPainter &p);
     void drawOverlay(QPainter &p);
     void zoomAt(const QPointF &screen, double factor);
+    /// Cambió lo que se dibuja (capas, trayectorias, selección): hay que volver a pintar la imagen.
+    void invalidateScene();
+    /// Cambió solo la vista (desplazar, ampliar): mientras dura el gesto se reutiliza
+    /// la imagen anterior transformada y al terminar se vuelve a pintar.
+    void viewChanged();
+    ViewerScene buildScene() const;
+    void startRender(bool sync);
     QString measurementText() const;
 
     ProjectModel *model_;
@@ -97,6 +134,15 @@ private:
 
     bool panning_ = false;
     QPoint lastMouse_;
+
+    // Imagen de las capas y trayectorias (ver ViewerScene)
+    QImage scene_;
+    QTransform sceneView_;       ///< vista con la que se pintó
+    bool sceneValid_ = false;
+    quint64 sceneGen_ = 0, renderingGen_ = 0;
+    QFutureWatcher<QImage> render_;
+    QTimer settle_;              ///< fin del gesto de desplazar o ampliar
+    QTransform pendingView_;
 
     enum class MeasureState { Idle, Dragging, Fixed } measure_ = MeasureState::Idle;
     QPointF m0_, m1_;             // mm

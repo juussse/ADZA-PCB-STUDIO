@@ -11,6 +11,7 @@
 #include <memory>
 
 class QAction;
+class QDockWidget;
 class QComboBox;
 class QLabel;
 class QPushButton;
@@ -161,6 +162,8 @@ private:
     QAction *actView3D_ = nullptr;
     QList<QAction *> actions2D_;
     LayerPanel *layerPanel_;
+    QDockWidget *messagesDock_ = nullptr;
+    static constexpr int kWindowStateVersion = 2;
     MessagesPanel *messages_;
     QTableWidget *fileTable_;
     QComboBox *machineCombo_;

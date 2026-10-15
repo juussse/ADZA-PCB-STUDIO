@@ -150,6 +150,8 @@ private:
     void advanceMaterial();
     void updateTexture(int side);
     QRgb cellColor(const sim::HeightMap &m, bool copper, int i, int j) const;
+    /// Rellena la imagen con el color de las celdas [i0,i1]×[j0,j1] (rápido y en paralelo).
+    void fillTexture(const sim::HeightMap &m, bool copper, QImage &img, int i0, int j0, int i1, int j1) const;
     bool faceCopper(int side) const { return side == 0 ? board_.copperOnTop : board_.copperOnBottom; }
     int currentSide() const;
 

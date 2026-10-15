@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "SimulationView.h"
+
+#include <QThread>
+#include <QtConcurrent/QtConcurrentMap>
 #include "Theme.h"
 
 #include "Render3D.h"
@@ -281,11 +284,10 @@ void SimulationView::rebuildBase()
     lastCutT_ = 0;
     detail_ = Detail{};
     scheduleDetail();
-    // La cara que se mecaniza se pinta ya; la otra, solo si llega a verse
-    const int cs = currentSide();
+    // Las texturas se rehacen al pintar (y solo la cara que se vea): una vista oculta no gasta nada
     for (int s = 0; s < 2; ++s)
         tex_[s] = QImage();
-    updateTexture(cs);
+    update();
 }
 
 void SimulationView::advanceMaterial()
@@ -375,6 +377,68 @@ QRgb SimulationView::cellColor(const sim::HeightMap &m, bool hasCopper, int i, i
                 std::min(255, static_cast<int>(b * shade)));
 }
 
+void SimulationView::fillTexture(const sim::HeightMap &m, bool copper, QImage &img, int i0, int j0, int i1, int j1) const
+{
+    // Igual que cellColor() pero recorriendo los datos directamente y por bandas en
+    // varios hilos: con 2,5 millones de celdas es lo que más tarda al cargar un trabajo.
+    const int nx = m.nx(), ny = m.ny();
+    const float *z = m.data();
+    const uint8_t *ex = m.exposedData();
+    const float T = static_cast<float>(m.thickness());
+    const float through = -T + 1e-4f;
+    const float lim = static_cast<float>(-board_.copper + 1e-4);
+    const float k = 0.12f / static_cast<float>(m.cell());
+    const QColor cu = kCopper, cuB = kCopperBright, rs = kResist;
+    const float fr[3] = {float(kFr4.red()), float(kFr4.green()), float(kFr4.blue())};
+    const float fd[3] = {float(kFr4Deep.red() - kFr4.red()), float(kFr4Deep.green() - kFr4.green()),
+                         float(kFr4Deep.blue() - kFr4.blue())};
+    const bool laser = jobUsesLaser_;
+    auto rows = [&](int ja, int jb) {
+        for (int j = ja; j <= jb; ++j) {
+            auto *row = reinterpret_cast<QRgb *>(img.scanLine(ny - 1 - j));
+            const float *zr = z + static_cast<size_t>(j) * nx;
+            const float *zu = j + 1 < ny ? zr + nx : zr;   // j+1 (recortado)
+            const float *zd = j > 0 ? zr - nx : zr;        // j−1 (recortado)
+            const uint8_t *er = ex ? ex + static_cast<size_t>(j) * nx : nullptr;
+            for (int i = i0; i <= i1; ++i) {
+                const float v = zr[i];
+                if (v <= through) {
+                    row[i] = qRgba(0, 0, 0, 0);
+                    continue;
+                }
+                const int il = i > 0 ? i - 1 : i, ir = i + 1 < nx ? i + 1 : i;
+                float r, g, b;
+                if (copper && v > lim) {
+                    const QColor &c = laser ? ((er && er[i]) ? cuB : rs) : cu;
+                    r = c.red(), g = c.green(), b = c.blue();
+                    const bool edge = (i > 0 && zr[i - 1] <= lim) || (i + 1 < nx && zr[i + 1] <= lim)
+                                      || (j > 0 && zd[i] <= lim) || (j + 1 < ny && zu[i] <= lim);
+                    if (edge)
+                        r /= 1.85f, g /= 1.85f, b /= 1.85f;
+                } else {
+                    const float t = std::clamp(-v / T, 0.0f, 1.0f);
+                    r = fr[0] + fd[0] * t, g = fr[1] + fd[1] * t, b = fr[2] + fd[2] * t;
+                }
+                const float slope = (zr[il] - zr[ir]) + (zu[i] - zd[i]);
+                const float shade = std::clamp(1.0f + slope * k, 0.55f, 1.35f);
+                row[i] = qRgb(std::min(255, static_cast<int>(r * shade)), std::min(255, static_cast<int>(g * shade)),
+                              std::min(255, static_cast<int>(b * shade)));
+            }
+        }
+    };
+    const long long cells = static_cast<long long>(i1 - i0 + 1) * (j1 - j0 + 1);
+    const int threads = std::max(1, std::min(QThread::idealThreadCount(), 8));
+    if (cells < 200000 || threads == 1) {
+        rows(j0, j1);
+        return;
+    }
+    QList<QPair<int, int>> bands;
+    const int n = j1 - j0 + 1, per = (n + threads - 1) / threads;
+    for (int a = j0; a <= j1; a += per)
+        bands << qMakePair(a, std::min(j1, a + per - 1));
+    QtConcurrent::blockingMap(bands, [&](const QPair<int, int> &bd) { rows(bd.first, bd.second); });
+}
+
 void SimulationView::updateTexture(int side)
 {
     sim::HeightMap &m = cur_[side];
@@ -388,12 +452,7 @@ void SimulationView::updateTexture(int side)
         i0 = std::max(0, i0 - 1), j0 = std::max(0, j0 - 1);
         i1 = std::min(m.nx() - 1, i1 + 1), j1 = std::min(m.ny() - 1, j1 + 1);
     }
-    const bool copper = faceCopper(side);
-    for (int j = j0; j <= j1; ++j) {
-        auto *row = reinterpret_cast<QRgb *>(tex_[side].scanLine(m.ny() - 1 - j));
-        for (int i = i0; i <= i1; ++i)
-            row[i] = cellColor(m, copper, i, j);
-    }
+    fillTexture(m, faceCopper(side), tex_[side], i0, j0, i1, j1);
     m.clearDirty();
     texSmallDirty_[side] = true;
 }
@@ -631,12 +690,7 @@ void SimulationView::updateDetailTexture()
         i0 = std::max(0, i0 - 1), j0 = std::max(0, j0 - 1);
         i1 = std::min(m.nx() - 1, i1 + 1), j1 = std::min(m.ny() - 1, j1 + 1);
     }
-    const bool copper = faceCopper(detail_.face);
-    for (int j = j0; j <= j1; ++j) {
-        auto *row = reinterpret_cast<QRgb *>(detail_.tex.scanLine(m.ny() - 1 - j));
-        for (int i = i0; i <= i1; ++i)
-            row[i] = cellColor(m, copper, i, j);
-    }
+    fillTexture(m, faceCopper(detail_.face), detail_.tex, i0, j0, i1, j1);
     m.clearDirty();
 }
 

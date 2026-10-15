@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "OperationsPage.h"
+#include "Controls.h"
 
 #include "OperationEditor.h"
 #include "Theme.h"
@@ -175,7 +176,7 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     tree_->setColumnWidth(2, 105);
     tree_->setColumnHidden(3, true);   // cara y estado: en el panel de la operación
     tree_->setColumnHidden(4, true);
-    tree_->setMinimumHeight(170);
+    tree_->setMinimumHeight(110);
     tree_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     sv->addWidget(tree_, 1);
 
@@ -226,7 +227,9 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
 
     auto *leftSplit = new QSplitter(Qt::Vertical);
     leftSplit->addWidget(seqBox);
-    leftSplit->addWidget(buildSummary());
+    leftSplit->addWidget(new FitScrollArea(buildSummary(), 90));
+    leftSplit->setCollapsible(0, false);
+    leftSplit->setCollapsible(1, false);
     leftSplit->setStretchFactor(0, 3);
     leftSplit->setStretchFactor(1, 2);
     leftSplit->setSizes({520, 330});

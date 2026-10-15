@@ -78,6 +78,7 @@ QLabel *label(const QString &html)
     return l;
 }
 const char *sideName(MachiningSide s) { return s == MachiningSide::Top ? "superior" : "inferior"; }
+
 } // namespace
 
 // ===========================================================================
@@ -158,7 +159,7 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
     auto *root = new QHBoxLayout(this);
     root->setContentsMargins(0, 0, 4, 4);
     root->addWidget(split);
-    split->addWidget(buildMachines());
+    split->addWidget(new FitScrollArea(buildMachines(), 200));
 
     // --- Izquierda: visualizador y programa ---------------------------------
     auto *leftSplit = new QSplitter(Qt::Vertical);
@@ -184,6 +185,7 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         bar->addWidget(fit);
         v->addLayout(bar);
         view_ = new SimulationView;
+        view_->setMinimumSize(240, 140);
         view_->setObjectName(QStringLiteral("visualizadorCnc"));
         view_->setLive(true);
         view_->setShowPaths(true);
@@ -218,14 +220,20 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         v->addLayout(top);
         table_ = new SenderTableModel(sender_, this);
         program_ = new QTableView;
+        program_->setMinimumHeight(70);
         program_->setObjectName(QStringLiteral("programaCnc"));
         program_->setModel(table_);
         program_->verticalHeader()->setVisible(false);
         program_->verticalHeader()->setDefaultSectionSize(20);
-        program_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+        // Anchos fijos: «ajustar al contenido» mide las miles de filas en cada cambio de estado
+        // de una línea (con un programa grande, el envío se volvía lentísimo)
+        program_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Fixed);
         program_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-        program_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+        program_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Fixed);
         program_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
+        program_->setColumnWidth(0, 64);
+        program_->setColumnWidth(2, 96);
+        program_->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
         program_->setSelectionBehavior(QAbstractItemView::SelectRows);
         program_->setEditTriggers(QAbstractItemView::NoEditTriggers);
         QFont mono(QStringLiteral("monospace"));
@@ -313,6 +321,8 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
     }
     leftSplit->setStretchFactor(0, 3);
     leftSplit->setStretchFactor(1, 2);
+    leftSplit->setCollapsible(0, false);
+    leftSplit->setCollapsible(1, false);
     split->addWidget(leftSplit);
 
     // --- Derecha: estado, control y pestañas -----------------------------------
@@ -456,13 +466,6 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         h->addWidget(pad, 3);
         auto *col = new QVBoxLayout;
         col->setSpacing(4);
-        auto add = [&](const QString &t, auto fn, bool expert = false) {
-            auto *b = new QPushButton(t);
-            connect(b, &QPushButton::clicked, this, fn);
-            if (expert)
-                theme::markExpert(b);
-            col->addWidget(b);
-        };
         // Cero de trabajo por eje (G10 L20 P1) en la posición actual
         auto *zeroLabel = new QLabel(QStringLiteral("CERO DE TRABAJO AQUÍ"));
         zeroLabel->setObjectName(QStringLiteral("tituloTarjeta"));
@@ -491,12 +494,37 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
             zg->addWidget(b, zi / 2, zi % 2);
             ++zi;
         }
+        auto *probeZ = new QPushButton(QStringLiteral("Z con sonda"));
+        probeZ->setObjectName(QStringLiteral("ceroZSonda"));
+        probeZ->setToolTip(QStringLiteral("Mide Z = 0 con la sonda de continuidad (G38.2)"));
+        probeZ->setMinimumHeight(30);
+        connect(probeZ, &QPushButton::clicked, this, [this] { calib_->zeroZWithContinuity(); });
+        zg->addWidget(probeZ, 2, 0, 1, 2);
         col->addLayout(zg);
-        add(QStringLiteral("Z con sonda"), [this] { calib_->zeroZWithContinuity(); });
-        add(QStringLiteral("Desbloquear ($X)"), [this] { sendConsole(QStringLiteral("$X")); });
+        col->addStretch();
+        h->addLayout(col, 2);
+        v->addLayout(h);
+
+        // Acciones de la máquina en una fila (antes, una columna larga que no cabía)
+        auto *acts = new QHBoxLayout;
+        acts->setSpacing(4);
+        auto add = [&](const QString &t, const QString &tip, auto fn, bool expert = false) {
+            auto *b = new QPushButton(t);
+            b->setToolTip(tip);
+            b->setMinimumWidth(0);
+            b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            connect(b, &QPushButton::clicked, this, fn);
+            if (expert)
+                theme::markExpert(b);
+            acts->addWidget(b);
+            return b;
+        };
+        add(QStringLiteral("Desbloquear ($X)"), QStringLiteral("Quita el bloqueo de alarma de GRBL ($X)"),
+            [this] { sendConsole(QStringLiteral("$X")); });
         homeBtn_ = new QPushButton(icons::icon(QStringLiteral("home")), QStringLiteral("Origen ($H)"));
         homeBtn_->setObjectName(QStringLiteral("buscarOrigen"));
         homeBtn_->setToolTip(QStringLiteral("Búsqueda de origen con los finales de carrera ($H)"));
+        homeBtn_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         homeBtn_->setVisible(false);
         connect(homeBtn_, &QPushButton::clicked, this, [this] {
             if (sender_->busy() || !link_)
@@ -510,12 +538,12 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
             if (!link_->sendSync(QStringLiteral("$H"), &reply, 120000))
                 popup::warning(this, QStringLiteral("Buscar el origen"), reply);
         });
-        col->addWidget(homeBtn_);
-        add(QStringLiteral("Montar la sonda"), [this] { calib_->mountSelectedProbe(); }, true);
-        add(QStringLiteral("Montar la herramienta"), [this] { calib_->mountTool(); }, true);
-        col->addStretch();
-        h->addLayout(col, 2);
-        v->addLayout(h);
+        acts->addWidget(homeBtn_);
+        add(QStringLiteral("Montar sonda"), QStringLiteral("Montar la sonda seleccionada en Calibración"),
+            [this] { calib_->mountSelectedProbe(); }, true);
+        add(QStringLiteral("Montar herramienta"), QStringLiteral("Volver a montar la herramienta de corte"),
+            [this] { calib_->mountTool(); }, true);
+        v->addLayout(acts);
         auto *steps = new QHBoxLayout;
         steps->setSpacing(4);
         steps->addWidget(new QLabel(QStringLiteral("Paso:")));
@@ -614,11 +642,18 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         scroll->setWidgetResizable(true);
         tabs->addTab(scroll, QStringLiteral("Calibración"));
     }
-    tabs->addTab(buildCorrections(), QStringLiteral("Correcciones"));
+    tabs->addTab(new FitScrollArea(buildCorrections(), 80), QStringLiteral("Correcciones"));
     // Estado y Mover arriba, pestañas abajo: el divisor deja más sitio a la calibración
     auto *rightSplit = new QSplitter(Qt::Vertical);
-    rightSplit->addWidget(rightW);
+    // Si la pantalla no es alta, Estado y Mover se desplazan en vez de encimarse
+    right->addStretch();
+    auto *rightScroll = new FitScrollArea(rightW, 200);
+    rightScroll->setObjectName(QStringLiteral("controlesCnc"));
+    rightSplit->addWidget(rightScroll);
     rightSplit->addWidget(tabs);
+    rightSplit->setCollapsible(0, false);
+    rightSplit->setCollapsible(1, false);
+    tabs->setMinimumHeight(150);
     rightSplit->setStretchFactor(0, 0);
     rightSplit->setStretchFactor(1, 1);
     rightSplit->setMinimumWidth(440);
@@ -1054,11 +1089,16 @@ void CncPage::refreshMachines()
     const auto m = machineFn_();
     const bool real = grbl_ && link_ == grbl_;
     const bool connected = grbl_ && grbl_->isConnected();
-    if (auto *l = findChild<QLabel *>(QStringLiteral("maquinaSimulada")))
+    if (!simCardLabel_) {
+        // Se buscan una vez (findChild recorre todos los hijos y esto se llama a cada paso)
+        simCardLabel_ = findChild<QLabel *>(QStringLiteral("maquinaSimulada"));
+        realCardLabel_ = findChild<QLabel *>(QStringLiteral("maquinaReal"));
+    }
+    if (auto *l = simCardLabel_)
         l->setText(real ? QStringLiteral("<b>Máquina simulada</b><br><span style='color:gray'>Disponible · clic para usarla</span>")
                         : QStringLiteral("<b>Máquina simulada</b><br><span style='color:#1E8449'>Activa</span>"
                                          " <span style='color:gray'>· ensayo</span>"));
-    if (auto *l = findChild<QLabel *>(QStringLiteral("maquinaReal"))) {
+    if (auto *l = realCardLabel_) {
         QString st;
         if (connected)
             st = QStringLiteral("<span style='color:%1'>%2</span> <span style='color:gray'>· GRBL %3%4</span>")

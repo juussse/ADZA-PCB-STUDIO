@@ -9,6 +9,7 @@
 #include <QColor>
 #include <QFrame>
 #include <QPointer>
+#include <QScrollArea>
 #include <QString>
 #include <QWidget>
 
@@ -20,6 +21,18 @@ class QScrollArea;
 class QToolButton;
 
 namespace adza::app {
+
+/// Área de desplazamiento que pide el tamaño completo de su contenido, pero que, si no
+/// cabe, se desplaza en vez de comprimirlo (los botones nunca quedan encimados).
+class FitScrollArea : public QScrollArea {
+public:
+    FitScrollArea(QWidget *content, int minHeight, QWidget *parent = nullptr);
+    QSize sizeHint() const override;
+    QSize minimumSizeHint() const override;
+
+private:
+    int minHeight_;
+};
 
 class JogPad : public QWidget {
     Q_OBJECT

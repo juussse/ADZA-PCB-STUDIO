@@ -38,6 +38,7 @@
 #include "services/ToolLibraryStore.h"
 
 #include <QAction>
+#include <QDockWidget>
 #include <QCheckBox>
 #include <QRadioButton>
 #include <QTabWidget>
@@ -1626,4 +1627,44 @@ int main(int argc, char **argv)
     QStandardPaths::setTestModeEnabled(true); // no tocar los datos reales del usuario
     doctest::Context ctx(argc, argv);
     return ctx.run();
+}
+
+TEST_CASE("Pantallas bajas: Dispositivo no encima los botones y el panel de mensajes no desaparece")
+{
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1920, 1000);
+    w.show();
+    w.showTab(MainWindow::TabCnc);
+    QApplication::processEvents();
+    // La ventana entera cabe en una pantalla de 1080 px (antes pedía más de 1000 px solo el centro)
+    CHECK(w.centralWidget()->minimumSizeHint().height() < 600);
+    // Con la ventana baja, los controles se desplazan pero ningún botón queda aplastado
+    w.resize(1920, 700);
+    QApplication::processEvents();
+    auto *cnc = w.cncPage();
+    auto *mover = cnc->findChild<QWidget *>(QStringLiteral("moverXmas"))->parentWidget();
+    for (auto *b : mover->parentWidget()->findChildren<QPushButton *>()) {
+        if (!b->isVisible())
+            continue;
+        INFO(b->text().toStdString());
+        CHECK(b->height() >= b->minimumSizeHint().height());
+    }
+    for (const char *n : {"ceroX", "ceroY", "ceroXY", "ceroZ", "ceroZSonda"}) {
+        auto *b = cnc->findChild<QPushButton *>(QString::fromLatin1(n));
+        REQUIRE(b);
+        CHECK(b->height() >= 30);
+    }
+    // Panel de mensajes: fijo abajo, con altura mínima, y se recupera desde Ver
+    auto *dock = w.findChild<QDockWidget *>(QStringLiteral("dockMensajes"));
+    REQUIRE(dock);
+    CHECK_FALSE(dock->features().testFlag(QDockWidget::DockWidgetMovable));
+    CHECK_FALSE(dock->features().testFlag(QDockWidget::DockWidgetFloatable));
+    CHECK(dock->widget()->minimumHeight() >= 90);
+    auto *act = w.findChild<QAction *>(QStringLiteral("verMensajes"));
+    REQUIRE(act);
+    dock->close();
+    CHECK_FALSE(dock->isVisible());
+    act->trigger();
+    CHECK(dock->isVisible());
 }

@@ -182,6 +182,7 @@ private:
     bool slow_ = false, keyboardJog_ = false;
     QPushButton *keyboardBtn_ = nullptr;
     QLabel *keysInfo_ = nullptr;
+    QLabel *simCardLabel_ = nullptr, *realCardLabel_ = nullptr;
     JobSender *sender_;
     SimulationView *view_;
     CalibrationPage *calib_;

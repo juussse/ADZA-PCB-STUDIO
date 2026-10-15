@@ -136,7 +136,7 @@ QLabel#tituloTarjeta { color: @muted; font-weight: 700; font-size: 8pt; letter-s
 QFrame#tarjetaEje { background: @track; border: none; border-radius: 8px; }
 QFrame#pieDialogo { background: @header; border: none; border-top: 1px solid @border; }
 QLabel#textoSecundario { color: @muted; }
-QFrame#ventanaFlotante { background: @panel; border: 1px solid @border; border-radius: 12px; }
+QFrame#ventanaFlotante { background: @panel; border: 1px solid @border2; border-radius: 12px; }
 QWidget#cabeceraFlotante { background: @header; border: none; border-bottom: 1px solid @border;
     border-top-left-radius: 12px; border-top-right-radius: 12px; }
 QLabel#tituloFlotante { font-weight: 700; }
@@ -244,7 +244,9 @@ void apply(QApplication &app, Mode m)
 {
     g_mode = m;
     const Colors &c = colors();
-    app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
+    // Cambiar de estilo vuelve a preparar todos los widgets: solo la primera vez
+    if (!app.style() || app.style()->name().compare(QLatin1String("fusion"), Qt::CaseInsensitive) != 0)
+        app.setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
     QPalette p;
     p.setColor(QPalette::Window, QColor(c.ground));
     p.setColor(QPalette::WindowText, QColor(c.text));

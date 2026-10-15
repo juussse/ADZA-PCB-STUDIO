@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Controls.h"
+#include <QScrollBar>
 
 #include "Theme.h"
 
@@ -23,6 +24,27 @@ namespace adza::app {
 // ===========================================================================
 // JogPad
 // ===========================================================================
+FitScrollArea::FitScrollArea(QWidget *content, int minHeight, QWidget *parent)
+    : QScrollArea(parent), minHeight_(minHeight)
+{
+    setWidget(content);
+    setWidgetResizable(true);
+    setFrameShape(QFrame::NoFrame);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+}
+
+QSize FitScrollArea::sizeHint() const
+{
+    const QSize h = widget() ? widget()->sizeHint().expandedTo(widget()->minimumSizeHint()) : QSize();
+    return h + QSize(2 * frameWidth(), 2 * frameWidth());
+}
+
+QSize FitScrollArea::minimumSizeHint() const
+{
+    const int w = widget() ? widget()->minimumSizeHint().width() + verticalScrollBar()->sizeHint().width() : 0;
+    return {w, minHeight_};
+}
+
 JogPad::JogPad(QWidget *parent) : QWidget(parent)
 {
     // Rejilla 3 × 3: Y+ / Z+ arriba, X− · origen · X+ en el centro, Y− / Z− abajo
@@ -34,7 +56,7 @@ JogPad::JogPad(QWidget *parent) : QWidget(parent)
         b->setObjectName(name);
         b->setToolTip(tip);
         b->setProperty("jog", true);
-        b->setMinimumSize(64, 46);
+        b->setMinimumSize(64, 40);
         b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         b->setCursor(Qt::PointingHandCursor);
         return b;
@@ -314,11 +336,8 @@ FloatingPanel::FloatingPanel(const QString &title, const QString &iconName, bool
 {
     setObjectName(QStringLiteral("ventanaFlotante"));
     setAttribute(Qt::WA_StyledBackground, true);
-    auto *shadow = new QGraphicsDropShadowEffect(this);
-    shadow->setBlurRadius(36);
-    shadow->setOffset(0, 10);
-    shadow->setColor(QColor(0, 0, 0, 110));
-    setGraphicsEffect(shadow);
+    // Sin sombra (QGraphicsDropShadowEffect): obligaba a volver a pintar la ventana
+    // entera en cada fotograma del visor que tiene debajo. El borde la separa igual.
     auto *v = new QVBoxLayout(this);
     v->setContentsMargins(0, 0, 0, 0);
     v->setSpacing(0);
@@ -446,18 +465,12 @@ void FloatingPanel::setDetached(bool on)
     if (on) {
         const QPoint g = mapToGlobal(QPoint(0, 0));
         setParent(home_->window(), Qt::Tool);
-        setGraphicsEffect(nullptr);
         move(g);
         pop_->setIcon(icons::icon(QStringLiteral("pin")));
         pop_->setToolTip(QStringLiteral("Volver a acoplar en la vista"));
     } else {
         setParent(home_);
         setWindowFlags(Qt::Widget);
-        auto *shadow = new QGraphicsDropShadowEffect(this);
-        shadow->setBlurRadius(36);
-        shadow->setOffset(0, 10);
-        shadow->setColor(QColor(0, 0, 0, 110));
-        setGraphicsEffect(shadow);
         pop_->setIcon(icons::icon(QStringLiteral("pop")));
         pop_->setToolTip(QStringLiteral("Desacoplar en una ventana aparte"));
         placeAt(Qt::TopRightCorner);

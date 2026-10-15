@@ -136,9 +136,14 @@ MainWindow::MainWindow(QWidget *parent)
     auto *dock = new QDockWidget(QStringLiteral("Mensajes"), this);
     dock->setObjectName(QStringLiteral("dockMensajes"));
     dock->setWidget(messages_);
-    dock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable);
+    // Fijo abajo: no se puede arrastrar fuera de la ventana ni dejar flotando. Al estirar
+    // el divisor no baja de una altura mínima, y si se cierra vuelve desde Ver → Mensajes.
+    dock->setFeatures(QDockWidget::DockWidgetClosable);
+    dock->setAllowedAreas(Qt::BottomDockWidgetArea);
+    messages_->setMinimumHeight(90);
     addDockWidget(Qt::BottomDockWidgetArea, dock);
-    resizeDocks({dock}, {170}, Qt::Vertical);
+    resizeDocks({dock}, {150}, Qt::Vertical);
+    messagesDock_ = dock;
 
     // Barra de estado
     statusCoords_ = new QLabel(QStringLiteral("X —  Y —"));
@@ -178,7 +183,12 @@ MainWindow::MainWindow(QWidget *parent)
 
     QSettings s;
     restoreGeometry(s.value(QStringLiteral("ventana/geometria")).toByteArray());
-    restoreState(s.value(QStringLiteral("ventana/estado")).toByteArray());
+    // Versión 2: los estados guardados antes (panel de mensajes movible) se ignoran
+    restoreState(s.value(QStringLiteral("ventana/estado")).toByteArray(), kWindowStateVersion);
+    if (messagesDock_->isFloating() || dockWidgetArea(messagesDock_) != Qt::BottomDockWidgetArea) {
+        messagesDock_->setFloating(false);
+        addDockWidget(Qt::BottomDockWidgetArea, messagesDock_);
+    }
 }
 
 MainWindow::~MainWindow()
@@ -711,6 +721,10 @@ void MainWindow::buildMenus()
     mView->addAction(QStringLiteral("Acercar"), QKeySequence::ZoomIn, this, [this] { viewer_->zoomBy(1.25); });
     mView->addAction(QStringLiteral("Alejar"), QKeySequence::ZoomOut, this, [this] { viewer_->zoomBy(1 / 1.25); });
     mView->addSeparator();
+    auto *actMessages = messagesDock_->toggleViewAction();
+    actMessages->setText(QStringLiteral("Panel de mensajes"));
+    actMessages->setObjectName(QStringLiteral("verMensajes"));
+    mView->addAction(actMessages);
     actDark_ = mView->addAction(QStringLiteral("Tema oscuro"));
     actDark_->setObjectName(QStringLiteral("temaOscuro"));
     actDark_->setCheckable(true);
@@ -1004,7 +1018,7 @@ void MainWindow::closeEvent(QCloseEvent *e)
     }
     QSettings s;
     s.setValue(QStringLiteral("ventana/geometria"), saveGeometry());
-    s.setValue(QStringLiteral("ventana/estado"), saveState());
+    s.setValue(QStringLiteral("ventana/estado"), saveState(kWindowStateVersion));
     e->accept();
 }
 

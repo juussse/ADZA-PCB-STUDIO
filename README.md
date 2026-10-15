@@ -4,7 +4,7 @@ Aplicación de escritorio para preparar, simular y fabricar PCB por fresado con
 CNC cartesianas (objetivo: reunir FlatCAM + Candle con una experiencia tipo
 laminador moderno). Licencia MIT.
 
-## Estado actual (v0.9.1)
+## Estado actual (v0.9.2)
 
 | Área | Estado |
 |---|---|
@@ -32,6 +32,7 @@ laminador moderno). Licencia MIT.
 | Pestaña Dispositivo (antes Control CNC) al estilo de Candle: visualizador en vivo (herramienta en la posición enviada), programa línea a línea, consola, calibración y correcciones | **Funcional** con la máquina simulada y con GRBL |
 | Activar las correcciones del G-code (mapa de alturas, alineación) con avisos críticos | **Funcional** |
 | Comunicación con la CNC (GRBL 1.1) por USB: conexión, estado en vivo, mover, ceros X0/Y0/XY0/Z0, sonda, calibración, envío por conteo de caracteres, pausa, parada segura, alarmas y errores en español, ajustes en marcha, lectura y edición de `$$`, movimiento continuo con teclas configurables (mantener = mover, soltar = parar), emulador de GRBL para ensayar (ver `docs/ETAPA_G.md`) | **Funcional y probada** con el emulador y un puerto serie virtual; **pendiente de probar en la máquina real**. Requiere Qt Serial Port |
+| Rendimiento (v0.9.2): visor 2D con imagen en caché dibujada en segundo plano, texturas de la simulación en paralelo, tabla del programa sin recálculo por línea, núcleo optimizado también en Debug; pantallas bajas sin controles encimados (ver `docs/RENDIMIENTO.md`) | **Funcional** |
 | Doble cara: volteo guiado en el envío, con soportes fijos (se conserva la alineación de la cara superior, por bordes o fiduciales, y se confirma la esquina marcada) o midiendo de nuevo (dibujo e instrucciones según el eje, fiduciales medidos desde abajo, detección de volteo sobre el eje equivocado y de fiduciales que no casan, cara inferior regenerada con la alineación), avisos de planificación y patrón de fiduciales asimétrico (ver `docs/ETAPA_H.md`) | **Funcional y probada** con la máquina simulada; pendiente de probar en la máquina real |
 
 Desde la v0.8.0 la aplicación **se conecta con la CNC** (GRBL 1.1 por USB). Aún no se ha probado con la máquina
@@ -59,7 +60,11 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-Opciones de CMake: `ADZA_BUILD_APP` (ON) y `ADZA_BUILD_TESTS` (ON). Con
+**Para usar el programa, compile en *Release* o *Profile*** (selector de configuración de Qt Creator, abajo a la
+izquierda). *Debug* sirve para depurar y es bastante más lento en la interfaz. Aun así, con
+`ADZA_OPTIMIZE_CORE_IN_DEBUG` (ON por defecto), el núcleo (CAM, simulación, Gerber) se optimiza también en Debug.
+
+Opciones de CMake: `ADZA_BUILD_APP` (ON), `ADZA_BUILD_TESTS` (ON) y `ADZA_OPTIMIZE_CORE_IN_DEBUG` (ON). Con
 `-DADZA_BUILD_APP=OFF` se compilan el núcleo y sus pruebas sin Qt.
 
 ## Pruebas

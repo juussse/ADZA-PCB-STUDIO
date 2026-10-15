@@ -34,6 +34,9 @@ public:
     double thickness() const { return t_; }
 
     float at(int i, int j) const { return z_[static_cast<size_t>(j) * nx_ + i]; }
+    /// Alturas fila a fila (j·nx + i), para recorrerlas deprisa.
+    const float *data() const { return z_.data(); }
+    const uint8_t *exposedData() const { return exposed_.data(); }
     bool exposed(int i, int j) const { return exposed_[static_cast<size_t>(j) * nx_ + i] != 0; }
     bool through(int i, int j) const { return at(i, j) <= -t_ + 1e-4f; }
     /// Altura en la posición (x, y) mm (la de la celda que la contiene).
