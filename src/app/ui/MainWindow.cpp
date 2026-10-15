@@ -14,6 +14,8 @@
 #include "PcbViewer3D.h"
 #include "SimulationPage.h"
 #include "Theme.h"
+#include "services/JobSender.h"
+#include "SafetyDialogs.h"
 #include "Icons.h"
 #include "Controls.h"
 #include "services/GcodeExport.h"
@@ -108,6 +110,16 @@ MainWindow::MainWindow(QWidget *parent)
     pages_->addWidget(simPage_);
     cncPage_ = new CncPage(model_, [this] { return machine_; });
     pages_->addWidget(cncPage_);
+    // «Ajustes de GRBL → Copiar al perfil»: se guarda el perfil activo con los valores de la máquina
+    connect(cncPage_, &CncPage::profileUpdateRequested, this, [this](const machine::MachineProfile &p) {
+        QString err;
+        if (!store_->save(p, &err, QString::fromStdString(machine_.name))) {
+            QMessageBox::warning(this, QStringLiteral("Perfil de máquina"), err);
+            return;
+        }
+        setActiveMachine(QString::fromStdString(p.name));
+        statusBar()->showMessage(QStringLiteral("Perfil «%1» actualizado con los ajustes de GRBL").arg(QString::fromStdString(p.name)), 6000);
+    });
 
     auto *central = new QWidget;
     auto *cl = new QVBoxLayout(central);
@@ -134,6 +146,7 @@ MainWindow::MainWindow(QWidget *parent)
     statusMeasure_ = new QLabel;
     statusMachine_ = new QLabel;
     statusCnc_ = new QLabel(QStringLiteral("CNC: sin conexión"));
+    connect(cncPage_, &CncPage::machineStatusChanged, statusCnc_, &QLabel::setText);
     statusCnc_->setToolTip(QStringLiteral("La comunicación con la máquina se implementará en la Etapa G."));
     statusBar()->addWidget(statusCoords_);
     statusBar()->addWidget(statusMeasure_, 1);
@@ -970,6 +983,17 @@ QPixmap MainWindow::grabMachineDialog()
 // ---------------------------------------------------------------------------
 void MainWindow::closeEvent(QCloseEvent *e)
 {
+    // Con un programa enviándose a la CNC no se cierra sin detenerlo antes
+    if (cncPage_->sender()->busy()) {
+        if (!popup::question(this, QStringLiteral("Salir"),
+                             QStringLiteral("Se está enviando un programa a la CNC. Si sale, la máquina se detendrá "
+                                            "(retención y reinicio). ¿Detener y salir?"),
+                             false)) {
+            e->ignore();
+            return;
+        }
+        cncPage_->stopJob();
+    }
     if (!maybeSave()) {
         e->ignore();
         return;

@@ -4,7 +4,7 @@ Aplicación de escritorio para preparar, simular y fabricar PCB por fresado con
 CNC cartesianas (objetivo: reunir FlatCAM + Candle con una experiencia tipo
 laminador moderno). Licencia MIT.
 
-## Estado actual (v0.7.1)
+## Estado actual (v0.8.0)
 
 | Área | Estado |
 |---|---|
@@ -26,21 +26,26 @@ laminador moderno). Licencia MIT.
 | Secuencia de fabricación ordenada y reordenable, con revisión del orden | **Funcional** |
 | Pausas manuales y automáticas en los cambios de herramienta o de cara | **Funcional y probada** (ver `docs/ETAPA_E.md`) |
 | G-code para GRBL 1.1: un archivo por tramo (sin M0), en carpeta o ZIP, con LEEME; lector/validador | **Funcional y probado** (sin probar aún en la máquina) |
-| Ventana de cambio de herramienta (mover, cero Z con sonda o papel) y listas de seguridad emergentes | **Funcional** con máquina simulada; con la CNC real, en la Etapa G |
+| Ventana de cambio de herramienta (mover, cero Z con sonda o papel) y listas de seguridad emergentes | **Funcional** con la máquina simulada y con GRBL (emulador); sin probar aún en la máquina real |
 | Simulación 2D/3D: placa realista con arranque de material (más resolución al acercarse), herramienta 3D translúcida minimalista tapada por la placa, cámara que sigue a la herramienta, cubo de orientación | **Funcional** (mapa de alturas ≈ 0,05 mm; de cerca, hasta 0,005 mm en la zona a la vista) |
-| Calibración: mapa de alturas (continuidad o 3D), fiduciales finos (a ojo) y anchos (sonda 3D, 3 puntos), bordes de la placa | **Funcional y probada** con la máquina simulada (ver `docs/ETAPA_F.md`), dentro de Control CNC; con la CNC real, en la Etapa G |
-| Pestaña Dispositivo (antes Control CNC) al estilo de Candle: visualizador en vivo (herramienta en la posición enviada), programa línea a línea, consola, calibración y correcciones | **Funcional** con la máquina simulada; con la CNC real, en la Etapa G |
+| Calibración: mapa de alturas (continuidad o 3D), fiduciales finos (a ojo) y anchos (sonda 3D, 3 puntos), bordes de la placa | **Funcional y probada** con la máquina simulada (ver `docs/ETAPA_F.md`), dentro de Dispositivo; con GRBL, mismas rutinas (sin probar aún en la máquina real) |
+| Pestaña Dispositivo (antes Control CNC) al estilo de Candle: visualizador en vivo (herramienta en la posición enviada), programa línea a línea, consola, calibración y correcciones | **Funcional** con la máquina simulada y con GRBL |
 | Activar las correcciones del G-code (mapa de alturas, alineación) con avisos críticos | **Funcional** |
-| Comunicación con la CNC (GRBL 1.1), incluida la lectura y edición de `$$` | Pendiente (Etapa G) |
+| Comunicación con la CNC (GRBL 1.1) por USB: conexión, estado en vivo, mover, ceros X0/Y0/XY0/Z0, sonda, calibración, envío por conteo de caracteres, pausa, parada segura, alarmas y errores en español, ajustes en marcha, lectura y edición de `$$`, emulador de GRBL para ensayar (ver `docs/ETAPA_G.md`) | **Funcional y probada** con el emulador y un puerto serie virtual; **pendiente de probar en la máquina real**. Requiere Qt Serial Port |
 | Doble cara | Pendiente (Etapa H) |
 
-La aplicación genera el G-code pero **todavía no se comunica con la máquina**: envíelo con su programa habitual
-(p. ej. Candle). Antes de la primera placa, ejecútelo en vacío con el cero Z por encima del material.
+Desde la v0.8.0 la aplicación **se conecta con la CNC** (GRBL 1.1 por USB). Aún no se ha probado con la máquina
+real: siga la lista «Primera conexión» de `docs/ETAPA_G.md` y, antes de la primera placa, ejecute el programa en
+vacío con el cero Z por encima del material. También puede seguir exportando el G-code y enviarlo con su programa
+habitual (p. ej. Candle).
 
 ## Compilar (Windows, Qt Creator + MinGW)
 
 Requisitos: Qt 6.5 o superior con los módulos *Widgets* y *Concurrent*
-(incluidos en qtbase), CMake ≥ 3.16 y un compilador C++17.
+(incluidos en qtbase), CMake ≥ 3.16 y un compilador C++17. Para conectar con la CNC
+hace falta además **Qt Serial Port** (Qt Maintenance Tool → Qt 6.x → Additional
+Libraries → Qt Serial Port); sin él, el programa compila y funciona con la máquina
+simulada y el emulador de GRBL.
 
 1. Abrir `CMakeLists.txt` en Qt Creator y elegir el kit *Desktop Qt 6.x MinGW 64-bit*.
 2. Si existía una carpeta `build/` de la versión anterior: *Compilar → Borrar la caché de CMake y volver a configurar*.
@@ -59,9 +64,10 @@ Opciones de CMake: `ADZA_BUILD_APP` (ON) y `ADZA_BUILD_TESTS` (ON). Con
 
 ## Pruebas
 
-* `adza_core_tests`: geometría, Gerber, Excellon, clasificador de capas, perfil de máquina, CAM, pausas, postprocesador, lector de G-code, simulación de material, máquina virtual, rutinas de calibración y corrector de G-code (sin Qt).
+* `adza_core_tests`: geometría, Gerber, Excellon, clasificador de capas, perfil de máquina, CAM, pausas, postprocesador, lector de G-code, simulación de material, máquina virtual, rutinas de calibración, corrector de G-code y protocolo, envío y emulador de GRBL (sin Qt).
 * `adza_app_tests`: importación de archivos/ZIP, almacén de perfiles JSON, modelo de proyecto.
-* `adza_ui_tests`: diálogo de máquinas y ventana principal en modo sin pantalla.
+* `adza_link_tests`: enlace con GRBL sobre el emulador y, en Linux, sobre un puerto serie virtual.
+* `adza_ui_tests`: diálogo de máquinas y ventana principal en modo sin pantalla (incluida la conexión con el emulador).
 
 Si `ctest` no encuentra las DLL de Qt en Windows, añada `<Qt>/bin` al `PATH`.
 
@@ -78,8 +84,11 @@ src/core/        Núcleo C++17 sin Qt (unidades: mm, eje Y hacia arriba)
   board/         Placa, material bruto, colocación del diseño y volteo
   cam/           Operaciones de manufactura, pausas, trayectorias, validación y postprocesador GRBL
   gcode/         Lector/validador de G-code y planificador de movimientos (tiempos)
+  sim/, calib/   Máquina virtual, simulación de material, calibración y corrector de G-code
+  grbl/          Protocolo de GRBL 1.1, envío por conteo de caracteres y emulador
 src/app/
-  services/      Importación, ZIP, proyecto .adza, perfiles y herramientas (JSON), modelo, exportación de G-code
+  services/      Importación, ZIP, proyecto .adza, perfiles y herramientas (JSON), modelo, exportación de G-code,
+                 enlace con la máquina (simulada, GRBL por USB o emulador) y envío de programas
   ui/            Ventana, visores 2D/3D, capas, placa, operaciones, exportación, simulación, máquinas, herramientas
 tests/           Pruebas (doctest + CTest)
 external/        Clipper2, miniz, doctest

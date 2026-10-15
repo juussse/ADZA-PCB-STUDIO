@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
-// Enlace con la máquina. La conexión serie real con GRBL llega en la Etapa G;
-// mientras tanto existe una máquina SIMULADA que responde a las mismas
-// órdenes (movimientos manuales, sonda, cero de trabajo), para ensayar el
-// flujo de cambio de herramienta sin la CNC.
+// Enlace con la máquina. Dos implementaciones con la misma interfaz:
+//   * SimulatedMachineLink: máquina SIMULADA que responde al momento (ensayo
+//     del flujo completo sin la CNC);
+//   * GrblMachineLink (GrblLink.h, Etapa G): GRBL 1.1 real por el puerto
+//     serie, o el emulador de GRBL por bytes.
 #pragma once
 
 #include "machine/MachineProfile.h"
@@ -30,9 +31,35 @@ public:
     virtual QVector3D workOffset() const = 0;
     virtual bool inAlarm() const = 0;
 
+    /// Envía una línea y espera su respuesta (y, si mueve la máquina, a que
+    /// termine el movimiento). Para la calibración y los ceros de trabajo.
+    /// `reply` recibe todo lo que contestó GRBL para esa línea.
+    virtual bool sendSync(const QString &line, QString *reply, int timeoutMs = 120000);
+    /// ¿Saldría ya una línea de `length` caracteres sin quedar en cola? (envío de programas)
+    virtual bool canAccept(int length) const
+    {
+        Q_UNUSED(length);
+        return true;
+    }
+    /// Estado de la máquina para la interfaz («En reposo», «ALARMA», …).
+    virtual QString stateText() const { return inAlarm() ? QStringLiteral("ALARMA") : QStringLiteral("En reposo"); }
+    /// La máquina está quieta y sin órdenes pendientes.
+    virtual bool isIdle() const { return !inAlarm(); }
+    /// Número de informes de estado recibidos (0 en la simulada).
+    virtual quint64 statusSerial() const { return 0; }
+    virtual bool spindleRunning() const { return false; }
+    /// Detiene lo que esté haciendo la máquina de forma segura (fin de un envío).
+    virtual void stopMotion() { send(QStringLiteral("M5")); }
+    /// Orden de tiempo real (!, ~, ajustes de avance…). Sin efecto en la simulada.
+    virtual void realtime(unsigned char c) { Q_UNUSED(c); }
+
 signals:
     void response(const QString &line, const QString &reply, bool ok);
     void positionChanged();
+    /// Cambió el estado (reposo, trabajando, pausa, alarma) o la conexión.
+    void stateChanged();
+    /// Mensaje de la máquina que no responde a ninguna orden ([MSG:…], alarmas).
+    void message(const QString &text);
 };
 
 /// Máquina simulada sobre sim::VirtualCnc: placa «real» (que puede estar
@@ -50,6 +77,7 @@ public:
     QVector3D workPosition() const override;
     QVector3D workOffset() const override;
     bool inAlarm() const override { return cnc_.alarm(); }
+    bool spindleRunning() const override { return cnc_.spindleOn(); }
 
     /// Monta una herramienta `lengthDelta` mm más larga (negativa = más corta).
     void simulateToolChange(double lengthDelta);

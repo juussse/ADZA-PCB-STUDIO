@@ -84,8 +84,9 @@ QString now()
 // ===========================================================================
 // Pestaña
 // ===========================================================================
-CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, SimulatedMachineLink *link, QWidget *parent)
-    : QWidget(parent), model_(model), machineFn_(std::move(machine)), sim_(link)
+CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, MachineLink *link, QWidget *parent)
+    : QWidget(parent), model_(model), machineFn_(std::move(machine)), sim_(qobject_cast<SimulatedMachineLink *>(link)),
+      link_(link)
 {
     machine_ = machineFn_();
     auto *right = new QVBoxLayout(this);
@@ -112,9 +113,7 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Simulat
         top->addWidget(new QLabel(QStringLiteral("Sonda:")));
         top->addWidget(probe_, 1);
         right->addLayout(top);
-        machineInfo_ = note(QStringLiteral(
-            "<span style='color:#b9770e'><b>Máquina simulada</b> (ensayo): la placa «real» está desplazada, girada, "
-            "inclinada y ondulada a propósito.</span>"));
+        machineInfo_ = note(QString());
         right->addWidget(machineInfo_);
     }
     // --- Métodos -----------------------------------------------------------
@@ -368,7 +367,7 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Simulat
         switch (i) {
         case 0: probe_->setFocus(); break;
         case 1:
-            result_->setText(QStringLiteral("Cero Z: coloque la herramienta sobre el cobre y pulse «Cero Z (continuidad)» en "
+            result_->setText(QStringLiteral("Cero Z: coloque la herramienta sobre el cobre y pulse «Z con sonda» en "
                                             "Mover, o mida el mapa de alturas con la sonda de continuidad (fija el cero en "
                                             "el punto de referencia)."));
             break;
@@ -424,6 +423,7 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Simulat
     for (const auto &p : machine_.probes)
         probe_->addItem(QString::fromStdString(p.name));
     probe_->setCurrentIndex(machine_.activeProbe);
+    refreshMachineInfo();
     resetSimulatedBoard();
     refresh();
 }
@@ -861,7 +861,7 @@ calib::RoutineContext CalibrationPage::context()
 
 bool CalibrationPage::send(const std::string &line)
 {
-    LinkGrblIO io(sim_);
+    LinkGrblIO io(link_);
     const calib::GrblReply r = io.send(line);
     emit logText(QStringLiteral("> %1\n< %2").arg(QString::fromStdString(line), QString::fromStdString(r.text)));
     if (!r.ok)
@@ -878,7 +878,7 @@ void CalibrationPage::jog(double dx, double dy, double dz)
 
 void CalibrationPage::goTo(double x, double y)
 {
-    const QVector3D p = sim_->workPosition();
+    const QVector3D p = link_->workPosition();
     const double safe = std::max(machine_.safeZ, 3.0) + (probe() && probe()->type == machine::ProbeType::Mechanical3D
                                                              ? std::max(0.0, probe()->zOffset)
                                                              : 0.0);
@@ -922,28 +922,34 @@ bool CalibrationPage::zeroZWithContinuity()
         if (p.type == machine::ProbeType::Continuity)
             pc = &p;
     const machine::ProbeConfig probe = pc ? *pc : machine::defaultContinuityProbe();
-    sim_->mountProbe(probe);
+    if (!mountProbe(probe))
+        return false;
     for (const auto &l : machine::grbl::probeZ(probe, std::max(2.0, machine_.safeZ)))
         if (!send(l))
             return false;
     zZero_ = true;
     updateSteps();
     result_->setText(QStringLiteral("Cero Z fijado en la superficie del cobre (X %1, Y %2).")
-                         .arg(num(sim_->workPosition().x()), num(sim_->workPosition().y())));
+                         .arg(num(link_->workPosition().x()), num(link_->workPosition().y())));
     return true;
 }
 
 void CalibrationPage::mountSelectedProbe()
 {
     if (const auto *p = probe()) {
-        sim_->mountProbe(*p);
+        if (!mountProbe(*p))
+            return;
         result_->setText(QStringLiteral("Sonda montada: %1.").arg(QString::fromStdString(p->name)));
     }
 }
 
 void CalibrationPage::mountTool()
 {
-    sim_->mountTool();
+    if (sim_)
+        sim_->mountTool();
+    else if (!popup::question(this, QStringLiteral("Montar la herramienta"),
+                              QStringLiteral("Retire la sonda y monte la herramienta de corte. ¿Está montada?"), true))
+        return;
     result_->setText(QStringLiteral("Herramienta de corte montada: vuelva a fijar el cero Z (en el punto de referencia del "
                                     "mapa, si lo hay)."));
 }
@@ -1067,14 +1073,15 @@ bool CalibrationPage::measureHeightMap()
     }
     if (!confirmStart(QStringLiteral("Mapa de alturas"), false))
         return false;
-    sim_->mountProbe(*probe());
+    if (!mountProbe(*probe()))
+        return false;
     calib::HeightMapParams p;
     const calib::GridSpec g = heightMapGrid();
     p.x0 = g.x0, p.x1 = g.x1, p.y0 = g.y0, p.y1 = g.y1;
     p.nx = g.nx, p.ny = g.ny;
     p.clearance = hClear_->value();
     p.searchBelow = hBelow_->value();
-    LinkGrblIO io(sim_);
+    LinkGrblIO io(link_);
     auto ctx = context();
     ctx.io = &io;
     const auto run = runWithProgress<calib::HeightMapRun>(this, QStringLiteral("Midiendo el mapa de alturas"), ctx,
@@ -1235,7 +1242,7 @@ bool CalibrationPage::assignFiducial(int index)
         popup::info(this, QStringLiteral("Fiduciales"), QStringLiteral("Elija un fiducial de la tabla."));
         return false;
     }
-    const QVector3D p = sim_->workPosition();
+    const QVector3D p = link_->workPosition();
     sc.fiducials[static_cast<size_t>(index)] = {true, p.x(), p.y(), false, 0};
     updateFit(sc);
     commit(sc);
@@ -1254,11 +1261,12 @@ bool CalibrationPage::probeFiducial(int index)
     }
     if (!confirmStart(QStringLiteral("Fiducial %1").arg(index + 1), true))
         return false;
-    sim_->mountProbe(*probe());
+    if (!mountProbe(*probe()))
+        return false;
     auto sc = sideData();
     geo::Point start = calib::predictFiducial(nominal, sc.fiducials, static_cast<size_t>(index));
     // Si el operador ya acercó la sonda al agujero, se parte de ahí
-    const QVector3D here = sim_->workPosition();
+    const QVector3D here = link_->workPosition();
     if (std::hypot(here.x() - start.x, here.y() - start.y) < 4.0)
         start = geo::Point(here.x(), here.y());
     calib::HoleParams hp;
@@ -1266,7 +1274,7 @@ bool CalibrationPage::probeFiducial(int index)
     hp.diameter = model_->calibration().fiducials.diameter;
     hp.towardX = model_->board().stockWidth / 2 - nominal[static_cast<size_t>(index)].x;
     hp.towardY = model_->board().stockHeight / 2 - nominal[static_cast<size_t>(index)].y;
-    LinkGrblIO io(sim_);
+    LinkGrblIO io(link_);
     auto ctx = context();
     ctx.io = &io;
     const auto run = runWithProgress<calib::HoleRun>(this, QStringLiteral("Midiendo el fiducial %1").arg(index + 1), ctx,
@@ -1302,7 +1310,8 @@ bool CalibrationPage::measureEdges()
     machine_ = machineFn_();
     if (!confirmStart(QStringLiteral("Bordes de la placa"), true))
         return false;
-    sim_->mountProbe(*probe());
+    if (!mountProbe(*probe()))
+        return false;
     calib::EdgeSettings s;
     s.cornerX = eX_->value();
     s.cornerY = eY_->value();
@@ -1311,7 +1320,7 @@ bool CalibrationPage::measureEdges()
     s.pointsPerEdge = ePts_->value();
     s.step = eStep_->value();
     s.cornerClearance = eCorner_->value();
-    LinkGrblIO io(sim_);
+    LinkGrblIO io(link_);
     auto ctx = context();
     ctx.io = &io;
     const auto run = runWithProgress<calib::EdgeRun>(this, QStringLiteral("Midiendo los bordes"), ctx,
@@ -1328,8 +1337,51 @@ bool CalibrationPage::measureEdges()
 }
 
 // ---------------------------------------------------------------------------
+bool CalibrationPage::mountProbe(const machine::ProbeConfig &p)
+{
+    if (sim_) {
+        sim_->mountProbe(p);
+        return true;
+    }
+    // Máquina real: lo hace el operador
+    const QString how = p.type == machine::ProbeType::Mechanical3D
+                            ? QStringLiteral("Monte la sonda 3D «%1» en el husillo y conecte su cable.")
+                            : QStringLiteral("Ponga la pinza de la sonda «%1» en la herramienta y el otro cable en el cobre "
+                                             "(o la placa de contacto bajo la punta).");
+    return popup::question(this, QStringLiteral("Sonda"),
+                           how.arg(QString::fromStdString(p.name))
+                               + QStringLiteral("\n\nEl husillo debe estar parado. ¿Está lista?"),
+                           true);
+}
+
+void CalibrationPage::setLink(MachineLink *link)
+{
+    if (!link || link == link_)
+        return;
+    link_ = link;
+    sim_ = qobject_cast<SimulatedMachineLink *>(link);
+    refreshMachineInfo();
+    resetSimulatedBoard();
+    emit overlayChanged();
+}
+
+void CalibrationPage::refreshMachineInfo()
+{
+    if (sim_)
+        machineInfo_->setText(QStringLiteral(
+            "<span style='color:#b9770e'><b>Máquina simulada</b> (ensayo): la placa «real» está desplazada, girada, "
+            "inclinada y ondulada a propósito.</span>"));
+    else
+        machineInfo_->setText(QStringLiteral(
+            "<span style='color:#c0392b'><b>Máquina real</b> (%1): las mediciones mueven la CNC. Compruebe la sonda "
+            "antes de cada medición y tenga a mano el botón de parada.</span>")
+                                  .arg(link_->name().toHtmlEscaped()));
+}
+
 void CalibrationPage::resetSimulatedBoard()
 {
+    if (!sim_)
+        return;
     const auto &b = model_->board();
     sim::VirtualWorld w;
     w.width = b.stockWidth;

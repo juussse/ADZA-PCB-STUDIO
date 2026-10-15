@@ -44,6 +44,8 @@ class ProjectModel;
 class CalibrationPage;
 class JobSender;
 class SimulatedMachineLink;
+class MachineLink;
+class GrblMachineLink;
 class SendJobDialog;
 class SimulationView;
 class ToolChangeDialog;
@@ -69,7 +71,21 @@ public:
     CncPage(ProjectModel *model, MachineFn machine, QWidget *parent = nullptr);
 
     CalibrationPage *calibration() const { return calib_; }
-    SimulatedMachineLink *machineLink() const { return link_; }
+    /// Máquina simulada (siempre existe; activa salvo con GRBL conectado).
+    SimulatedMachineLink *machineLink() const { return simLink_; }
+    /// Máquina con la que se trabaja ahora (simulada o GRBL).
+    MachineLink *activeLink() const { return link_; }
+    GrblMachineLink *grblLink() const { return grbl_; }
+    /// Puerto especial: emulador de GRBL dentro del programa (sin máquina).
+    static constexpr const char *kEmulatorPort = "emulador";
+    /// Conecta con GRBL en `port` (nombre del puerto o kEmulatorPort) y la usa.
+    bool connectMachine(const QString &port);
+    void disconnectMachine();
+    /// Vuelve a la máquina simulada (desconecta la real).
+    void useSimulatedMachine();
+    void refreshPorts();
+    /// Velocidad del emulador (pruebas y ensayos).
+    void setEmulatorTimeScale(double f) { emulatorScale_ = f; }
     JobSender *sender() const { return sender_; }
     SimulationView *visualizer() const { return view_; }
 
@@ -105,11 +121,21 @@ public:
 signals:
     /// «Exportar G-code con correcciones…»
     void exportRequested();
+    /// Desde «Ajustes de GRBL»: copiar velocidades y recorridos de la máquina al perfil.
+    void profileUpdateRequested(const machine::MachineProfile &profile);
+    /// Texto corto para la barra de estado («CNC: En reposo · GRBL 1.1h en COM3»).
+    void machineStatusChanged(const QString &text);
+
+protected:
+    bool eventFilter(QObject *o, QEvent *e) override;
 
 private:
     QWidget *buildCorrections();
     QWidget *buildMachines();
     void refreshMachines();
+    void setActiveLink(MachineLink *link);
+    void compareWithProfile();
+    void openGrblSettings();
     void refreshCorrections();
     void storeCorrections();
     void updateLive();
@@ -122,7 +148,14 @@ private:
 
     ProjectModel *model_;
     MachineFn machineFn_;
-    SimulatedMachineLink *link_;
+    MachineLink *link_ = nullptr;
+    SimulatedMachineLink *simLink_ = nullptr;
+    GrblMachineLink *grbl_ = nullptr;
+    double emulatorScale_ = 1.0;
+    QComboBox *portCombo_ = nullptr;
+    QPushButton *connectBtn_ = nullptr, *settingsBtn_ = nullptr, *homeBtn_ = nullptr;
+    QLabel *connInfo_ = nullptr, *ovLabel_ = nullptr;
+    QWidget *realtimeBox_ = nullptr;
     JobSender *sender_;
     SimulationView *view_;
     CalibrationPage *calib_;

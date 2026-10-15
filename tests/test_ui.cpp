@@ -23,6 +23,8 @@
 #include "ui/PcbViewer.h"
 #include "ui/OperationEditor.h"
 #include "ui/BoardSetupPanel.h"
+#include "ui/GrblSettingsDialog.h"
+#include "services/GrblLink.h"
 #include "services/JobSender.h"
 #include "ui/Render3D.h"
 #include "services/MachineLink.h"
@@ -39,6 +41,7 @@
 #include <QTreeWidget>
 
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QDoubleSpinBox>
 #include <QEventLoop>
 #include <QFile>
@@ -58,6 +61,21 @@
 
 using namespace adza;
 using namespace adza::app;
+
+namespace {
+/// Espera procesando eventos hasta que se cumpla la condición.
+bool QTest_wait(const std::function<bool()> &cond, int ms = 15000)
+{
+    QElapsedTimer t;
+    t.start();
+    while (!cond()) {
+        if (t.elapsed() > ms)
+            return false;
+        QCoreApplication::processEvents(QEventLoop::AllEvents | QEventLoop::WaitForMoreEvents, 10);
+    }
+    return true;
+}
+} // namespace
 
 TEST_CASE("Diálogo de máquinas: editar, validar y guardar")
 {
@@ -1067,7 +1085,7 @@ TEST_CASE("Interfaz 0.7: barra superior, tema azul marino, modo simple, asistent
     cnc->findChild<QPushButton *>("ceroZ")->click();
     CHECK(link->workPosition().z() == doctest::Approx(0.0));
     CHECK(cnc->findChild<QLabel *>("maquinaReal")->text().contains(QString::fromUtf8("Sin conexión")));
-    CHECK(cnc->findChild<QLabel *>("maquinaSimulada")->text().contains("Conectada"));
+    CHECK(cnc->findChild<QLabel *>("maquinaSimulada")->text().contains("Activa"));
     REQUIRE(cnc->findChild<QPushButton *>("conectarMaquina"));
     cnc->findChild<QPushButton *>("conectarMaquina")->click();   // aviso: llega en la Etapa G
     CHECK(cnc->findChild<QLabel *>("resumenCorrecciones")->text().contains("Mapa de alturas"));
@@ -1150,6 +1168,159 @@ TEST_CASE("Interfaz 0.7: barra superior, tema azul marino, modo simple, asistent
     CHECK(w.floatingSection().isEmpty());
 
     w.setExpertMode(true);
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+
+TEST_CASE("Etapa G: conexión con GRBL (emulador) en Dispositivo: mover, ceros, sonda, $$ y envío completo")
+{
+    QTemporaryDir tmp;
+    auto write = [](const QString &f, const char *c) {
+        QFile o(f);
+        REQUIRE(o.open(QIODevice::WriteOnly));
+        o.write(c);
+    };
+    const QString bot = tmp.path() + "/g-B_Cu.gbr", edge = tmp.path() + "/g-Edge_Cuts.gbr", drl = tmp.path() + "/g.drl";
+    write(bot, "%TF.FileFunction,Copper,L2,Bot*%\n%FSLAX26Y26*%\n%MOMM*%\n%ADD10C,2*%\n%ADD11C,0.4*%\nD10*\n"
+               "X8000000Y10000000D03*\nX22000000Y10000000D03*\nD11*\nX8000000Y10000000D02*\nX22000000Y10000000D01*\nM02*\n");
+    write(edge, "%TF.FileFunction,Profile,NP*%\n%FSLAX26Y26*%\n%MOMM*%\n%ADD10C,0.1*%\nD10*\nG01*\nX0Y0D02*\n"
+                "X30000000Y0D01*\nX30000000Y20000000D01*\nX0Y20000000D01*\nX0Y0D01*\nM02*\n");
+    write(drl, "M48\nMETRIC\nT1C0.8\n%\nT1\nX8.0Y10.0\nX22.0Y10.0\nM30\n");
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.show();
+    {
+        QEventLoop loop;
+        QObject::connect(&w, &MainWindow::importFinished, &loop, &QEventLoop::quit);
+        QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+        w.importPaths({bot, edge, drl});
+        loop.exec();
+    }
+    auto *m = w.model();
+    REQUIRE(m->count() == 3);
+    auto b = m->board();
+    geo::BBox d;
+    d.extend(geo::Point(m->designBounds().left(), m->designBounds().top()));
+    d.extend(geo::Point(m->designBounds().right(), m->designBounds().bottom()));
+    b.margin = 6;
+    b.fitStockTo(d);
+    m->setBoard(b);
+    auto *page = w.operationsPage();
+    {
+        QEventLoop loop;
+        QObject::connect(page, &OperationsPage::generationFinished, &loop, &QEventLoop::quit);
+        QTimer::singleShot(20000, &loop, &QEventLoop::quit);
+        REQUIRE(page->createQuickSequence(OperationsPage::QuickPlan::SingleSide, 1) == 3);
+        loop.exec();
+    }
+
+    auto *cnc = w.cncPage();
+    w.showTab(MainWindow::TabCnc);
+    CHECK(cnc->activeLink() == cnc->machineLink());   // al empezar: la máquina simulada
+    // El emulador aparece siempre como puerto
+    auto *ports = cnc->findChild<QComboBox *>("puertoCnc");
+    REQUIRE(ports);
+    CHECK(ports->findData(QString::fromLatin1(CncPage::kEmulatorPort)) >= 0);
+    // Puerto vacío: no hay nada que conectar
+    CHECK_FALSE(cnc->connectMachine(QString()));
+
+    cnc->setEmulatorTimeScale(300);
+    REQUIRE(cnc->connectMachine(QString::fromLatin1(CncPage::kEmulatorPort)));
+    auto *grbl = cnc->grblLink();
+    REQUIRE(grbl);
+    auto *emu = qobject_cast<EmulatorTransport *>(grbl->transport());
+    REQUIRE(emu);
+    CHECK(cnc->activeLink() == grbl);
+    CHECK(w.calibrationPage()->link() == grbl);
+    CHECK(w.calibrationPage()->simulatedMachine() == nullptr);
+    CHECK(cnc->consoleText().contains("Conectado"));
+    CHECK(cnc->findChild<QLabel *>("maquinaReal")->text().contains("En reposo"));
+    CHECK(cnc->findChild<QLabel *>("maquinaSimulada")->text().contains("clic para usarla"));
+    CHECK(cnc->findChild<QPushButton *>("conectarMaquina")->text() == "Desconectar");
+    CHECK_FALSE(cnc->findChild<QWidget *>("tiempoReal")->isHidden());
+    CHECK(cnc->findChild<QLabel *>("estadoCnc")->text().contains("emulador"));
+
+    // Mover con la rejilla (orden $J= y espera a que termine)
+    const QVector3D p0 = grbl->workPosition();
+    cnc->findChild<QPushButton *>("moverXmas")->click();
+    CHECK(grbl->workPosition().x() == doctest::Approx(p0.x() + 1.0f));
+    cnc->findChild<QPushButton *>("moverYmenos")->click();
+    CHECK(grbl->workPosition().y() == doctest::Approx(p0.y() - 1.0f));
+    // Ceros de trabajo
+    w.calibrationPage()->jog(20, 20, 0);
+    cnc->findChild<QPushButton *>("ceroXY")->click();
+    REQUIRE(QTest_wait([&] { return std::abs(grbl->workPosition().x()) < 1e-3 && std::abs(grbl->workPosition().y()) < 1e-3; }));
+    // Cero Z con la sonda de continuidad (con la máquina real se pregunta si la sonda está puesta)
+    while (emu->emulator().cnc().tipGap() > 4.0)
+        w.calibrationPage()->jog(0, 0, -1);
+    popup::lastMessages().clear();
+    REQUIRE(w.calibrationPage()->zeroZWithContinuity());
+    CHECK(grbl->workPosition().z() == doctest::Approx(std::max(2.0, w.machine().safeZ)).epsilon(0.01));
+    CHECK(emu->emulator().cnc().wcoZ() == doctest::Approx(-50.0).epsilon(0.001));
+
+    // Ajustes en marcha
+    cnc->findChild<QPushButton *>("avanceMas")->click();
+    REQUIRE(QTest_wait([&] { return grbl->status().ovFeed == 110; }));
+    cnc->findChild<QPushButton *>("avanceNormal")->click();
+    REQUIRE(QTest_wait([&] { return grbl->status().ovFeed == 100; }));
+
+    // Ajustes $$: escribir con confirmación y copiar al perfil
+    {
+        GrblSettingsDialog dlg(grbl, w.machine());
+        CHECK(dlg.findChild<QTableWidget *>("tablaAjustesGrbl")->rowCount() >= 30);
+        dlg.setPendingValue(112, 444);
+        CHECK(dlg.pendingChanges() == QList<int>({112}));
+        CHECK(dlg.writeChanges() == 1);
+        CHECK(emu->emulator().settings()[112] == doctest::Approx(444));
+        CHECK(dlg.pendingChanges().isEmpty());
+        CHECK(dlg.profileFromMachine().maxFeedZ == doctest::Approx(444));
+        dlg.setPendingValue(112, w.machine().maxFeedZ);   // se deja como estaba
+        CHECK(dlg.writeChanges() == 1);
+    }
+
+    // Envío completo: diálogo de envío, archivos por conteo de caracteres y cambios de herramienta
+    int changes = 0;
+    cnc->setToolChangeHandler([&](ToolChangeDialog &dlg) {
+        ++changes;
+        dlg.raiseToToolChange();
+        dlg.setJogStep(1.0);
+        while (emu->emulator().cnc().tipGap() > 4.0)
+            dlg.jog(0, 0, -dlg.jogStep());
+        CHECK(dlg.probeZ());
+        return dlg.tryContinue();
+    });
+    cnc->setSendDialogHandler([&](SendJobDialog &dlg) {
+        CHECK(dlg.job().machine.contains("GRBL"));
+        dlg.checkAll();
+        dlg.acceptRisk(true);
+        return dlg.canSend();
+    });
+    REQUIRE(cnc->openSendDialog());
+    auto *sender = cnc->sender();
+    const int files = sender->fileCount();
+    REQUIRE(files >= 2);
+    REQUIRE(QTest_wait([&] { return sender->state() == JobSender::State::Finished; }, 60000));
+    CHECK(changes == files - 1);
+    CHECK_FALSE(emu->emulator().rxOverflowed());
+    CHECK(emu->emulator().linesExecuted() > 50);
+    CHECK_FALSE(grbl->inAlarm());
+    CHECK(cnc->consoleText().contains("Trabajo terminado"));
+
+    // Detener a mitad: retención y reinicio sin alarma
+    REQUIRE(cnc->openSendDialog());
+    REQUIRE(QTest_wait([&] { return sender->sentRows() > 10; }));
+    cnc->stopJob();
+    CHECK(sender->state() == JobSender::State::Stopped);
+    REQUIRE(QTest_wait([&] { return grbl->isIdle(); }));
+    CHECK_FALSE(grbl->inAlarm());
+
+    // Volver a la máquina simulada (desconecta)
+    cnc->useSimulatedMachine();
+    CHECK(cnc->activeLink() == cnc->machineLink());
+    CHECK_FALSE(grbl->isConnected());
+    CHECK(w.calibrationPage()->simulatedMachine() == cnc->machineLink());
+    CHECK(cnc->findChild<QWidget *>("tiempoReal")->isHidden());
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }

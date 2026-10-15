@@ -6,6 +6,9 @@
 #include "SendJobDialog.h"
 #include "Theme.h"
 #include "Icons.h"
+#include "GrblSettingsDialog.h"
+#include "services/GrblLink.h"
+#include "grbl/GrblProtocol.h"
 #include "SafetyDialogs.h"
 #include "SimulationView.h"
 #include "ToolChangeDialog.h"
@@ -15,6 +18,7 @@
 #include "services/MachineLink.h"
 #include "services/ProjectModel.h"
 
+#include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QFrame>
@@ -129,7 +133,8 @@ QVariant SenderTableModel::headerData(int section, Qt::Orientation o, int role) 
 CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
     : QWidget(parent), model_(model), machineFn_(std::move(machine))
 {
-    link_ = new SimulatedMachineLink(this);
+    simLink_ = new SimulatedMachineLink(this);
+    link_ = simLink_;
     sender_ = new JobSender(this);
     sender_->setLink(link_);
     calib_ = new CalibrationPage(model_, machineFn_, link_);
@@ -336,6 +341,82 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         machinePos_->setObjectName(QStringLiteral("textoSecundario"));
         theme::markExpert(machinePos_);
         v->addWidget(machinePos_);
+        // Control en tiempo real de GRBL (solo con la máquina conectada)
+        realtimeBox_ = new QWidget;
+        realtimeBox_->setObjectName(QStringLiteral("tiempoReal"));
+        auto *rt = new QVBoxLayout(realtimeBox_);
+        rt->setContentsMargins(0, 4, 0, 0);
+        rt->setSpacing(4);
+        auto *r1 = new QHBoxLayout;
+        auto rtButton = [this](const QString &icon, const QString &text, const QString &name, const QString &tip, auto fn) {
+            auto *b = new QPushButton(icons::icon(icon), text);
+            b->setObjectName(name);
+            b->setToolTip(tip);
+            connect(b, &QPushButton::clicked, this, fn);
+            return b;
+        };
+        r1->addWidget(rtButton(QStringLiteral("pause"), QStringLiteral("Retener"), QStringLiteral("retenerAvance"),
+                               QStringLiteral("Retención de avance (!): la máquina frena y se detiene sin perder la posición"),
+                               [this] {
+                                   if (sender_->state() == JobSender::State::Running)
+                                       sender_->pause();
+                                   else if (link_)
+                                       link_->realtime('!');
+                               }));
+        r1->addWidget(rtButton(QStringLiteral("play"), QStringLiteral("Reanudar"), QStringLiteral("reanudarCiclo"),
+                               QStringLiteral("Reanudar (~) tras una retención"), [this] {
+                                   if (sender_->state() == JobSender::State::Paused)
+                                       sender_->resume();
+                                   else if (link_)
+                                       link_->realtime('~');
+                               }));
+        auto *reset = rtButton(QStringLiteral("stop"), QStringLiteral("Reiniciar"), QStringLiteral("reiniciarGrbl"),
+                               QStringLiteral("Reinicio de GRBL (Ctrl-X). Si la máquina se mueve, primero frena."),
+                               [this] {
+                                   if (sender_->busy())
+                                       stopJob();
+                                   else if (link_)
+                                       link_->stopMotion();
+                               });
+        reset->setIcon(icons::icon(QStringLiteral("stop"), QColor(192, 57, 43)));
+        r1->addWidget(reset);
+        rt->addLayout(r1);
+        auto *r2 = new QHBoxLayout;
+        r2->setSpacing(3);
+        auto ov = [this, r2](const QString &label, unsigned char minus, unsigned char reset100, unsigned char plus,
+                             const QString &name) {
+            auto *l = new QLabel(label);
+            r2->addWidget(l);
+            const struct {
+                const char *t;
+                unsigned char c;
+                const char *suffix;
+            } bs[] = {{"−10", minus, "Menos"}, {"100", reset100, "Normal"}, {"+10", plus, "Mas"}};
+            for (const auto &b : bs) {
+                auto *pb = new QPushButton(QString::fromUtf8(b.t));
+                pb->setObjectName(name + QString::fromLatin1(b.suffix));
+                pb->setFixedWidth(46);
+                pb->setStyleSheet(QStringLiteral("padding: 3px 1px;"));
+                const unsigned char c = b.c;
+                connect(pb, &QPushButton::clicked, this, [this, c] {
+                    if (link_)
+                        link_->realtime(c);
+                });
+                r2->addWidget(pb);
+            }
+            r2->addSpacing(6);
+        };
+        ov(QStringLiteral("Avance"), grbl::kFeedOvMinus10, grbl::kFeedOv100, grbl::kFeedOvPlus10, QStringLiteral("avance"));
+        ov(QStringLiteral("Husillo"), grbl::kSpindleOvMinus10, grbl::kSpindleOv100, grbl::kSpindleOvPlus10,
+           QStringLiteral("husillo"));
+        r2->addStretch();
+        rt->addLayout(r2);
+        ovLabel_ = new QLabel;
+        ovLabel_->setObjectName(QStringLiteral("ajustesEnMarcha"));
+        ovLabel_->setTextFormat(Qt::RichText);
+        rt->addWidget(ovLabel_);
+        realtimeBox_->setVisible(false);
+        v->addWidget(realtimeBox_);
         right->addWidget(g);
     }
     {
@@ -381,6 +462,7 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
             b->setObjectName(QString::fromLatin1(zr.name));
             b->setToolTip(QString::fromUtf8(zr.tip));
             b->setMinimumWidth(52);
+            b->setMinimumHeight(30);
             const bool x = zr.x, y = zr.y, z = zr.z;
             connect(b, &QPushButton::clicked, this, [this, x, y, z] { setWorkZero(x, y, z); });
             zg->addWidget(b, zi / 2, zi % 2);
@@ -389,6 +471,23 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         col->addLayout(zg);
         add(QStringLiteral("Z con sonda"), [this] { calib_->zeroZWithContinuity(); });
         add(QStringLiteral("Desbloquear ($X)"), [this] { sendConsole(QStringLiteral("$X")); });
+        homeBtn_ = new QPushButton(icons::icon(QStringLiteral("home")), QStringLiteral("Origen ($H)"));
+        homeBtn_->setObjectName(QStringLiteral("buscarOrigen"));
+        homeBtn_->setToolTip(QStringLiteral("Búsqueda de origen con los finales de carrera ($H)"));
+        homeBtn_->setVisible(false);
+        connect(homeBtn_, &QPushButton::clicked, this, [this] {
+            if (sender_->busy() || !link_)
+                return;
+            if (!popup::question(this, QStringLiteral("Buscar el origen"),
+                                 QStringLiteral("La máquina se moverá hasta los finales de carrera. Retire la herramienta "
+                                                "de la placa y compruebe que nada estorba. ¿Continuar?"),
+                                 true))
+                return;
+            QString reply;
+            if (!link_->sendSync(QStringLiteral("$H"), &reply, 120000))
+                popup::warning(this, QStringLiteral("Buscar el origen"), reply);
+        });
+        col->addWidget(homeBtn_);
         add(QStringLiteral("Montar la sonda"), [this] { calib_->mountSelectedProbe(); }, true);
         add(QStringLiteral("Montar la herramienta"), [this] { calib_->mountTool(); }, true);
         col->addStretch();
@@ -490,12 +589,11 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
     split->setSizes({250, 900, 560});
 
     // --- Conexiones ------------------------------------------------------------
-    connect(link_, &MachineLink::positionChanged, this, &CncPage::updateLive);
-    connect(link_, &MachineLink::response, this, [this](const QString &line, const QString &reply, bool ok) {
-        if (sender_->busy() && !consoleProgram_->isChecked() && ok)
-            return;
-        appendConsole(QStringLiteral("> %1\n< %2").arg(line, reply));
-    });
+    {
+        MachineLink *l = link_;
+        link_ = nullptr;
+        setActiveLink(l);   // conecta las señales de la máquina activa
+    }
     connect(sender_, &JobSender::progress, this, &CncPage::updateLive);
     connect(sender_, &JobSender::stateChanged, this, &CncPage::updateState);
     connect(sender_, &JobSender::fileFinished, this, &CncPage::onFileFinished);
@@ -556,18 +654,19 @@ QWidget *CncPage::buildMachines()
     auto *w = new QWidget;
     w->setObjectName(QStringLiteral("columnaMaquinas"));
     w->setAttribute(Qt::WA_StyledBackground, true);
-    w->setMinimumWidth(230);
-    w->setMaximumWidth(300);
+    w->setMinimumWidth(240);
+    w->setMaximumWidth(310);
     auto *v = new QVBoxLayout(w);
     v->setContentsMargins(12, 12, 12, 12);
     v->setSpacing(8);
     auto *title = new QLabel(QStringLiteral("MÁQUINAS"));
     title->setObjectName(QStringLiteral("tituloTarjeta"));
     v->addWidget(title);
-    auto card = [v](const QString &name, const QString &obj) {
+    auto card = [v](const QString &obj) {
         auto *f = new QFrame;
         f->setObjectName(QStringLiteral("tarjetaMaquina"));
         f->setProperty("activa", false);
+        f->setCursor(Qt::PointingHandCursor);
         auto *fl = new QHBoxLayout(f);
         fl->setContentsMargins(10, 8, 10, 8);
         auto *ic = new QLabel;
@@ -576,27 +675,49 @@ QWidget *CncPage::buildMachines()
         txt->setObjectName(obj);
         txt->setTextFormat(Qt::RichText);
         txt->setWordWrap(true);
-        txt->setText(name);
         fl->addWidget(ic, 0, Qt::AlignTop);
         fl->addWidget(txt, 1);
         v->addWidget(f);
         return f;
     };
-    auto *sim = card(QString(), QStringLiteral("maquinaSimulada"));
-    sim->setProperty("activa", true);
-    auto *real = card(QString(), QStringLiteral("maquinaReal"));
+    auto *sim = card(QStringLiteral("maquinaSimulada"));
+    sim->setToolTip(QStringLiteral("Usar la máquina simulada (ensayo sin la CNC)"));
+    auto *real = card(QStringLiteral("maquinaReal"));
     machineCards_ = {sim, real};
-    auto *connectBtn = new QPushButton(icons::icon(QStringLiteral("plug"), Qt::white), QStringLiteral("Conectar"));
-    connectBtn->setObjectName(QStringLiteral("conectarMaquina"));
-    theme::setRole(connectBtn, theme::Role::Primary);
-    connectBtn->setToolTip(QStringLiteral("Conectar con la máquina real por USB (Etapa G)"));
-    v->addWidget(connectBtn);
-    connect(connectBtn, &QPushButton::clicked, this, [this] {
-        popup::info(this, QStringLiteral("Conectar"),
-                    QStringLiteral("La conexión con la máquina real por el puerto serie llega en la Etapa G.\n\n"
-                                   "Mientras tanto, esta pestaña trabaja con la máquina simulada: puede ensayar la "
-                                   "calibración, los ceros de trabajo y el envío completo sin riesgo."));
+    sim->installEventFilter(this);
+
+    // Puerto y conexión
+    auto *portRow = new QHBoxLayout;
+    portCombo_ = new QComboBox;
+    portCombo_->setObjectName(QStringLiteral("puertoCnc"));
+    portCombo_->setToolTip(QStringLiteral("Puerto serie de la CNC (los adaptadores CH340, FTDI o Arduino van primero)"));
+    auto *refresh = new QPushButton(icons::icon(QStringLiteral("refresh")), QString());
+    refresh->setToolTip(QStringLiteral("Volver a buscar puertos"));
+    refresh->setFixedWidth(36);
+    portRow->addWidget(portCombo_, 1);
+    portRow->addWidget(refresh);
+    v->addLayout(portRow);
+    connectBtn_ = new QPushButton(icons::icon(QStringLiteral("plug"), Qt::white), QStringLiteral("Conectar"));
+    connectBtn_->setObjectName(QStringLiteral("conectarMaquina"));
+    theme::setRole(connectBtn_, theme::Role::Primary);
+    v->addWidget(connectBtn_);
+    connInfo_ = new QLabel;
+    connInfo_->setObjectName(QStringLiteral("textoSecundario"));
+    connInfo_->setWordWrap(true);
+    connInfo_->setTextFormat(Qt::RichText);
+    v->addWidget(connInfo_);
+    settingsBtn_ = new QPushButton(icons::icon(QStringLiteral("cog")), QStringLiteral("Ajustes de GRBL ($$)…"));
+    settingsBtn_->setObjectName(QStringLiteral("ajustesGrbl"));
+    v->addWidget(settingsBtn_);
+    connect(refresh, &QPushButton::clicked, this, &CncPage::refreshPorts);
+    connect(connectBtn_, &QPushButton::clicked, this, [this] {
+        if (grbl_ && grbl_->isConnected())
+            disconnectMachine();
+        else
+            connectMachine(portCombo_->currentData().toString());
     });
+    connect(settingsBtn_, &QPushButton::clicked, this, &CncPage::openGrblSettings);
+
     v->addSpacing(8);
     auto *ct = new QLabel(QStringLiteral("CORRECCIONES"));
     ct->setObjectName(QStringLiteral("tituloTarjeta"));
@@ -610,8 +731,150 @@ QWidget *CncPage::buildMachines()
     connect(review, &QPushButton::clicked, this, [this] { panelTabs_->setCurrentIndex(2); });
     v->addWidget(review);
     v->addStretch(1);
-    refreshMachines();
+    refreshPorts();
     return w;
+}
+
+bool CncPage::eventFilter(QObject *o, QEvent *e)
+{
+    if (!machineCards_.isEmpty() && o == machineCards_.front() && e->type() == QEvent::MouseButtonRelease) {
+        useSimulatedMachine();
+        return true;
+    }
+    return QWidget::eventFilter(o, e);
+}
+
+void CncPage::refreshPorts()
+{
+    const QString current = portCombo_->currentData().toString();
+    portCombo_->clear();
+    for (const auto &p : availableSerialPorts())
+        portCombo_->addItem(p.description.isEmpty() ? p.name : QStringLiteral("%1 — %2").arg(p.name, p.description), p.name);
+    if (portCombo_->count() == 0)
+        portCombo_->addItem(serialPortSupported() ? QStringLiteral("(no hay puertos serie)")
+                                                  : QStringLiteral("(sin Qt Serial Port)"),
+                            QString());
+    portCombo_->addItem(QStringLiteral("Emulador GRBL (sin máquina)"), QString::fromLatin1(kEmulatorPort));
+    const int i = portCombo_->findData(current);
+    portCombo_->setCurrentIndex(i >= 0 ? i : 0);
+}
+
+bool CncPage::connectMachine(const QString &port)
+{
+    if (sender_->busy()) {
+        popup::info(this, QStringLiteral("Conectar"), QStringLiteral("Hay un envío en curso: deténgalo antes de cambiar de máquina."));
+        return false;
+    }
+    if (port.isEmpty()) {
+        popup::warning(this, QStringLiteral("Conectar"),
+                       serialPortSupported()
+                           ? QStringLiteral("No hay ningún puerto serie. Conecte la CNC por USB, encienda la máquina y pulse "
+                                            "el botón de actualizar puertos.")
+                           : QStringLiteral("Este programa se compiló sin Qt Serial Port: instálelo con el Qt Maintenance "
+                                            "Tool (Additional Libraries → Qt Serial Port) y vuelva a compilar. Mientras "
+                                            "tanto puede ensayar con el «Emulador GRBL»."));
+        return false;
+    }
+    if (grbl_) {
+        // Un enlace por conexión: el anterior se descarta
+        if (link_ == grbl_)
+            setActiveLink(simLink_);
+        grbl_->disconnectMachine();
+        grbl_->deleteLater();
+        grbl_ = nullptr;
+    }
+    const auto m = machineFn_();
+    GrblTransport *t = nullptr;
+    if (port == QLatin1String(kEmulatorPort)) {
+        auto *e = new EmulatorTransport(m);
+        e->setTimeScale(emulatorScale_);
+        t = e;
+    } else {
+        t = new SerialTransport(port, m.baudRate);
+    }
+    grbl_ = new GrblMachineLink(t, this);
+    connect(grbl_, &GrblMachineLink::connectionChanged, this, [this](bool on) {
+        if (!on)
+            appendConsole(QStringLiteral("** Desconectado de la máquina."));
+        updateState();
+    });
+    connect(grbl_, &GrblMachineLink::alarmRaised, this, [this](int code, const QString &text) {
+        appendConsole(QStringLiteral("** ALARMA %1: %2").arg(code).arg(text));
+    });
+    appendConsole(QStringLiteral("** Conectando con %1…").arg(t->description()));
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    setActiveLink(grbl_);   // las respuestas de la conexión ($$, $#) ya salen en la consola
+    const bool ok = grbl_->connectMachine();
+    QApplication::restoreOverrideCursor();
+    if (!ok) {
+        const QString why = grbl_->lastError();
+        appendConsole(QStringLiteral("** No se pudo conectar: %1").arg(why));
+        setActiveLink(simLink_);
+        grbl_->deleteLater();
+        grbl_ = nullptr;
+        updateState();
+        popup::warning(this, QStringLiteral("Conectar"), why);
+        return false;
+    }
+    appendConsole(QStringLiteral("** Conectado: %1").arg(grbl_->name()));
+    if (const int pi = portCombo_->findData(port); pi >= 0)
+        portCombo_->setCurrentIndex(pi);
+    compareWithProfile();
+    updateState();
+    if (grbl_->inAlarm())
+        popup::info(this, QStringLiteral("Máquina bloqueada"),
+                    QStringLiteral("GRBL arrancó bloqueado (alarma). Si la máquina tiene finales de carrera, busque el "
+                                   "origen con «Origen ($H)»; si no, compruebe que nada estorba y desbloquee con «Desbloquear "
+                                   "($X)»."));
+    return true;
+}
+
+void CncPage::disconnectMachine()
+{
+    if (!grbl_)
+        return;
+    if (sender_->busy()) {
+        popup::info(this, QStringLiteral("Desconectar"), QStringLiteral("Hay un envío en curso: deténgalo antes de desconectar."));
+        return;
+    }
+    grbl_->disconnectMachine();
+    updateState();
+}
+
+void CncPage::useSimulatedMachine()
+{
+    if (link_ == simLink_)
+        return;
+    if (sender_->busy()) {
+        popup::info(this, QStringLiteral("Máquina simulada"), QStringLiteral("Hay un envío en curso: deténgalo antes de cambiar de máquina."));
+        return;
+    }
+    if (grbl_ && grbl_->isConnected())
+        grbl_->disconnectMachine();
+    setActiveLink(simLink_);
+}
+
+void CncPage::setActiveLink(MachineLink *link)
+{
+    if (!link)
+        return;
+    if (link_)
+        disconnect(link_, nullptr, this, nullptr);
+    link_ = link;
+    sender_->setLink(link_);
+    calib_->setLink(link_);
+    view_->setLive(true);
+    connect(link_, &MachineLink::positionChanged, this, &CncPage::updateLive);
+    connect(link_, &MachineLink::stateChanged, this, &CncPage::updateState);
+    connect(link_, &MachineLink::response, this, [this](const QString &line, const QString &reply, bool ok) {
+        if (sender_->busy() && !consoleProgram_->isChecked() && ok)
+            return;
+        appendConsole(QStringLiteral("> %1\n< %2").arg(line, reply));
+    });
+    connect(link_, &MachineLink::message, this, [this](const QString &m) { appendConsole(QStringLiteral("<< %1").arg(m)); });
+    // El jog se hace sobre la máquina activa (CalibrationPage) y el visualizador sigue su posición
+    updateLive();
+    updateState();
 }
 
 void CncPage::refreshMachines()
@@ -619,13 +882,86 @@ void CncPage::refreshMachines()
     if (machineCards_.size() < 2)
         return;
     const auto m = machineFn_();
+    const bool real = grbl_ && link_ == grbl_;
+    const bool connected = grbl_ && grbl_->isConnected();
     if (auto *l = findChild<QLabel *>(QStringLiteral("maquinaSimulada")))
-        l->setText(QStringLiteral("<b>Máquina simulada</b><br><span style='color:#1E8449'>Conectada</span>"
-                                  " <span style='color:gray'>· ensayo</span>"));
-    if (auto *l = findChild<QLabel *>(QStringLiteral("maquinaReal")))
-        l->setText(QStringLiteral("<b>%1</b><br><span style='color:gray'>Sin conexión · %2 baudios</span>")
-                       .arg(QString::fromStdString(m.name).toHtmlEscaped())
-                       .arg(m.baudRate));
+        l->setText(real ? QStringLiteral("<b>Máquina simulada</b><br><span style='color:gray'>Disponible · clic para usarla</span>")
+                        : QStringLiteral("<b>Máquina simulada</b><br><span style='color:#1E8449'>Activa</span>"
+                                         " <span style='color:gray'>· ensayo</span>"));
+    if (auto *l = findChild<QLabel *>(QStringLiteral("maquinaReal"))) {
+        QString st;
+        if (connected)
+            st = QStringLiteral("<span style='color:%1'>%2</span> <span style='color:gray'>· GRBL %3%4</span>")
+                     .arg(grbl_->inAlarm() ? QStringLiteral("#C0392B") : QStringLiteral("#1E8449"), grbl_->stateText(),
+                          grbl_->version(), grbl_->isEmulated() ? QStringLiteral(" (emulador)") : QString());
+        else
+            st = QStringLiteral("<span style='color:gray'>Sin conexión · %1 baudios</span>").arg(m.baudRate);
+        l->setText(QStringLiteral("<b>%1</b><br>%2").arg(QString::fromStdString(m.name).toHtmlEscaped(), st));
+    }
+    for (int i = 0; i < 2; ++i) {
+        const bool active = (i == 0) != real;
+        if (machineCards_[i]->property("activa").toBool() != active) {
+            machineCards_[i]->setProperty("activa", active);
+            machineCards_[i]->style()->unpolish(machineCards_[i]);
+            machineCards_[i]->style()->polish(machineCards_[i]);
+        }
+    }
+    emit machineStatusChanged(real && connected ? QStringLiteral("CNC: %1 · %2").arg(grbl_->stateText(), grbl_->name())
+                              : real            ? QStringLiteral("CNC: sin conexión")
+                                                : QStringLiteral("CNC: sin conexión (máquina simulada activa)"));
+    connectBtn_->setText(connected ? QStringLiteral("Desconectar") : QStringLiteral("Conectar"));
+    connectBtn_->setToolTip(connected ? QStringLiteral("Cerrar la conexión con la máquina")
+                                      : QStringLiteral("Conectar con la CNC por el puerto elegido"));
+    portCombo_->setEnabled(!connected);
+    speed_->setEnabled(!real);   // la velocidad de ensayo solo vale para la máquina simulada
+    settingsBtn_->setEnabled(connected);
+    connInfo_->setText(connected ? grbl_->name().toHtmlEscaped()
+                       : serialPortSupported()
+                           ? QStringLiteral("Elija el puerto de la CNC y pulse Conectar.")
+                           : QStringLiteral("<span style='color:#b9770e'>Compilado sin Qt Serial Port: solo la máquina "
+                                            "simulada y el emulador.</span>"));
+    if (realtimeBox_)
+        realtimeBox_->setVisible(real && connected);
+    if (homeBtn_)
+        homeBtn_->setVisible(real && connected && grbl_->settings().count(22) && grbl_->settings().at(22) > 0.5);
+    if (real && connected && ovLabel_) {
+        const auto &s = grbl_->status();
+        ovLabel_->setText(QStringLiteral("Avance <b>%1 %</b> · Husillo <b>%2 %</b> · Rápidos <b>%3 %</b>")
+                              .arg(s.ovFeed)
+                              .arg(s.ovSpindle)
+                              .arg(s.ovRapid));
+    }
+}
+
+void CncPage::compareWithProfile()
+{
+    if (!grbl_ || !grbl_->isConnected())
+        return;
+    const auto m = machineFn_();
+    const auto &st = grbl_->settings();
+    QStringList diff;
+    auto check = [&](int id, double profile, const QString &what) {
+        const auto it = st.find(id);
+        if (it != st.end() && std::abs(it->second - profile) > std::max(0.5, std::abs(profile) * 0.02))
+            diff << QStringLiteral("%1: perfil %2, máquina $%3=%4").arg(what).arg(profile).arg(id).arg(it->second);
+    };
+    check(110, m.maxFeedXY, QStringLiteral("velocidad máx. X"));
+    check(112, m.maxFeedZ, QStringLiteral("velocidad máx. Z"));
+    check(130, m.travelX, QStringLiteral("recorrido X"));
+    check(131, m.travelY, QStringLiteral("recorrido Y"));
+    check(30, m.spindleMaxRpm, QStringLiteral("husillo máx."));
+    if (!diff.isEmpty())
+        appendConsole(QStringLiteral("** Aviso: el perfil «%1» no coincide con la máquina (%2). Revíselo en «Ajustes de GRBL».")
+                          .arg(QString::fromStdString(m.name), diff.join(QStringLiteral("; "))));
+}
+
+void CncPage::openGrblSettings()
+{
+    if (!grbl_ || !grbl_->isConnected())
+        return;
+    GrblSettingsDialog dlg(grbl_, machineFn_(), this);
+    connect(&dlg, &GrblSettingsDialog::profileUpdateRequested, this, &CncPage::profileUpdateRequested);
+    dlg.exec();
 }
 
 void CncPage::setSimulationSpeed(double f)
@@ -754,7 +1090,12 @@ bool CncPage::startJob()
 
 bool CncPage::beginFile(int index)
 {
-    link_->mountTool();   // máquina simulada: la sonda 3D no corta
+    if (link_ == simLink_)
+        simLink_->mountTool();   // máquina simulada: la sonda 3D no corta
+    if (!link_->isSimulated() && !link_->isConnected()) {
+        popup::warning(this, QStringLiteral("Enviar"), QStringLiteral("La máquina no está conectada."));
+        return false;
+    }
     appendConsole(QStringLiteral("** Enviando %1").arg(QString::fromStdString(sender_->file(index).name)));
     return sender_->startFile(index);
 }
@@ -763,6 +1104,11 @@ bool CncPage::openSendDialog()
 {
     if (sender_->busy()) {
         popup::info(this, QStringLiteral("Enviar a la CNC"), QStringLiteral("Ya se está enviando un trabajo: páuselo o deténgalo antes."));
+        return false;
+    }
+    if (!link_->isSimulated() && !link_->isConnected()) {
+        popup::warning(this, QStringLiteral("Enviar a la CNC"),
+                       QStringLiteral("La máquina no está conectada: conéctela en la columna Máquinas o use la máquina simulada."));
         return false;
     }
     if (link_->inAlarm()) {
@@ -781,7 +1127,8 @@ bool CncPage::openSendDialog()
     job.source = source_;
     job.files = sender_->files();
     job.project = projectJob_;
-    job.machine = QString::fromStdString(machineFn_().name);
+    job.machine = link_->isSimulated() ? QString::fromStdString(machineFn_().name)
+                                       : QStringLiteral("%1 — %2").arg(QString::fromStdString(machineFn_().name), link_->name());
     job.simulated = link_->isSimulated();
     SendJobDialog dlg(model_, job, [this](SendJobDialog::Job &j) {
         if (!loadProjectJob())
@@ -832,7 +1179,8 @@ void CncPage::onFileFinished(int index)
     }
     const auto &nf = sender_->file(index + 1);
     if (nf.toolChange)
-        link_->simulateToolChange(((index + 1) % 2) ? 1.37 : -0.84);   // otra longitud de herramienta
+        if (link_ == simLink_)
+            simLink_->simulateToolChange(((index + 1) % 2) ? 1.37 : -0.84);   // otra longitud de herramienta
     ToolChangeDialog dlg(nf, machineFn_(), link_, this);
     bool go;
     if (popup::automaticAnswers())
@@ -867,7 +1215,7 @@ void CncPage::updateLive()
     } else {
         const QVector3D p = link_->workPosition();
         pos = {p.x(), p.y(), p.z()};
-        on = link_->cnc().spindleOn();
+        on = link_->spindleRunning();
     }
     view_->setLivePosition(pos, done, on);
     const QVector3D w = link_->workPosition(), o = link_->workOffset();
@@ -923,13 +1271,29 @@ void CncPage::updateState()
     case JobSender::State::Error: bg = QStringLiteral("#FBE0DD"); fg = QStringLiteral("#B3261E"); break;
     default: break;
     }
+    QString machineState;
+    if (!link_->isSimulated()) {
+        machineState = link_->stateText();
+        if (!link_->isConnected()) {
+            st = QStringLiteral("Sin conexión");
+            bg = QStringLiteral("#EEF0F3");
+            fg = QStringLiteral("#5B6475");
+        } else if (!sender_->busy() && sender_->state() != JobSender::State::Error) {
+            st = machineState;   // lo que dice GRBL: En reposo, Moviendo a mano, En pausa…
+        }
+    }
     if (link_->inAlarm()) {
         st = QStringLiteral("ALARMA: desbloquee con $X");
         bg = QStringLiteral("#FBE0DD");
         fg = QStringLiteral("#B3261E");
     }
-    state_->setText(QStringLiteral("<b>%1</b> &nbsp; <span style='background:%2; color:%3; font-weight:700'>&nbsp;%4&nbsp;</span>")
-                        .arg(link_->isSimulated() ? QStringLiteral("Máquina simulada") : link_->name(), bg, fg, st));
+    state_->setText(QStringLiteral("<b>%1</b> &nbsp; <span style='background:%2; color:%3; font-weight:700'>&nbsp;%4&nbsp;</span>%5")
+                        .arg(link_->isSimulated() ? QStringLiteral("Máquina simulada")
+                                                  : QStringLiteral("CNC") + (grbl_ && grbl_->isEmulated() ? QStringLiteral(" (emulador)") : QString()),
+                             bg, fg, st,
+                             !link_->isSimulated() && sender_->busy()
+                                 ? QStringLiteral(" <span style='color:gray'>· GRBL: %1</span>").arg(machineState)
+                                 : QString()));
     const bool busy = sender_->busy();
     btnSend_->setEnabled(!busy && sender_->fileCount() > 0);
     btnPause_->setEnabled(busy);

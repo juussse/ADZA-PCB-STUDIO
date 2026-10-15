@@ -84,6 +84,8 @@ public:
     SimulationPage *simulationPage() const { return simPage_; }
     CalibrationPage *calibrationPage() const;
     CncPage *cncPage() const { return cncPage_; }
+    /// Perfil de la máquina activa.
+    const machine::MachineProfile &machine() const { return machine_; }
 
 signals:
     void importFinished();

@@ -82,24 +82,36 @@ void SimulatedMachineLink::send(const QString &line)
     emit positionChanged();
 }
 
-calib::GrblReply LinkGrblIO::send(const std::string &line)
+bool MachineLink::sendSync(const QString &line, QString *reply, int timeoutMs)
 {
-    calib::GrblReply r;
-    bool got = false;
-    const auto conn = QObject::connect(link_, &MachineLink::response, [&](const QString &, const QString &reply, bool ok) {
+    Q_UNUSED(timeoutMs);
+    // Implementación para enlaces que responden dentro de send() (la máquina simulada)
+    bool got = false, okResult = false;
+    QString text;
+    const auto conn = QObject::connect(this, &MachineLink::response, [&](const QString &, const QString &r, bool ok) {
         if (got)
             return;
         got = true;
-        r.ok = ok;
-        r.text = reply.toStdString();
+        okResult = ok;
+        text = r;
     });
-    link_->send(QString::fromStdString(line));
+    send(line);
     QObject::disconnect(conn);
-    if (!got) {
-        r.ok = false;
+    if (!got)
+        text = QStringLiteral("sin respuesta de la máquina");
+    if (reply)
+        *reply = text;
+    return got && okResult;
+}
+
+calib::GrblReply LinkGrblIO::send(const std::string &line)
+{
+    calib::GrblReply r;
+    QString text;
+    r.ok = link_->sendSync(QString::fromStdString(line), &text);
+    r.text = text.toStdString();
+    if (!r.ok && text.isEmpty())
         r.text = "sin respuesta de la máquina";
-        return r;
-    }
     double x, y, z;
     bool contact;
     if (calib::parsePrb(r.text, x, y, z, contact)) {

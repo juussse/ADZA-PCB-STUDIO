@@ -41,8 +41,12 @@ class CalibrationPage : public QWidget {
     Q_OBJECT
 public:
     using MachineFn = std::function<machine::MachineProfile()>;
-    CalibrationPage(ProjectModel *model, MachineFn machine, SimulatedMachineLink *link, QWidget *parent = nullptr);
+    CalibrationPage(ProjectModel *model, MachineFn machine, MachineLink *link, QWidget *parent = nullptr);
+    /// Cambia la máquina (simulada o GRBL real) con la que se mide.
+    void setLink(MachineLink *link);
+    MachineLink *link() const { return link_; }
 
+    /// Máquina simulada activa (nula con GRBL real).
     SimulatedMachineLink *simulatedMachine() const { return sim_; }
     /// Dibuja las mediciones (placa real simulada, malla del mapa de alturas,
     /// fiduciales, bordes, placa estimada) sobre el visualizador.
@@ -131,7 +135,11 @@ private:
     ProjectModel *model_;
     MachineFn machineFn_;
     machine::MachineProfile machine_;
-    SimulatedMachineLink *sim_;
+    SimulatedMachineLink *sim_ = nullptr;
+    MachineLink *link_ = nullptr;
+    /// Monta la sonda: en la simulada, al momento; con la máquina real, se pide al operador.
+    bool mountProbe(const machine::ProbeConfig &probe);
+    void refreshMachineInfo();
     bool updating_ = false;
     int selectedFiducial_ = -1;
     geo::Point prediction_{0.0, 0.0};

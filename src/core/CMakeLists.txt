@@ -21,6 +21,9 @@ add_library(adza_core STATIC
     calib/Calibration.h            calib/Calibration.cpp
     calib/ProbeRoutines.h          calib/ProbeRoutines.cpp
     calib/GcodeCorrector.h         calib/GcodeCorrector.cpp
+    grbl/GrblProtocol.h            grbl/GrblProtocol.cpp
+    grbl/GrblStreamer.h            grbl/GrblStreamer.cpp
+    grbl/GrblEmulator.h            grbl/GrblEmulator.cpp
 )
 target_include_directories(adza_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(adza_core PUBLIC clipper2)

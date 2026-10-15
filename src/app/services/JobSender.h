@@ -8,8 +8,12 @@
 //   con error, y la respuesta de GRBL. Un error o una alarma detiene el envío.
 // * Con la máquina SIMULADA las líneas salen al ritmo del planificador (con un
 //   factor de velocidad) y la posición mostrada es la ordenada por el
-//   programa en ese instante. En la Etapa G, con GRBL real, el ritmo lo darán
-//   las respuestas «ok» y la posición, los informes de estado.
+//   programa en ese instante.
+// * Con GRBL (Etapa G) las líneas salen por conteo de caracteres: tantas como
+//   quepan en el búfer de 128 bytes; cada «ok» deja sitio para la siguiente.
+//   La posición es la que informa la máquina y el archivo termina cuando todo
+//   está confirmado y la máquina vuelve al reposo. La pausa es la retención
+//   de avance de GRBL y «Detener» frena, espera y reinicia sin perder pasos.
 #pragma once
 
 #include "cam/GrblPost.h"
@@ -90,6 +94,7 @@ signals:
 private:
     void buildRows();
     void tick();
+    void tickReal(double dt);
     void onResponse(const QString &line, const QString &reply, bool ok);
     void setState(State s);
 
@@ -104,6 +109,7 @@ private:
     int next_ = 0;                     ///< siguiente fila por enviar
     std::deque<int> waiting_;          ///< filas enviadas esperando respuesta
     double clock_ = 0, speed_ = 1;
+    quint64 doneSerial_ = 0;           ///< informe de estado a partir del cual vale «en reposo» (GRBL real)
     State state_ = State::Idle;
     QString error_;
     QTimer timer_;

@@ -61,12 +61,16 @@ ToolChangeDialog::ToolChangeDialog(const cam::GcodeFile &next, const machine::Ma
     status_->setWordWrap(true);
     status_->setTextFormat(Qt::RichText);
     if (!connected)
-        status_->setText(QStringLiteral("<span style='color:#b9770e'><b>Sin conexión con la CNC</b> (la conexión llega en "
-                                        "la Etapa G). Haga el cambio y el cero Z con su programa de envío y pulse "
+        status_->setText(QStringLiteral("<span style='color:#b9770e'><b>Sin conexión con la CNC</b>: conéctela en "
+                                        "Dispositivo o haga el cambio y el cero Z con su programa de envío y pulse "
                                         "«Continuar» cuando esté listo.</span>"));
     else if (link_->isSimulated())
         status_->setText(QStringLiteral("<span style='color:#1f6fb2'><b>Máquina simulada</b>: los botones funcionan igual "
                                         "que con la CNC real, pero nada se mueve.</span>"));
+    else
+        status_->setText(QStringLiteral("<span style='color:#c0392b'><b>Máquina real</b> (%1): los botones mueven la CNC. "
+                                        "Tenga a mano el botón de parada.</span>")
+                             .arg(link_->name().toHtmlEscaped()));
     v->addWidget(status_);
 
     // --- 1. Mover -------------------------------------------------------------
@@ -249,10 +253,10 @@ void ToolChangeDialog::sendAll(const std::vector<std::string> &lines, bool *ok)
             all = false;
             break;
         }
-        lastOk_ = true;
-        link_->send(QString::fromStdString(l));
-        // Enlace simulado: la respuesta llega dentro de send(). El enlace serie
-        // de la Etapa G esperará cada «ok» antes de seguir.
+        // Cada orden espera su respuesta (y el final del movimiento con GRBL real)
+        QString reply;
+        lastOk_ = link_->sendSync(QString::fromStdString(l), &reply);
+        lastReply_ = reply;
         if (!lastOk_) {
             all = false;
             break;

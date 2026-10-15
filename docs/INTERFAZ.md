@@ -78,8 +78,8 @@ se guardan en la configuración.
 **Dispositivo** (máquinas de D2, distribución y consola de D1)
 
 * Columna izquierda **Máquinas**: la máquina simulada (conectada, para ensayar) y el
-  perfil activo (sin conexión), botón **Conectar** — avisa de que la conexión real llega
-  en la Etapa G; no se simula una conexión que no existe — y el resumen de correcciones.
+  perfil activo, con el selector de puerto, **Conectar** (desde la 0.8.0, conexión real con
+  GRBL; ver `docs/ETAPA_G.md`), **Ajustes de GRBL ($$)** y el resumen de correcciones.
 * Centro: visualizador y programa con botones de icono. Derecha: Estado, Mover y las
   pestañas Consola (oscura, con botón de enviar), Calibración y Correcciones.
 * Botones nuevos de **cero de trabajo** en la posición actual: **X0**, **Y0**, **XY0** y
@@ -130,8 +130,7 @@ y contorno abajo.
 ## Pendiente / ideas para las siguientes iteraciones
 
 * Miniatura del trabajo en el diálogo de envío (ahora solo texto).
-* Selector de máquina real en el diálogo de envío (llega con la conexión, Etapa G).
-* Ajustes en marcha de avance y husillo (overrides de GRBL), cámara: Etapa G.
+* Cámara.
 * Panel de mensajes: decidir si se oculta en modo simple.
 
 ## Capturas de verificación

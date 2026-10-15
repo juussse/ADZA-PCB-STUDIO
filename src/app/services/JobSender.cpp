@@ -3,6 +3,8 @@
 
 #include "MachineLink.h"
 
+#include <QVector3D>
+
 #include <algorithm>
 #include <sstream>
 
@@ -116,6 +118,13 @@ bool JobSender::startFile(int i)
     current_ = i;
     buildRows();
     error_.clear();
+    doneSerial_ = 0;
+    if (!link_->isSimulated() && !link_->isIdle()) {
+        error_ = QStringLiteral("La máquina no está en reposo (%1): no se empieza el archivo.").arg(link_->stateText());
+        setState(State::Error);
+        emit stopped(error_);
+        return false;
+    }
     setState(State::Running);
     wall_.start();
     timer_.start();
@@ -127,9 +136,12 @@ void JobSender::pause()
 {
     if (state_ != State::Running)
         return;
-    timer_.stop();
-    if (link_ && !link_->isSimulated())
-        link_->send(QStringLiteral("!"));   // retención de avance (tiempo real)
+    if (link_ && !link_->isSimulated()) {
+        // GRBL real: retención de avance; el envío sigue llenando el búfer (no se mueve)
+        link_->realtime('!');
+    } else {
+        timer_.stop();
+    }
     setState(State::Paused);
 }
 
@@ -138,7 +150,7 @@ void JobSender::resume()
     if (state_ != State::Paused)
         return;
     if (link_ && !link_->isSimulated())
-        link_->send(QStringLiteral("~"));
+        link_->realtime('~');
     setState(State::Running);
     wall_.start();
     timer_.start();
@@ -149,11 +161,12 @@ void JobSender::stop()
     if (!busy())
         return;
     timer_.stop();
-    if (link_)
-        link_->send(link_->isSimulated() ? QStringLiteral("M5") : QString(QChar(0x18)));   // parar husillo / reinicio
+    const int line = next_ > 0 ? rows_[static_cast<size_t>(next_ - 1)].line : 0;
     setState(State::Stopped);
-    emit stopped(QStringLiteral("Envío detenido por el usuario en la línea %1.")
-                     .arg(next_ > 0 ? rows_[static_cast<size_t>(next_ - 1)].line : 0));
+    // Simulada: parar el husillo. GRBL: retención, esperar a que pare y reiniciar (sin perder la posición)
+    if (link_)
+        link_->stopMotion();
+    emit stopped(QStringLiteral("Envío detenido por el usuario en la línea %1.").arg(line));
 }
 
 double JobSender::total() const
@@ -163,6 +176,10 @@ double JobSender::total() const
 
 cam::Point3 JobSender::position() const
 {
+    if (link_ && !link_->isSimulated()) {
+        const QVector3D p = link_->workPosition();   // la posición real que informa GRBL
+        return {p.x(), p.y(), p.z()};
+    }
     if (current_ < 0 || progs_[static_cast<size_t>(current_)]->moves.empty())
         return {};
     return progs_[static_cast<size_t>(current_)]->positionAt(std::min(clock_, total()));
@@ -184,6 +201,8 @@ size_t JobSender::completedMoves() const
 
 bool JobSender::spindleOn() const
 {
+    if (link_ && !link_->isSimulated())
+        return link_->spindleRunning();
     if (current_ < 0 || !busy())
         return false;
     const auto &p = *progs_[static_cast<size_t>(current_)];
@@ -197,9 +216,13 @@ bool JobSender::spindleOn() const
 
 void JobSender::tick()
 {
-    if (state_ != State::Running)
+    if (state_ != State::Running && !(state_ == State::Paused && link_ && !link_->isSimulated()))
         return;
     const double dt = wall_.restart() / 1000.0;
+    if (link_ && !link_->isSimulated()) {
+        tickReal(dt);
+        return;
+    }
     clock_ += dt * speed_;
     // Envía todo lo que ya debería haber empezado
     while (state_ == State::Running && next_ < static_cast<int>(rows_.size()) && rowStart_[static_cast<size_t>(next_)] <= clock_) {
@@ -213,6 +236,38 @@ void JobSender::tick()
     if (state_ == State::Running && next_ >= static_cast<int>(rows_.size()) && waiting_.empty() && clock_ >= total()) {
         timer_.stop();
         clock_ = total();
+        setState(current_ + 1 < fileCount() ? State::FileDone : State::Finished);
+        emit progress();
+        emit fileFinished(current_);
+    }
+}
+
+void JobSender::tickReal(double dt)
+{
+    // El reloj solo avanza mientras la máquina trabaja (no en pausa)
+    if (state_ == State::Running)
+        clock_ = std::min(clock_ + dt, std::max(total(), clock_));
+    // Conteo de caracteres: tantas líneas como quepan en el búfer de GRBL
+    while (busy() && next_ < static_cast<int>(rows_.size())
+           && link_->canAccept(static_cast<int>(rows_[static_cast<size_t>(next_)].text.size()))) {
+        const int r = next_++;
+        rows_[static_cast<size_t>(r)].state = SenderRow::Sent;
+        waiting_.push_back(r);
+        emit rowChanged(r);
+        link_->send(rows_[static_cast<size_t>(r)].text);
+        if (!busy())
+            return;   // un error o una alarma detuvo el envío
+    }
+    emit progress();
+    if (state_ != State::Running || next_ < static_cast<int>(rows_.size()) || !waiting_.empty())
+        return;
+    // Todo confirmado: falta que la máquina termine los movimientos planificados
+    if (doneSerial_ == 0)
+        doneSerial_ = link_->statusSerial() + 1;
+    if (link_->statusSerial() > doneSerial_ && link_->isIdle()) {
+        timer_.stop();
+        clock_ = std::max(clock_, total());
+        doneSerial_ = 0;
         setState(current_ + 1 < fileCount() ? State::FileDone : State::Finished);
         emit progress();
         emit fileFinished(current_);
