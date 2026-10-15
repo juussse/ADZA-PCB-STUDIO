@@ -12,6 +12,7 @@ add_library(adza_app_services STATIC
     services/MachineLink.h          services/MachineLink.cpp
     services/JobSender.h            services/JobSender.cpp
     services/GrblLink.h             services/GrblLink.cpp
+    services/JogController.h        services/JogController.cpp
 )
 target_include_directories(adza_app_services PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(adza_app_services PUBLIC adza_core miniz Qt6::Core Qt6::Gui)
@@ -51,6 +52,7 @@ add_library(adza_app_ui STATIC
     ui/SendJobDialog.h         ui/SendJobDialog.cpp
     ui/Icons.h                 ui/Icons.cpp
     ui/GrblSettingsDialog.h    ui/GrblSettingsDialog.cpp
+    ui/JogKeysDialog.h         ui/JogKeysDialog.cpp
 )
 target_link_libraries(adza_app_ui PUBLIC adza_app_services Qt6::Widgets Qt6::Concurrent)
 target_compile_definitions(adza_app_ui PRIVATE ADZA_VERSION="${PROJECT_VERSION}")

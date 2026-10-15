@@ -8,6 +8,7 @@
 #include "machine/GrblCommands.h"
 #include "services/GrblLink.h"
 #include "services/JobSender.h"
+#include "services/JogController.h"
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -279,7 +280,60 @@ TEST_CASE("Enlace GRBL: detener sin perder la posición, alarma y error durante 
         REQUIRE(waitFor([&] { return sender.state() == JobSender::State::Error; }, 10000));
         CHECK(why.contains("error:22"));
         CHECK(why.contains("Línea 3"));
+        // Tras un error se frena y se vacía el búfer de GRBL: nada más se ejecuta
+        REQUIRE(waitFor([&] { return r.link.isIdle(); }, 5000));
+        CHECK_FALSE(r.link.inAlarm());
+        CHECK(r.link.pendingLines() == 0);
     }
+}
+
+
+TEST_CASE("Movimiento continuo: se mueve mientras se mantiene y para al soltar")
+{
+    Rig r(1.0);   // tiempo real: se mide cuánto se mueve
+    REQUIRE(r.link.connectMachine());
+    JogController jog;
+    jog.setLink(&r.link);
+    const float x0 = r.link.workPosition().x();
+    jog.move({1, 0, 0}, 600, 300);   // 10 mm/s
+    CHECK(jog.active());
+    int maxBlocks = 0;
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < 1000) {
+        maxBlocks = std::max(maxBlocks, static_cast<int>(r.emu->emulator().plannerBlocks()));
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+    }
+    REQUIRE(waitFor([&] { return r.link.workPosition().x() > x0 + 5.0f; }, 2000));
+    CHECK(maxBlocks <= 5);   // nunca más de ~0,3 s de movimiento por delante
+    CHECK(r.link.status().state == grbl::MachineState::Jog);
+    jog.stop();
+    CHECK_FALSE(jog.active());
+    REQUIRE(waitFor([&] { return r.link.status().state == grbl::MachineState::Idle; }, 2000));
+    double mx, my, mz;
+    r.emu->emulator().machinePosition(mx, my, mz);
+    const double stopped = mx;
+    waitFor([] { return false; }, 400);
+    r.emu->emulator().machinePosition(mx, my, mz);
+    CHECK(mx == doctest::Approx(stopped));      // soltar = parar: no sigue
+    CHECK(stopped - x0 < 16.0);                  // ~1 s a 10 mm/s, sin pasos de más
+    CHECK(r.emu->emulator().plannerBlocks() == 0);
+
+    // Diagonal y Z
+    jog.move({0, 1, 1}, 600, 300);
+    waitFor([] { return false; }, 300);
+    jog.stop();
+    REQUIRE(waitFor([&] { return r.link.isIdle(); }, 2000));
+    CHECK(r.link.workPosition().y() > 0.5f);
+    CHECK(r.link.workPosition().z() > 10.2f);
+
+    // Fuera del recorrido (límites por software): GRBL rechaza el paso y se detiene con aviso
+    r.emu->emulator().settings()[20] = 1;
+    QString why;
+    QObject::connect(&jog, &JogController::interrupted, [&](const QString &w) { why = w; });
+    jog.move({1, 0, 0}, 600, 300);   // X de máquina ya positiva → error:15
+    REQUIRE(waitFor([&] { return !jog.active(); }, 3000));
+    CHECK(why.contains("error:15"));
 }
 
 #ifdef ADZA_TEST_PTY

@@ -67,6 +67,31 @@ planificar, retención, reinicio, alarmas, `$$`, sonda), para ensayar sin la CNC
 | Consola | Cualquier orden de GRBL. `?` muestra el informe de estado. Los errores y alarmas salen con su explicación en español. |
 | Ajustes de GRBL ($$) | Tabla con la descripción de cada ajuste y el valor del perfil. Se editan con doble clic y se escriben con confirmación. **Copiar al perfil** lleva velocidades, aceleraciones, recorridos y husillo al perfil de máquina. |
 
+## Mover con el teclado (mantener = mover, soltar = parar)
+
+En **Dispositivo → Mover**, el botón **Teclado** activa el movimiento con el teclado y
+**Teclas…** (también en *Máquina → Teclas de movimiento…*) permite elegir una tecla para
+cada dirección y los avances.
+
+* Por defecto: flechas ← → para X, ↑ ↓ para Y, Re Pág / Av Pág para Z; 600 mm/min en
+  X Y y 300 mm/min en Z (nunca más que el máximo del perfil). Con **Mayús** pulsada, al
+  25 % para acercarse con precisión.
+* Mientras la tecla está pulsada la máquina se mueve. Al soltarla se manda «cancelar
+  movimiento manual» (0x85) y GRBL frena al momento. Dos teclas a la vez mueven en
+  diagonal. La repetición automática del teclado no cuenta.
+* Seguridad:
+  * se envían pasos cortos (0,1 s de recorrido) sin ir nunca más de unos 0,3 s por
+    delante de la máquina. Si el programa se cuelga o se pierde el cable, la máquina
+    se para sola enseguida;
+  * se detiene al cambiar de pestaña, al pasar a otra ventana o aplicación, con un
+    error de GRBL (p. ej. «error:15», fuera del recorrido), con una alarma o al
+    desconectar;
+  * no actúa con un programa en curso, fuera de Dispositivo ni mientras se escribe en
+    un campo de texto (por ejemplo, la consola);
+  * soltar una tecla siempre detiene el movimiento, aunque el foco haya cambiado;
+  * el botón **Teclado** empieza desactivado y se recuerda su último estado.
+* Funciona igual con la máquina simulada, el emulador y la CNC real.
+
 ## Envío del programa
 
 **Enviar…** abre el mismo diálogo que con la máquina simulada (correcciones, avisos y
@@ -136,6 +161,6 @@ hace el ciclo completo.
 ## Pendiente
 
 * Probar con la Genmitsu 3020-PRO MAX V2 real (velocidad, saludo, `$10`, finales de carrera).
-* Movimiento continuo mientras se mantiene pulsado un botón (ahora va por pasos).
+* Movimiento continuo también con los botones de la rejilla (ahora van por pasos; el continuo es con el teclado).
 * Comprobar, antes de enviar, que el trabajo cabe en el recorrido de la máquina con el
   cero actual (cuando hay búsqueda de origen y límites por software).

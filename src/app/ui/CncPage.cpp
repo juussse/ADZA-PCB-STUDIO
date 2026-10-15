@@ -7,6 +7,8 @@
 #include "Theme.h"
 #include "Icons.h"
 #include "GrblSettingsDialog.h"
+#include "JogKeysDialog.h"
+#include "services/JogController.h"
 #include "services/GrblLink.h"
 #include "grbl/GrblProtocol.h"
 #include "SafetyDialogs.h"
@@ -19,6 +21,11 @@
 #include "services/ProjectModel.h"
 
 #include <QApplication>
+#include <QAbstractSpinBox>
+#include <QGuiApplication>
+#include <QKeyEvent>
+#include <QKeySequenceEdit>
+#include <QSettings>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QFrame>
@@ -135,6 +142,13 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
 {
     simLink_ = new SimulatedMachineLink(this);
     link_ = simLink_;
+    jog_ = new JogController(this);
+    jog_->setLink(link_);
+    keys_ = JogKeys::load();
+    connect(jog_, &JogController::interrupted, this, [this](const QString &why) {
+        pressed_.clear();
+        appendConsole(QStringLiteral("** Movimiento con el teclado detenido: %1").arg(why));
+    });
     sender_ = new JobSender(this);
     sender_->setLink(link_);
     calib_ = new CalibrationPage(model_, machineFn_, link_);
@@ -425,11 +439,19 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         auto *h = new QHBoxLayout;
         auto *pad = new JogPad;
         connect(pad, &JogPad::jog, this, [this](int dx, int dy) {
+            if (sender_->busy())
+                return;   // no se mueve a mano con un programa en curso
             const double st = step_->value();
             calib_->jog(dx * st, dy * st, 0);
         });
-        connect(pad, &JogPad::home, this, [this] { calib_->goTo(0, 0); });
-        connect(pad, &JogPad::jogZ, this, [this](int dz) { calib_->jog(0, 0, dz * step_->value()); });
+        connect(pad, &JogPad::home, this, [this] {
+            if (!sender_->busy())
+                calib_->goTo(0, 0);
+        });
+        connect(pad, &JogPad::jogZ, this, [this](int dz) {
+            if (!sender_->busy())
+                calib_->jog(0, 0, dz * step_->value());
+        });
         h->addWidget(pad, 3);
         auto *col = new QVBoxLayout;
         col->setSpacing(4);
@@ -520,6 +542,24 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         theme::markExpert(step_);
         steps->addStretch();
         v->addLayout(steps);
+        // Movimiento con el teclado: mantener pulsada = mover, soltar = parar
+        auto *kb = new QHBoxLayout;
+        keyboardBtn_ = new QPushButton(icons::icon(QStringLiteral("move")), QStringLiteral("Teclado"));
+        keyboardBtn_->setObjectName(QStringLiteral("moverConTeclado"));
+        keyboardBtn_->setCheckable(true);
+        keyboardBtn_->setToolTip(QStringLiteral("Mover la máquina mientras se mantiene pulsada una tecla (se detiene al "
+                                                "soltarla). Solo en esta pestaña y sin programa en curso."));
+        auto *keysBtn = new QPushButton(icons::icon(QStringLiteral("cog")), QStringLiteral("Teclas…"));
+        keysBtn->setObjectName(QStringLiteral("configurarTeclas"));
+        keysInfo_ = new QLabel;
+        keysInfo_->setObjectName(QStringLiteral("textoSecundario"));
+        keysInfo_->setWordWrap(true);
+        kb->addWidget(keyboardBtn_);
+        kb->addWidget(keysBtn);
+        kb->addWidget(keysInfo_, 1);
+        v->addLayout(kb);
+        connect(keyboardBtn_, &QPushButton::toggled, this, [this](bool on) { setKeyboardJog(on); });
+        connect(keysBtn, &QPushButton::clicked, this, &CncPage::openJogKeysDialog);
         right->addWidget(g);
     }
     auto *tabs = new QTabWidget;
@@ -615,6 +655,9 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
     pushJobToView();
     updateState();
     updateLive();
+    // Teclas de movimiento: se escuchan en toda la aplicación, pero solo actúan en esta pestaña
+    qApp->installEventFilter(this);
+    setKeyboardJog(QSettings().value(QStringLiteral("teclado/activo"), false).toBool());
 }
 
 // ---------------------------------------------------------------------------
@@ -737,11 +780,136 @@ QWidget *CncPage::buildMachines()
 
 bool CncPage::eventFilter(QObject *o, QEvent *e)
 {
+    // Al perder el foco la ventana o la aplicación: se suelta todo (nunca queda moviéndose)
+    if (jog_ && jog_->active()
+        && (e->type() == QEvent::ApplicationDeactivate || e->type() == QEvent::WindowDeactivate
+            || (e->type() == QEvent::ApplicationStateChange && QGuiApplication::applicationState() != Qt::ApplicationActive))) {
+        releaseKeys();
+    }
+    if (keyboardJog_ && (e->type() == QEvent::KeyPress || e->type() == QEvent::KeyRelease)) {
+        if (handleJogKey(static_cast<QKeyEvent *>(e)))
+            return true;
+    }
     if (!machineCards_.isEmpty() && o == machineCards_.front() && e->type() == QEvent::MouseButtonRelease) {
         useSimulatedMachine();
         return true;
     }
     return QWidget::eventFilter(o, e);
+}
+
+bool CncPage::handleJogKey(QKeyEvent *ke)
+{
+    const int axis = keys_.axisOf(ke->key());
+    if (ke->key() == Qt::Key_Shift && jog_->active()) {
+        // Cambia de velocidad al pulsar o soltar Mayús con el movimiento en curso
+        slow_ = ke->type() == QEvent::KeyPress;
+        applyJog();
+        return false;
+    }
+    if (axis < 0)
+        return false;
+    // Soltar una tecla que estaba moviendo la máquina vale siempre, esté donde esté el foco
+    if (ke->type() == QEvent::KeyRelease && !ke->isAutoRepeat() && pressed_.contains(axis)) {
+        pressed_.remove(axis);
+        applyJog();
+        return true;
+    }
+    // Solo en Dispositivo, con la ventana activa y sin escribir en un campo de texto
+    if (!isVisible() || !window()->isActiveWindow())
+        return false;
+    if (QWidget *f = QApplication::focusWidget()) {
+        if (qobject_cast<QLineEdit *>(f) || qobject_cast<QAbstractSpinBox *>(f) || qobject_cast<QKeySequenceEdit *>(f)
+            || (qobject_cast<QPlainTextEdit *>(f) && !static_cast<QPlainTextEdit *>(f)->isReadOnly())
+            || (qobject_cast<QComboBox *>(f) && static_cast<QComboBox *>(f)->isEditable()))
+            return false;
+    }
+    if (ke->isAutoRepeat())
+        return true;   // la repetición del teclado no cuenta: se mueve mientras está pulsada
+    if (ke->type() == QEvent::KeyPress) {
+        if (sender_->busy())
+            return true;
+        pressed_.insert(axis);
+        slow_ = ke->modifiers() & Qt::ShiftModifier;
+    } else {
+        pressed_.remove(axis);
+    }
+    applyJog();
+    return true;
+}
+
+void CncPage::applyJog()
+{
+    QVector3D dir;
+    for (int a : pressed_)
+        dir += JogKeys::direction(a);
+    if (dir.isNull()) {
+        jog_->stop();
+        return;
+    }
+    const double f = slow_ && keys_.shiftSlow ? 0.25 : 1.0;
+    const auto m = machineFn_();
+    jog_->move(dir, std::min(keys_.feedXY, m.maxFeedXY) * f, std::min(keys_.feedZ, m.maxFeedZ) * f);
+}
+
+void CncPage::releaseKeys()
+{
+    pressed_.clear();
+    jog_->stop();
+}
+
+void CncPage::setKeyboardJog(bool on)
+{
+    if (!on)
+        releaseKeys();
+    keyboardJog_ = on;
+    if (keyboardBtn_->isChecked() != on)
+        keyboardBtn_->setChecked(on);
+    QSettings().setValue(QStringLiteral("teclado/activo"), on);
+    refreshKeysInfo();
+}
+
+void CncPage::setJogKeys(const JogKeys &k)
+{
+    releaseKeys();
+    keys_ = k;
+    keys_.save();
+    refreshKeysInfo();
+}
+
+void CncPage::refreshKeysInfo()
+{
+    if (!keysInfo_)
+        return;
+    auto n = [this](int a) {
+        switch (keys_.keys[a]) {
+        case Qt::Key_Right: return QStringLiteral("→");
+        case Qt::Key_Left: return QStringLiteral("←");
+        case Qt::Key_Up: return QStringLiteral("↑");
+        case Qt::Key_Down: return QStringLiteral("↓");
+        case Qt::Key_PageUp: return QStringLiteral("RePág");
+        case Qt::Key_PageDown: return QStringLiteral("AvPág");
+        default: return JogKeysDialog::keyName(keys_.keys[a]);
+        }
+    };
+    keysInfo_->setText(keyboardJog_ ? QStringLiteral("X %1 %2 · Y %3 %4 · Z %5 %6")
+                                          .arg(n(JogKeys::XPlus), n(JogKeys::XMinus), n(JogKeys::YPlus), n(JogKeys::YMinus),
+                                               n(JogKeys::ZPlus), n(JogKeys::ZMinus))
+                                    : QStringLiteral("Desactivado"));
+}
+
+void CncPage::openJogKeysDialog()
+{
+    releaseKeys();
+    const auto m = machineFn_();
+    JogKeysDialog dlg(keys_, m.maxFeedXY, m.maxFeedZ, this);
+    if (dlg.exec() == QDialog::Accepted)
+        setJogKeys(dlg.keys());
+}
+
+void CncPage::hideEvent(QHideEvent *e)
+{
+    releaseKeys();   // al cambiar de pestaña no sigue moviéndose
+    QWidget::hideEvent(e);
 }
 
 void CncPage::refreshPorts()
@@ -863,6 +1031,7 @@ void CncPage::setActiveLink(MachineLink *link)
     link_ = link;
     sender_->setLink(link_);
     calib_->setLink(link_);
+    jog_->setLink(link_);
     view_->setLive(true);
     connect(link_, &MachineLink::positionChanged, this, &CncPage::updateLive);
     connect(link_, &MachineLink::stateChanged, this, &CncPage::updateState);

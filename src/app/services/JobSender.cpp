@@ -3,6 +3,7 @@
 
 #include "MachineLink.h"
 
+#include <QPointer>
 #include <QVector3D>
 
 #include <algorithm>
@@ -290,6 +291,15 @@ void JobSender::onResponse(const QString &line, const QString &reply, bool ok)
         timer_.stop();
         error_ = QStringLiteral("Línea %1 «%2»: %3").arg(row.line).arg(row.text, reply);
         setState(State::Error);
+        // GRBL real: las líneas que ya estaban en su búfer se ejecutarían igual. Se frena
+        // y se vacía (retención + reinicio) en cuanto termine este aviso.
+        if (link_ && !link_->isSimulated() && !link_->inAlarm() && link_->isConnected()) {
+            QPointer<MachineLink> l(link_);
+            QTimer::singleShot(0, this, [l] {
+                if (l)
+                    l->stopMotion();
+            });
+        }
         emit stopped(error_);
     }
 }

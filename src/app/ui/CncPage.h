@@ -15,6 +15,9 @@
 
 #include "calib/Calibration.h"
 #include "machine/MachineProfile.h"
+#include "services/JogController.h"
+
+#include <QSet>
 
 #include <QAbstractTableModel>
 #include <QWidget>
@@ -33,6 +36,8 @@ class QPushButton;
 class QRadioButton;
 class QTabWidget;
 class QTableView;
+class QKeyEvent;
+class QHideEvent;
 
 namespace adza::cam {
 struct GcodeFile;
@@ -84,6 +89,13 @@ public:
     /// Vuelve a la máquina simulada (desconecta la real).
     void useSimulatedMachine();
     void refreshPorts();
+    /// Movimiento con el teclado (mantener = mover, soltar = parar).
+    void setKeyboardJog(bool on);
+    bool keyboardJog() const { return keyboardJog_; }
+    void setJogKeys(const JogKeys &k);
+    const JogKeys &jogKeys() const { return keys_; }
+    void openJogKeysDialog();
+    JogController *jogController() const { return jog_; }
     /// Velocidad del emulador (pruebas y ensayos).
     void setEmulatorTimeScale(double f) { emulatorScale_ = f; }
     JobSender *sender() const { return sender_; }
@@ -128,6 +140,7 @@ signals:
 
 protected:
     bool eventFilter(QObject *o, QEvent *e) override;
+    void hideEvent(QHideEvent *e) override;
 
 private:
     QWidget *buildCorrections();
@@ -136,6 +149,10 @@ private:
     void setActiveLink(MachineLink *link);
     void compareWithProfile();
     void openGrblSettings();
+    bool handleJogKey(QKeyEvent *ke);
+    void applyJog();
+    void releaseKeys();
+    void refreshKeysInfo();
     void refreshCorrections();
     void storeCorrections();
     void updateLive();
@@ -156,6 +173,12 @@ private:
     QPushButton *connectBtn_ = nullptr, *settingsBtn_ = nullptr, *homeBtn_ = nullptr;
     QLabel *connInfo_ = nullptr, *ovLabel_ = nullptr;
     QWidget *realtimeBox_ = nullptr;
+    JogController *jog_ = nullptr;
+    JogKeys keys_;
+    QSet<int> pressed_;
+    bool slow_ = false, keyboardJog_ = false;
+    QPushButton *keyboardBtn_ = nullptr;
+    QLabel *keysInfo_ = nullptr;
     JobSender *sender_;
     SimulationView *view_;
     CalibrationPage *calib_;

@@ -24,6 +24,9 @@
 #include "ui/OperationEditor.h"
 #include "ui/BoardSetupPanel.h"
 #include "ui/GrblSettingsDialog.h"
+#include "ui/JogKeysDialog.h"
+#include <QKeyEvent>
+#include <QKeySequenceEdit>
 #include "services/GrblLink.h"
 #include "services/JobSender.h"
 #include "ui/Render3D.h"
@@ -1322,6 +1325,90 @@ TEST_CASE("Etapa G: conexión con GRBL (emulador) en Dispositivo: mover, ceros, 
     CHECK(w.calibrationPage()->simulatedMachine() == cnc->machineLink());
     CHECK(cnc->findChild<QWidget *>("tiempoReal")->isHidden());
     m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+
+TEST_CASE("Teclas de movimiento: mantener pulsada mueve, soltar para; configuración")
+{
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.show();
+    w.activateWindow();
+    w.showTab(MainWindow::TabCnc);
+    auto *cnc = w.cncPage();
+    auto *link = cnc->machineLink();
+    // Configuración: teclas repetidas no se aceptan
+    {
+        JogKeysDialog dlg(cnc->jogKeys(), 1000, 500);
+        CHECK(dlg.validationError().isEmpty());
+        dlg.setKey(JogKeys::XMinus, Qt::Key_Right);
+        CHECK(dlg.validationError().contains("repetida"));
+        dlg.setKey(JogKeys::XMinus, Qt::Key_A);
+        CHECK(dlg.validationError().isEmpty());
+        CHECK(dlg.keys().keys[JogKeys::XMinus] == Qt::Key_A);
+        CHECK(JogKeysDialog::keyName(Qt::Key_PageUp) == "Re Pág");
+    }
+    JogKeys k;   // por defecto: flechas y Re Pág / Av Pág
+    k.feedXY = 600;
+    cnc->setJogKeys(k);
+
+    auto press = [&](int key, QEvent::Type type, bool repeat = false) {
+        QKeyEvent e(type, key, Qt::NoModifier, QString(), repeat);
+        QWidget *target = QApplication::focusWidget() ? QApplication::focusWidget() : cnc;
+        QApplication::sendEvent(target, &e);
+    };
+    // Desactivado: las flechas no mueven
+    cnc->setKeyboardJog(false);
+    QVector3D p0 = link->workPosition();
+    press(Qt::Key_Right, QEvent::KeyPress);
+    QTest_wait([] { return false; }, 200);
+    press(Qt::Key_Right, QEvent::KeyRelease);
+    CHECK(link->workPosition().x() == doctest::Approx(p0.x()));
+
+    cnc->setKeyboardJog(true);
+    CHECK(cnc->findChild<QPushButton *>("moverConTeclado")->isChecked());
+    cnc->setFocus();
+    p0 = link->workPosition();
+    press(Qt::Key_Right, QEvent::KeyPress);
+    CHECK(cnc->jogController()->active());
+    QTest_wait([] { return false; }, 300);
+    press(Qt::Key_Right, QEvent::KeyPress, true);   // repetición del teclado: no cuenta
+    QTest_wait([] { return false; }, 200);
+    press(Qt::Key_Right, QEvent::KeyRelease);
+    CHECK_FALSE(cnc->jogController()->active());
+    const float x1 = link->workPosition().x();
+    CHECK(x1 > p0.x() + 2.0f);                       // ~0,5 s a 10 mm/s
+    QTest_wait([] { return false; }, 200);
+    CHECK(link->workPosition().x() == doctest::Approx(x1));   // soltar = parar
+
+    // Dos teclas: diagonal; al soltar una sigue con la otra
+    press(Qt::Key_Up, QEvent::KeyPress);
+    press(Qt::Key_PageUp, QEvent::KeyPress);
+    QTest_wait([] { return false; }, 200);
+    CHECK(cnc->jogController()->direction() == QVector3D(0, 1, 1));
+    press(Qt::Key_PageUp, QEvent::KeyRelease);
+    CHECK(cnc->jogController()->direction() == QVector3D(0, 1, 0));
+    press(Qt::Key_Up, QEvent::KeyRelease);
+    CHECK_FALSE(cnc->jogController()->active());
+
+    // Escribiendo en la consola, las flechas son del campo de texto
+    auto *console = cnc->findChild<QLineEdit *>("ordenConsola");
+    console->setFocus();
+    p0 = link->workPosition();
+    press(Qt::Key_Left, QEvent::KeyPress);
+    CHECK_FALSE(cnc->jogController()->active());
+    press(Qt::Key_Left, QEvent::KeyRelease);
+    CHECK(link->workPosition().x() == doctest::Approx(p0.x()));
+
+    // Cambiar de pestaña con una tecla pulsada: se detiene
+    cnc->setFocus();
+    press(Qt::Key_Left, QEvent::KeyPress);
+    CHECK(cnc->jogController()->active());
+    w.showTab(MainWindow::TabPrepare);
+    CHECK_FALSE(cnc->jogController()->active());
+    press(Qt::Key_Left, QEvent::KeyRelease);
+    cnc->setKeyboardJog(false);
     popup::setAutomaticAnswers(false);
 }
 

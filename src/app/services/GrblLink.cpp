@@ -695,20 +695,20 @@ void GrblMachineLink::safeStop(int timeoutMs)
     if (!connected_)
         return;
     using S = grbl::MachineState;
-    if (status_.state == S::Jog) {
+    // El último informe puede ser anterior al movimiento: siempre se retiene (en
+    // reposo GRBL lo ignora) y se espera a un informe nuevo que diga que está quieta.
+    if (status_.state == S::Jog)
         jogCancel();
-    } else if (busy()) {
-        // Frenar sin perder pasos y, ya parada, vaciar con un reinicio
+    else
         feedHold();
-        const quint64 s0 = statusSerial_;
-        waitUntil(
-            [this, s0] {
-                return !connected_ || (statusSerial_ > s0
-                                       && ((status_.state == S::Hold && status_.subState == 0) || status_.state == S::Idle
-                                           || status_.state == S::Alarm));
-            },
-            timeoutMs, [this] { poll(); });
-    }
+    const quint64 s0 = statusSerial_;
+    waitUntil(
+        [this, s0] {
+            return !connected_ || (statusSerial_ > s0 + 1
+                                   && ((status_.state == S::Hold && status_.subState == 0) || status_.state == S::Idle
+                                       || status_.state == S::Alarm));
+        },
+        timeoutMs, [this] { poll(); });
     expectReset_ = true;
     softReset();
     waitUntil([this] { return welcomed_ || !connected_; }, 2500);

@@ -4,7 +4,7 @@ Aplicación de escritorio para preparar, simular y fabricar PCB por fresado con
 CNC cartesianas (objetivo: reunir FlatCAM + Candle con una experiencia tipo
 laminador moderno). Licencia MIT.
 
-## Estado actual (v0.8.0)
+## Estado actual (v0.8.1)
 
 | Área | Estado |
 |---|---|
@@ -31,7 +31,7 @@ laminador moderno). Licencia MIT.
 | Calibración: mapa de alturas (continuidad o 3D), fiduciales finos (a ojo) y anchos (sonda 3D, 3 puntos), bordes de la placa | **Funcional y probada** con la máquina simulada (ver `docs/ETAPA_F.md`), dentro de Dispositivo; con GRBL, mismas rutinas (sin probar aún en la máquina real) |
 | Pestaña Dispositivo (antes Control CNC) al estilo de Candle: visualizador en vivo (herramienta en la posición enviada), programa línea a línea, consola, calibración y correcciones | **Funcional** con la máquina simulada y con GRBL |
 | Activar las correcciones del G-code (mapa de alturas, alineación) con avisos críticos | **Funcional** |
-| Comunicación con la CNC (GRBL 1.1) por USB: conexión, estado en vivo, mover, ceros X0/Y0/XY0/Z0, sonda, calibración, envío por conteo de caracteres, pausa, parada segura, alarmas y errores en español, ajustes en marcha, lectura y edición de `$$`, emulador de GRBL para ensayar (ver `docs/ETAPA_G.md`) | **Funcional y probada** con el emulador y un puerto serie virtual; **pendiente de probar en la máquina real**. Requiere Qt Serial Port |
+| Comunicación con la CNC (GRBL 1.1) por USB: conexión, estado en vivo, mover, ceros X0/Y0/XY0/Z0, sonda, calibración, envío por conteo de caracteres, pausa, parada segura, alarmas y errores en español, ajustes en marcha, lectura y edición de `$$`, movimiento continuo con teclas configurables (mantener = mover, soltar = parar), emulador de GRBL para ensayar (ver `docs/ETAPA_G.md`) | **Funcional y probada** con el emulador y un puerto serie virtual; **pendiente de probar en la máquina real**. Requiere Qt Serial Port |
 | Doble cara | Pendiente (Etapa H) |
 
 Desde la v0.8.0 la aplicación **se conecta con la CNC** (GRBL 1.1 por USB). Aún no se ha probado con la máquina

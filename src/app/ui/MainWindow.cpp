@@ -733,6 +733,10 @@ void MainWindow::buildMenus()
 
     auto *mMachine = menuBar()->addMenu(QStringLiteral("&Máquina"));
     mMachine->addAction(QStringLiteral("Perfiles de máquina…"), this, &MainWindow::openMachineDialog);
+    mMachine->addAction(QStringLiteral("Teclas de movimiento…"), this, [this] {
+        showTab(TabCnc);
+        cncPage_->openJogKeysDialog();
+    });
     mMachine->addAction(QStringLiteral("Ubicación de los perfiles"), this, [this] {
         QMessageBox::information(this, QStringLiteral("Perfiles de máquina"),
                                  QStringLiteral("Los perfiles se guardan como JSON en:\n%1").arg(store_->directory()));
