@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "GcodeExport.h"
 
+#include "calib/DoubleSide.h"
+
 #include "calib/GcodeCorrector.h"
 #include "gcode/GcodeProgram.h"
 
@@ -66,7 +68,30 @@ std::vector<calib::JobArea> jobAreas(const cam::PostResult &r)
 
 std::vector<calib::Notice> calibrationNotices(const cam::PostResult &r, const ProjectModel &model)
 {
-    return calib::correctionNotices(model.calibration(), jobAreas(r));
+    auto out = calib::correctionNotices(model.calibration(), jobAreas(r));
+    // Doble cara (Etapa H): fiduciales taladrados desde arriba antes del volteo, alineación, patrón
+    calib::DoubleSidePlan p;
+    p.doubleSided = model.board().sides == board::Sides::Double;
+    p.fiducialCount = static_cast<int>(model.calibration().fiducials.positions.size());
+    p.align = model.calibration().settings.align;
+    p.shareAlignment = model.calibration().settings.shareAlignment;
+    for (const auto &f : r.files)
+        (f.side == board::MachiningSide::Top ? p.hasTopWork : p.hasBottomWork) = true;
+    int firstBottom = -1, fiducialTop = -1;
+    for (int i = 0; i < model.operationCount(); ++i) {
+        const auto &s = model.operation(i).spec;
+        if (!s.enabled || s.isPause())
+            continue;
+        if (s.side == board::MachiningSide::Bottom && firstBottom < 0)
+            firstBottom = i;
+        if (s.type == cam::OperationType::Fiducials && s.side == board::MachiningSide::Top && fiducialTop < 0)
+            fiducialTop = i;
+    }
+    p.fiducialsDrilledFromTop = fiducialTop >= 0;
+    p.fiducialsBeforeFlip = fiducialTop < 0 || firstBottom < 0 || fiducialTop < firstBottom;
+    const auto ds = calib::doubleSideNotices(p, model.calibration().fiducials, model.board());
+    out.insert(out.end(), ds.begin(), ds.end());
+    return out;
 }
 
 int applyCalibration(cam::PostResult &r, const ProjectModel &model)

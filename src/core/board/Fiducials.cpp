@@ -13,8 +13,12 @@ std::vector<geo::Point> suggestFiducials(const BoardSetup &b, int count, double 
     const double inset = std::max(2.5, diameter / 2 + 1.5);
     const double x0 = s.minX + inset, x1 = s.maxX - inset, y0 = s.minY + inset, y1 = s.maxY - inset;
     std::vector<geo::Point> p = {{x0, y0}, {x1, y0}, {x0, y1}};
-    if (count == 4)
-        p.push_back({x1, y1});
+    if (count == 4) {
+        // El cuarto, desplazado hacia dentro: el conjunto no queda simétrico al girarlo
+        // 180°, así que un volteo sobre el eje equivocado se detecta (doble cara).
+        const double shift = std::clamp((x1 - x0) * 0.25, 4.0, 12.0);
+        p.push_back({x1 - shift > x0 + 2 * diameter ? x1 - shift : x1, y1});
+    }
     return p;
 }
 

@@ -8,6 +8,7 @@
 #include "Icons.h"
 #include "GrblSettingsDialog.h"
 #include "JogKeysDialog.h"
+#include "FlipDialog.h"
 #include "services/JogController.h"
 #include "services/GrblLink.h"
 #include "grbl/GrblProtocol.h"
@@ -1346,7 +1347,48 @@ void CncPage::onFileFinished(int index)
                         .arg(sender_->fileCount()));
         return;
     }
-    const auto &nf = sender_->file(index + 1);
+    cam::GcodeFile nf = sender_->file(index + 1);
+    // Doble cara: antes del primer archivo de la otra cara, volteo guiado y fiduciales
+    if (nf.sideChange || nf.side != sender_->file(index).side) {
+        FlipDialog flip(model_, calib_, link_, machineFn_(), this);
+        bool ok;
+        if (popup::automaticAnswers())
+            ok = flipHandler_ ? flipHandler_(flip) : flip.tryContinue();
+        else
+            ok = flip.exec() == QDialog::Accepted;
+        if (!ok) {
+            appendConsole(QStringLiteral("** Trabajo detenido en el volteo (antes del archivo %1 de %2).")
+                              .arg(index + 2)
+                              .arg(sender_->fileCount()));
+            return;
+        }
+        const auto chk = flip.check();
+        if (chk.ok())
+            appendConsole(QStringLiteral("** Volteo: fiduciales medidos (%1), giro %2°, desplazamiento X %3 Y %4 mm.")
+                              .arg(chk.measured)
+                              .arg(chk.fit.t.angleDeg(), 0, 'f', 3)
+                              .arg(chk.fit.t.tx, 0, 'f', 3)
+                              .arg(chk.fit.t.ty, 0, 'f', 3));
+        if (projectJob_) {
+            // La cara inferior se vuelve a generar con la alineación recién medida
+            const int count = sender_->fileCount();
+            if (!loadProjectJob() || sender_->fileCount() != count) {
+                popup::warning(this, QStringLiteral("Volteo"),
+                               QStringLiteral("No se pudo volver a generar la cara inferior con la alineación (el trabajo "
+                                              "cambió). Cárguelo de nuevo y envíe desde el archivo %1.")
+                                   .arg(index + 2));
+                return;
+            }
+            updating_ = true;
+            fileCombo_->setCurrentIndex(index + 1);
+            updating_ = false;
+            sender_->showFile(index + 1);
+            nf = sender_->file(index + 1);
+            appendConsole(QStringLiteral("** Cara inferior regenerada con la alineación medida."));
+        } else {
+            appendConsole(QStringLiteral("** G-code externo: la alineación medida no se aplica (se envía tal cual)."));
+        }
+    }
     if (nf.toolChange)
         if (link_ == simLink_)
             simLink_->simulateToolChange(((index + 1) % 2) ? 1.37 : -0.84);   // otra longitud de herramienta

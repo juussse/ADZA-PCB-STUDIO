@@ -52,6 +52,7 @@ class SimulatedMachineLink;
 class MachineLink;
 class GrblMachineLink;
 class SendJobDialog;
+class FlipDialog;
 class SimulationView;
 class ToolChangeDialog;
 
@@ -129,6 +130,8 @@ public:
     QString consoleText() const;
     /// Pruebas sin operador: qué hacer en la ventana de cambio de herramienta.
     void setToolChangeHandler(std::function<bool(ToolChangeDialog &)> h) { toolChangeHandler_ = std::move(h); }
+    /// Pruebas sin operador: qué hacer en el volteo guiado (doble cara).
+    void setFlipHandler(std::function<bool(FlipDialog &)> h) { flipHandler_ = std::move(h); }
 
 signals:
     /// «Exportar G-code con correcciones…»
@@ -185,6 +188,7 @@ private:
     SenderTableModel *table_;
     std::function<bool(ToolChangeDialog &)> toolChangeHandler_;
     std::function<bool(SendJobDialog &)> sendDialogHandler_;
+    std::function<bool(FlipDialog &)> flipHandler_;
     QString source_;
     bool updating_ = false;
     bool projectJob_ = false;

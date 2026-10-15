@@ -30,9 +30,9 @@ constexpr int kMaxFiducials = 4;
 constexpr double kWideFiducialMin = 2.2;   ///< diámetro mínimo de un fiducial ancho (mm)
 
 /// Posiciones sugeridas: en las esquinas del material, a una distancia del
-/// borde que deja pared alrededor del agujero. Con 3, la disposición es
-/// asimétrica (sin la esquina superior derecha): así un volteo equivocado
-/// se nota en el error del ajuste.
+/// borde que deja pared alrededor del agujero. La disposición es siempre
+/// asimétrica (con 3, sin la esquina superior derecha; con 4, la cuarta
+/// desplazada hacia dentro): así un volteo equivocado se nota en el ajuste.
 std::vector<geo::Point> suggestFiducials(const BoardSetup &b, int count, double diameter);
 
 /// Diámetro por defecto de cada tipo.

@@ -53,6 +53,7 @@ add_library(adza_app_ui STATIC
     ui/Icons.h                 ui/Icons.cpp
     ui/GrblSettingsDialog.h    ui/GrblSettingsDialog.cpp
     ui/JogKeysDialog.h         ui/JogKeysDialog.cpp
+    ui/FlipDialog.h            ui/FlipDialog.cpp
 )
 target_link_libraries(adza_app_ui PUBLIC adza_app_services Qt6::Widgets Qt6::Concurrent)
 target_compile_definitions(adza_app_ui PRIVATE ADZA_VERSION="${PROJECT_VERSION}")

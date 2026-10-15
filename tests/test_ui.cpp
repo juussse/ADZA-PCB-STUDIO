@@ -25,6 +25,8 @@
 #include "ui/BoardSetupPanel.h"
 #include "ui/GrblSettingsDialog.h"
 #include "ui/JogKeysDialog.h"
+#include "ui/FlipDialog.h"
+#include "calib/DoubleSide.h"
 #include <QKeyEvent>
 #include <QKeySequenceEdit>
 #include "services/GrblLink.h"
@@ -1409,6 +1411,150 @@ TEST_CASE("Teclas de movimiento: mantener pulsada mueve, soltar para; configurac
     CHECK_FALSE(cnc->jogController()->active());
     press(Qt::Key_Left, QEvent::KeyRelease);
     cnc->setKeyboardJog(false);
+    popup::setAutomaticAnswers(false);
+}
+
+
+TEST_CASE("Etapa H: doble cara con volteo guiado, fiduciales desde abajo y cara inferior realineada")
+{
+    QTemporaryDir tmp;
+    auto write = [](const QString &f, const char *c) {
+        QFile o(f);
+        REQUIRE(o.open(QIODevice::WriteOnly));
+        o.write(c);
+    };
+    const QString top = tmp.path() + "/h-F_Cu.gbr", bot = tmp.path() + "/h-B_Cu.gbr", edge = tmp.path() + "/h-Edge_Cuts.gbr",
+                  drl = tmp.path() + "/h.drl";
+    write(top, "%TF.FileFunction,Copper,L1,Top*%\n%FSLAX26Y26*%\n%MOMM*%\n%ADD10C,2*%\n%ADD11C,0.4*%\nD10*\n"
+               "X8000000Y10000000D03*\nX22000000Y10000000D03*\nD11*\nX8000000Y10000000D02*\nX15000000Y16000000D01*\n"
+               "X22000000Y10000000D01*\nM02*\n");
+    write(bot, "%TF.FileFunction,Copper,L2,Bot*%\n%FSLAX26Y26*%\n%MOMM*%\n%ADD10C,2*%\n%ADD11C,0.4*%\nD10*\n"
+               "X8000000Y10000000D03*\nX22000000Y10000000D03*\nD11*\nX8000000Y10000000D02*\nX22000000Y10000000D01*\nM02*\n");
+    write(edge, "%TF.FileFunction,Profile,NP*%\n%FSLAX26Y26*%\n%MOMM*%\n%ADD10C,0.1*%\nD10*\nG01*\nX0Y0D02*\n"
+                "X30000000Y0D01*\nX30000000Y20000000D01*\nX0Y20000000D01*\nX0Y0D01*\nM02*\n");
+    write(drl, "M48\nMETRIC\nT1C0.8\n%\nT1\nX8.0Y10.0\nX22.0Y10.0\nM30\n");
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.show();
+    {
+        QEventLoop loop;
+        QObject::connect(&w, &MainWindow::importFinished, &loop, &QEventLoop::quit);
+        QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+        w.importPaths({top, bot, edge, drl});
+        loop.exec();
+    }
+    auto *m = w.model();
+    REQUIRE(m->count() == 4);
+    auto b = m->board();
+    geo::BBox d;
+    d.extend(geo::Point(m->designBounds().left(), m->designBounds().top()));
+    d.extend(geo::Point(m->designBounds().right(), m->designBounds().bottom()));
+    b.margin = 8;
+    b.fitStockTo(d);
+    m->setBoard(b);
+    auto *page = w.operationsPage();
+    {
+        QEventLoop loop;
+        QObject::connect(page, &OperationsPage::generationFinished, &loop, &QEventLoop::quit);
+        QTimer::singleShot(30000, &loop, &QEventLoop::quit);
+        REQUIRE(page->createQuickSequence(OperationsPage::QuickPlan::DoubleSide, 1) > 3);
+        loop.exec();
+    }
+    REQUIRE(m->board().sides == board::Sides::Double);
+    REQUIRE(m->calibration().fiducials.positions.size() == 4);
+    CHECK_FALSE(calib::fiducialPatternSymmetric(m->calibration().fiducials, m->board()));
+
+    auto *cnc = w.cncPage();
+    auto *cal = w.calibrationPage();
+    auto *sim = cnc->machineLink();
+    w.showTab(MainWindow::TabCnc);
+    cal->setSide(board::MachiningSide::Top);
+    cal->selectProbe(0);
+    cnc->setSimulationSpeed(1000);
+
+    // Avisos del envío: volteo guiado
+    bool sawFlipNotice = false;
+    cnc->setSendDialogHandler([&](SendJobDialog &dlg) {
+        for (const auto &t : dlg.noticeTexts())
+            sawFlipNotice = sawFlipNotice || t.contains("volteo guiado");
+        dlg.checkAll();
+        dlg.acceptRisk(true);
+        return dlg.canSend();
+    });
+    int changes = 0;
+    int flips = 0;
+    cnc->setToolChangeHandler([&](ToolChangeDialog &dlg) {
+        ++changes;
+        dlg.raiseToToolChange();
+        cal->goTo(6, 6);                                   // sobre el cobre
+        dlg.setJogStep(1.0);
+        while (sim->tipGap() > 4.0)
+            dlg.jog(0, 0, -dlg.jogStep());
+        INFO("cambio ", changes, " volteos ", flips);
+        CHECK(dlg.probeZ());
+        return dlg.tryContinue();
+    });
+    calib::FlipCheck flipResult;
+    cnc->setFlipHandler([&](FlipDialog &dlg) {
+        ++flips;
+        CHECK(cal->side() == board::MachiningSide::Bottom);
+        // Las medidas viejas de la cara inferior se borraron
+        for (const auto &f : m->calibration().side(board::MachiningSide::Bottom).fiducials)
+            CHECK_FALSE(f.measured);
+        CHECK_FALSE(dlg.check().ok());
+        CHECK_FALSE(dlg.findChild<QLabel *>("resultadoVolteo")->text().isEmpty());
+        // Centrar cada fiducial donde está de verdad (placa simulada desplazada y girada)
+        dlg.raiseToChangeHeight();
+        const auto &cnc0 = sim->cnc();
+        const auto &holes = cnc0.world().holes;
+        REQUIRE(holes.size() == 4);
+        for (int i = 0; i < 4; ++i) {
+            double mx, my;
+            cnc0.boardToMachine(holes[static_cast<size_t>(i)].u, holes[static_cast<size_t>(i)].v, mx, my);
+            cal->goTo(mx - cnc0.wcoX(), my - cnc0.wcoY());
+            dlg.selectFiducial(i);
+            REQUIRE(dlg.assignSelected());
+        }
+        flipResult = dlg.check();
+        return dlg.tryContinue();
+    });
+    REQUIRE(cnc->openSendDialog());
+    CHECK(sawFlipNotice);
+    auto *sender = cnc->sender();
+    const bool finished = QTest_wait([&] { return sender->state() == JobSender::State::Finished; }, 120000);
+    INFO("estado ", static_cast<int>(sender->state()), " archivo ", sender->currentFile(), " volteos ", flips, " cambios ",
+         changes, "\n", cnc->consoleText().right(1500).toStdString(), "\n", popup::lastMessages().join(" | ").toStdString());
+    REQUIRE(finished);
+    CHECK(flips == 1);
+    CHECK(changes == sender->fileCount() - 1);
+    REQUIRE(flipResult.ok());
+    CHECK(flipResult.measured == 4);
+    CHECK_FALSE(flipResult.wrongAxisSuspected);
+    CHECK(std::abs(flipResult.fit.t.angleDeg()) == doctest::Approx(0.5).epsilon(0.2));   // la placa simulada está girada
+    CHECK(flipResult.fit.maxResidual < 0.05);
+    CHECK(m->calibration().settings.align == calib::AlignMethod::Fiducials);
+    CHECK(cnc->consoleText().contains("Cara inferior regenerada"));
+    // Los archivos de la cara inferior se enviaron con la alineación medida tras el volteo
+    bool bottomCorrected = true;
+    for (int i = 0; i < sender->fileCount(); ++i) {
+        const auto &f = sender->file(i);
+        if (f.side == board::MachiningSide::Bottom)
+            bottomCorrected = bottomCorrected && f.text.find("ADZA CORRECCIONES APLICADAS") != std::string::npos;
+    }
+    CHECK(bottomCorrected);
+
+    // Volteo rechazado: el trabajo se detiene ahí
+    cal->setSide(board::MachiningSide::Top);
+    cnc->setFlipHandler([&](FlipDialog &) { return false; });
+    m->setCorrectionSettings([&] {
+        auto s = m->calibration().settings;
+        s.align = calib::AlignMethod::None;
+        return s;
+    }());
+    REQUIRE(cnc->openSendDialog());
+    REQUIRE(QTest_wait([&] { return cnc->consoleText().contains("detenido en el volteo"); }, 120000));
+    CHECK(sender->state() == JobSender::State::FileDone);
+    m->setModified(false);
     popup::setAutomaticAnswers(false);
 }
 
