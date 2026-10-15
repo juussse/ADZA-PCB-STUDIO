@@ -74,8 +74,11 @@ struct HeightMapParams {
     double clearance = 2.0;                     ///< altura de desplazamiento sobre lo medido
     double searchBelow = 1.5;                   ///< se busca hasta tantos mm por debajo del punto de referencia
     /// Con la sonda de continuidad la herramienta es la sonda: el cero Z se
-    /// fija en el punto de referencia (el primero). Con la 3D, no.
+    /// fija en el punto de referencia (el primero que se mide). Con la 3D, no.
     bool setZeroAtReference = true;
+    /// Punto de referencia (trabajo). Sin él, el centro de la zona.
+    bool customReference = false;
+    double refX = 0, refY = 0;
 };
 struct HeightMapRun : RoutineResult {
     HeightGrid grid;

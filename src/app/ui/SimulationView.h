@@ -31,6 +31,7 @@
 
 class QTimer;
 
+#include <algorithm>
 #include <array>
 #include <functional>
 #include <memory>
@@ -131,7 +132,12 @@ public:
         cubeOrigin_ = p;
         update();
     }
-    QRectF cubeArea() const { return QRectF(cubeOrigin_, QSizeF(96, 96)); }
+    /// Cubo de orientación: proporcional a la vista (entre 52 y 88 px).
+    QRectF cubeArea() const
+    {
+        const double side = std::clamp(std::min(width(), height()) * 0.14, 52.0, 88.0);
+        return QRectF(cubeOrigin_, QSizeF(side, side));
+    }
     /// Espera a que termine el detalle fino que se está calculando en segundo plano (pruebas).
     void waitForDetail();
 
@@ -271,7 +277,8 @@ private:
     QPointF cubeOrigin_{8, 8};
 
     enum class Drag { None, Pan, Orbit } drag_ = Drag::None;
-    QPoint last_;
+    QPoint last_, pressAt_;
+    bool cubePress_ = false;
 };
 
 } // namespace adza::app

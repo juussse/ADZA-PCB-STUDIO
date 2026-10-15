@@ -62,7 +62,8 @@ JogKeysDialog::JogKeysDialog(const JogKeys &keys, double maxFeedXY, double maxFe
     g->setColumnStretch(2, 1);
     v->addWidget(gKeys);
 
-    auto *gFeed = new QGroupBox(QStringLiteral("Avance"));
+    // El avance es el «Avance manual» de Dispositivo → Estado (el mismo para los botones y el teclado)
+    auto *gFeed = new QGroupBox(QStringLiteral("Velocidad"));
     auto *f = new QFormLayout(gFeed);
     feedXY_ = new QDoubleSpinBox;
     feedXY_->setObjectName(QStringLiteral("avanceTecladoXY"));
@@ -78,8 +79,14 @@ JogKeysDialog::JogKeysDialog(const JogKeys &keys, double maxFeedXY, double maxFe
     feedZ_->setValue(std::min(keys.feedZ, feedZ_->maximum()));
     shift_ = new QCheckBox(QStringLiteral("Con Mayús pulsada, al 25 % (para acercarse con precisión)"));
     shift_->setChecked(keys.shiftSlow);
-    f->addRow(QStringLiteral("X e Y:"), feedXY_);
-    f->addRow(QStringLiteral("Z:"), feedZ_);
+    feedXY_->setParent(this);
+    feedZ_->setParent(this);
+    feedXY_->hide();
+    feedZ_->hide();
+    auto *feedNote = new QLabel(QStringLiteral("Se mueve al «Avance manual» de la sección Estado (Z, como mucho a su máximo)."));
+    feedNote->setWordWrap(true);
+    feedNote->setObjectName(QStringLiteral("textoSecundario"));
+    f->addRow(feedNote);
     f->addRow(shift_);
     v->addWidget(gFeed);
 

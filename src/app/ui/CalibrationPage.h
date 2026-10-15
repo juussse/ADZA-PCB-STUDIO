@@ -14,6 +14,7 @@
 #include "calib/ProbeRoutines.h"
 #include "machine/MachineProfile.h"
 
+#include <algorithm>
 #include <QPointF>
 #include <QStringList>
 #include <QWidget>
@@ -71,6 +72,12 @@ public:
     void setSide(board::MachiningSide s);
     /// Índice de la sonda del perfil que se usa (-1 = ninguna).
     void selectProbe(int index);
+    /// Avance de los movimientos manuales (botones de Mover), mm/min.
+    /// Punto de referencia del mapa de alturas: posición de la herramienta / centro de la placa.
+    void setReferenceHere();
+    void setReferenceCenter();
+    void setManualFeed(double f) { manualFeed_ = std::max(1.0, f); }
+    double manualFeed() const { return manualFeed_; }
 
     /// Vuelve a leer el proyecto y el perfil de máquina (sondas incluidas).
     void refresh();
@@ -175,7 +182,10 @@ private:
     QLabel *hInfo_;
     // Fiduciales
     QLabel *fDefInfo_ = nullptr;     ///< resumen de los fiduciales definidos en Operaciones
-    QString fiducialSig_;            ///< posiciones y diámetro vistos la última vez
+    QString fiducialSig_;
+    double manualFeed_ = 1000;
+    QDoubleSpinBox *refX_ = nullptr, *refY_ = nullptr;   ///< punto de referencia del mapa de alturas
+    bool refCentered_ = true, settingRef_ = false;            ///< posiciones y diámetro vistos la última vez
     QTableWidget *fMeas_;
     QLabel *fInfo_;
     // Bordes

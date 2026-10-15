@@ -4,7 +4,7 @@ Aplicación de escritorio para preparar, simular y fabricar PCB por fresado con
 CNC cartesianas (objetivo: reunir FlatCAM + Candle con una experiencia tipo
 laminador moderno). Licencia MIT.
 
-## Estado actual (v0.9.4)
+## Estado actual (v0.9.5)
 
 | Área | Estado |
 |---|---|
@@ -34,6 +34,7 @@ laminador moderno). Licencia MIT.
 | Comunicación con la CNC (GRBL 1.1) por USB: conexión, estado en vivo, mover, ceros X0/Y0/XY0/Z0, sonda, calibración, envío por conteo de caracteres, pausa, parada segura, alarmas y errores en español, ajustes en marcha, lectura y edición de `$$`, movimiento continuo con teclas configurables (mantener = mover, soltar = parar), emulador de GRBL para ensayar (ver `docs/ETAPA_G.md`) | **Funcional y probada** con el emulador y un puerto serie virtual; **pendiente de probar en la máquina real**. Requiere Qt Serial Port |
 | Rendimiento (v0.9.3): visor 2D por mosaicos en varios hilos, nítido mientras se desplaza o amplía; simulación a ~60 fps, repintando solo lo que cambia, con el detalle fino en segundo plano; dibujo optimizado también en Debug; pantallas bajas sin controles encimados (ver `docs/RENDIMIENTO.md`) | **Funcional** |
 | Edición (v0.9.4): **Deshacer / Rehacer** (Ctrl+Z, Ctrl+Y) de todo el proyecto (capas, placa, colocación, secuencia, fiduciales, calibración), agrupando los cambios seguidos; la rueda del ratón solo cambia un campo después de hacer clic en él (si no, desplaza el panel); fiduciales definidos en la operación «Agujeros fiduciales» y visibles en el visor | **Funcional** |
+| Dispositivo (v0.9.5): controles compactos (coordenadas, Mover y ceros en una fila con «Z-probe»), Home de la máquina ($H) en la casa central y «work» para ir al cero de trabajo, paso en lista, avance manual (1000 mm/min por defecto) y husillo con encendido confirmado, mapa de alturas con punto de referencia en el centro (o «aquí»), notificaciones en burbuja en lugar del panel de mensajes, ventanas emergentes que caben en la pantalla, cubo 3D proporcional, translúcido y arrastrable | **Funcional** |
 | Doble cara: volteo guiado en el envío, con soportes fijos (se conserva la alineación de la cara superior, por bordes o fiduciales, y se confirma la esquina marcada) o midiendo de nuevo (dibujo e instrucciones según el eje, fiduciales medidos desde abajo, detección de volteo sobre el eje equivocado y de fiduciales que no casan, cara inferior regenerada con la alineación), avisos de planificación y patrón de fiduciales asimétrico (ver `docs/ETAPA_H.md`) | **Funcional y probada** con la máquina simulada; pendiente de probar en la máquina real |
 
 Desde la v0.8.0 la aplicación **se conecta con la CNC** (GRBL 1.1 por USB). Aún no se ha probado con la máquina

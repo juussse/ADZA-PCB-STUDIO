@@ -26,6 +26,8 @@ public:
 
 signals:
     void countsChanged(int errors, int warnings);
+    /// Mensajes recién añadidos (para las notificaciones en burbuja).
+    void added(const QList<ImportMessage> &msgs);
 
 private:
     void applyFilter();

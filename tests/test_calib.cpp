@@ -206,8 +206,11 @@ TEST_CASE("Rutina: mapa de alturas con la sonda de continuidad")
     CHECK(r.zeroSet);
     CHECK(calls >= 20);
     CHECK(r.grid.invalidCount() == 0);
+    // Punto de referencia por defecto: el centro de la zona
+    CHECK(r.grid.refX == doctest::Approx(50));
+    CHECK(r.grid.refY == doctest::Approx(35));
     // Cada punto: altura real del cobre relativa al punto de referencia
-    const double refZ = m.copperZ(11.5 + 10, 8.4 + 10);
+    const double refZ = m.copperZ(11.5 + 50, 8.4 + 35);
     for (int j = 0; j < p.ny; ++j)
         for (int i = 0; i < p.nx; ++i) {
             const double wx = p.x0 + i * 20, wy = p.y0 + j * (50.0 / 3);
@@ -508,4 +511,25 @@ TEST_CASE("Mapa de alturas: puntos sobre taladros y reajuste automático")
     REQUIRE(calib::adjustGridAvoidingHoles(b, {}, 0.3, lim));
     CHECK(b.nx == g.nx);
     CHECK(b.x1 == g.x1);
+}
+
+TEST_CASE("Rutina: mapa de alturas con un punto de referencia elegido")
+{
+    sim::VirtualCnc m(realBoard());
+    m.setWorkOffset(11.5, 8.4, -50.05);
+    m.setMachinePosition(30, 30, -40);
+    calib::VirtualCncIO io(m);
+    auto probe = machine::defaultContinuityProbe();
+    auto ctx = context(io, probe);
+    calib::HeightMapParams p;
+    p.x0 = 10, p.y0 = 10, p.x1 = 90, p.y1 = 60;
+    p.nx = 3, p.ny = 3;
+    p.customReference = true;
+    p.refX = 25, p.refY = 40;
+    const auto r = calib::probeHeightMap(ctx, p);
+    REQUIRE(r.ok);
+    CHECK(r.grid.refX == doctest::Approx(25));
+    CHECK(r.grid.refY == doctest::Approx(40));
+    // El cero Z se fijó en la superficie de ese punto
+    CHECK(m.wcoZ() == doctest::Approx(m.copperZ(11.5 + 25, 8.4 + 40)).epsilon(1e-3));
 }

@@ -214,6 +214,13 @@ std::string VirtualCnc::execute(const std::string &raw, bool &ok)
         alarm_ = false;
         return "ok";
     }
+    if (l == "$H") {
+        // Búsqueda de origen: los finales de carrera están en el cero de la máquina
+        // (esquina de X e Y mínimas, Z arriba); retirada de 1 mm como en GRBL ($27)
+        mx_ = 1.0, my_ = 1.0, mz_ = -1.0;
+        alarm_ = false;
+        return "ok";
+    }
     if (alarm_) {
         ok = false;
         return "error:9 (máquina en alarma: desbloquee con $X)";

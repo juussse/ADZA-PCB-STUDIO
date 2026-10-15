@@ -157,6 +157,7 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
     calib_ = new CalibrationPage(model_, machineFn_, link_);
 
     auto *split = new QSplitter(Qt::Horizontal);
+    mainSplit_ = split;
     auto *root = new QHBoxLayout(this);
     root->setContentsMargins(0, 0, 4, 4);
     root->addWidget(split);
@@ -238,7 +239,7 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         programInfo_ = new QLabel(QStringLiteral("Sin programa cargado."));
         fileCombo_ = new QComboBox;
         fileCombo_->setObjectName(QStringLiteral("archivoCnc"));
-        fileCombo_->setMinimumWidth(260);
+        fileCombo_->setMinimumWidth(160);
         top->addWidget(programInfo_, 1);
         top->addWidget(fileCombo_);
         v->addLayout(top);
@@ -285,15 +286,18 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         speed_->setCurrentIndex(1);
         speed_->setToolTip(QStringLiteral("Velocidad del ensayo con la máquina simulada"));
         theme::markExpert(bOpen);
-        row->addWidget(bLoad);
-        row->addWidget(bOpen);
-        row->addSpacing(16);
+        // Dos filas (en una sola no cabía en una pantalla de portátil)
         row->addWidget(btnSend_);
         row->addWidget(btnPause_);
         row->addWidget(btnStop_);
         row->addStretch();
-        row->addWidget(new QLabel(QStringLiteral("Simulación:")));
-        row->addWidget(speed_);
+        auto *row2 = new QHBoxLayout;
+        row2->addWidget(bLoad);
+        row2->addWidget(bOpen);
+        row2->addStretch();
+        row2->addWidget(new QLabel(QStringLiteral("Simulación:")));
+        row2->addWidget(speed_);
+        v->addLayout(row2);
         v->addLayout(row);
         bar_ = new QProgressBar;
         bar_->setObjectName(QStringLiteral("barraProgreso"));
@@ -356,29 +360,32 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
     {
         auto *g = new QGroupBox(QStringLiteral("Estado"));
         auto *v = new QVBoxLayout(g);
+        v->setSpacing(4);
         state_ = new QLabel;
         state_->setObjectName(QStringLiteral("estadoCnc"));
         state_->setTextFormat(Qt::RichText);
         v->addWidget(state_);
+        // Coordenadas de trabajo: compactas, del tamaño del resto del texto
         auto *tiles = new QHBoxLayout;
         tiles->setSpacing(6);
-        QFont big(QStringLiteral("monospace"));
-        big.setStyleHint(QFont::Monospace);
-        big.setPointSizeF(12.5);
-        big.setBold(true);
-        const char *axes[] = {"X trabajo", "Y trabajo", "Z trabajo"};
+        QFont mono(QStringLiteral("monospace"));
+        mono.setStyleHint(QFont::Monospace);
+        mono.setBold(true);
+        const char *axes[] = {"X", "Y", "Z"};
         for (int i = 0; i < 3; ++i) {
             auto *f = new QFrame;
             f->setObjectName(QStringLiteral("tarjetaEje"));
-            auto *fv = new QVBoxLayout(f);
-            fv->setContentsMargins(10, 6, 10, 6);
-            fv->setSpacing(0);
-            auto *cap = new QLabel(QString::fromUtf8(axes[i]));
+            auto *fh = new QHBoxLayout(f);
+            fh->setContentsMargins(8, 2, 8, 2);
+            fh->setSpacing(6);
+            auto *cap = new QLabel(QString::fromLatin1(axes[i]));
             cap->setObjectName(QStringLiteral("tituloTarjeta"));
+            cap->setToolTip(QStringLiteral("Coordenada de trabajo"));
             tile_[i] = new QLabel(QStringLiteral("0,000"));
-            tile_[i]->setFont(big);
-            fv->addWidget(cap);
-            fv->addWidget(tile_[i]);
+            tile_[i]->setFont(mono);
+            tile_[i]->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+            fh->addWidget(cap);
+            fh->addWidget(tile_[i], 1);
             tiles->addWidget(f, 1);
         }
         v->addLayout(tiles);
@@ -390,17 +397,19 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         machinePos_->setObjectName(QStringLiteral("textoSecundario"));
         theme::markExpert(machinePos_);
         v->addWidget(machinePos_);
-        // Control en tiempo real de GRBL (solo con la máquina conectada)
+        // Retener / reanudar / reiniciar (solo con la máquina conectada)
         realtimeBox_ = new QWidget;
         realtimeBox_->setObjectName(QStringLiteral("tiempoReal"));
         auto *rt = new QVBoxLayout(realtimeBox_);
-        rt->setContentsMargins(0, 4, 0, 0);
-        rt->setSpacing(4);
+        rt->setContentsMargins(0, 2, 0, 0);
+        rt->setSpacing(2);
         auto *r1 = new QHBoxLayout;
+        r1->setSpacing(4);
         auto rtButton = [this](const QString &icon, const QString &text, const QString &name, const QString &tip, auto fn) {
             auto *b = new QPushButton(icons::icon(icon), text);
             b->setObjectName(name);
             b->setToolTip(tip);
+            b->setProperty("compacto", true);
             connect(b, &QPushButton::clicked, this, fn);
             return b;
         };
@@ -429,190 +438,143 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
                                });
         reset->setIcon(icons::icon(QStringLiteral("stop"), QColor(192, 57, 43)));
         r1->addWidget(reset);
+        r1->addStretch();
         rt->addLayout(r1);
-        auto *r2 = new QHBoxLayout;
-        r2->setSpacing(3);
-        auto ov = [this, r2](const QString &label, unsigned char minus, unsigned char reset100, unsigned char plus,
-                             const QString &name) {
-            auto *l = new QLabel(label);
-            r2->addWidget(l);
-            const struct {
-                const char *t;
-                unsigned char c;
-                const char *suffix;
-            } bs[] = {{"−10", minus, "Menos"}, {"100", reset100, "Normal"}, {"+10", plus, "Mas"}};
-            for (const auto &b : bs) {
-                auto *pb = new QPushButton(QString::fromUtf8(b.t));
-                pb->setObjectName(name + QString::fromLatin1(b.suffix));
-                pb->setFixedWidth(46);
-                pb->setStyleSheet(QStringLiteral("padding: 3px 1px;"));
-                const unsigned char c = b.c;
-                connect(pb, &QPushButton::clicked, this, [this, c] {
-                    if (link_)
-                        link_->realtime(c);
-                });
-                r2->addWidget(pb);
-            }
-            r2->addSpacing(6);
-        };
-        ov(QStringLiteral("Avance"), grbl::kFeedOvMinus10, grbl::kFeedOv100, grbl::kFeedOvPlus10, QStringLiteral("avance"));
-        ov(QStringLiteral("Husillo"), grbl::kSpindleOvMinus10, grbl::kSpindleOv100, grbl::kSpindleOvPlus10,
-           QStringLiteral("husillo"));
-        r2->addStretch();
-        rt->addLayout(r2);
         ovLabel_ = new QLabel;
         ovLabel_->setObjectName(QStringLiteral("ajustesEnMarcha"));
         ovLabel_->setTextFormat(Qt::RichText);
         rt->addWidget(ovLabel_);
         realtimeBox_->setVisible(false);
         v->addWidget(realtimeBox_);
+        // Avance de los movimientos manuales y husillo
+        auto *man = new QGridLayout;
+        man->setHorizontalSpacing(6);
+        man->setVerticalSpacing(3);
+        manualFeed_ = new QSpinBox;
+        manualFeed_->setObjectName(QStringLiteral("avanceManual"));
+        manualFeed_->setRange(10, 20000);
+        manualFeed_->setSingleStep(100);
+        manualFeed_->setSuffix(QStringLiteral(" mm/min"));
+        manualFeed_->setValue(1000);
+        manualFeed_->setToolTip(QStringLiteral("Avance de los movimientos manuales (botones de Mover y teclado). "
+                                               "No cambia el del programa. Z se mueve como mucho a su máximo."));
+        spindleRpm_ = new QSpinBox;
+        spindleRpm_->setObjectName(QStringLiteral("rpmHusillo"));
+        spindleRpm_->setSuffix(QStringLiteral(" RPM"));
+        spindleRpm_->setSingleStep(500);
+        spindleRpm_->setToolTip(QStringLiteral("Velocidad del husillo al encenderlo a mano (como mucho, la máxima de la máquina)"));
+        spindleBtn_ = new QPushButton(icons::icon(QStringLiteral("bolt")), QStringLiteral("Encender"));
+        spindleBtn_->setObjectName(QStringLiteral("encenderHusillo"));
+        spindleBtn_->setCheckable(true);
+        spindleBtn_->setProperty("compacto", true);
+        spindleBtn_->setToolTip(QStringLiteral("Encender (M3) o apagar (M5) el husillo"));
+        man->addWidget(new QLabel(QStringLiteral("Avance manual:")), 0, 0);
+        man->addWidget(manualFeed_, 0, 1);
+        man->addWidget(new QLabel(QStringLiteral("Husillo:")), 1, 0);
+        man->addWidget(spindleRpm_, 1, 1);
+        man->addWidget(spindleBtn_, 1, 2);
+        man->setColumnStretch(1, 1);
+        v->addLayout(man);
+        connect(manualFeed_, &QSpinBox::valueChanged, this, [this](int f) { calib_->setManualFeed(f); });
+        connect(spindleBtn_, &QPushButton::clicked, this, &CncPage::toggleSpindle);
+        refreshManualLimits();
         right->addWidget(g);
     }
     {
         auto *g = new QGroupBox(QStringLiteral("Mover"));
         auto *v = new QVBoxLayout(g);
-        auto *h = new QHBoxLayout;
-        auto *pad = new JogPad;
+        v->setSpacing(5);
+        auto *pad = new JogPad(true);
+        pad->setMaximumWidth(250);
         connect(pad, &JogPad::jog, this, [this](int dx, int dy) {
             if (sender_->busy())
                 return;   // no se mueve a mano con un programa en curso
-            const double st = step_->value();
+            const double st = stepValue();
             calib_->jog(dx * st, dy * st, 0);
         });
         connect(pad, &JogPad::home, this, [this] {
             if (!sender_->busy())
                 calib_->goTo(0, 0);
         });
+        connect(pad, &JogPad::machineHome, this, &CncPage::homeMachine);
         connect(pad, &JogPad::jogZ, this, [this](int dz) {
             if (!sender_->busy())
-                calib_->jog(0, 0, dz * step_->value());
+                calib_->jog(0, 0, dz * stepValue());
         });
-        h->addWidget(pad, 3);
-        auto *col = new QVBoxLayout;
-        col->setSpacing(4);
-        // Cero de trabajo por eje (G10 L20 P1) en la posición actual
-        auto *zeroLabel = new QLabel(QStringLiteral("CERO DE TRABAJO AQUÍ"));
-        zeroLabel->setObjectName(QStringLiteral("tituloTarjeta"));
-        col->addWidget(zeroLabel);
-        auto *zg = new QGridLayout;
-        zg->setSpacing(4);
+        auto *h = new QHBoxLayout;
+        h->addWidget(pad);
+        // A la derecha: paso, teclado y desbloqueo
+        auto *col = new QGridLayout;
+        col->setHorizontalSpacing(6);
+        col->setVerticalSpacing(5);
+        step_ = new QComboBox;
+        step_->setObjectName(QStringLiteral("pasoMover"));
+        step_->setEditable(true);
+        step_->setInsertPolicy(QComboBox::NoInsert);
+        step_->setToolTip(QStringLiteral("Distancia de cada pulsación de los botones de Mover (mm). Puede escribir otra."));
+        for (const char *t : {"0.01", "0.05", "0.1", "0.5", "1", "5", "10", "50"})
+            step_->addItem(QLocale().toString(QString::fromLatin1(t).toDouble()), QString::fromLatin1(t).toDouble());
+        step_->setCurrentIndex(step_->findData(1.0));
+        auto *stepUnit = new QLabel(QStringLiteral("mm"));
+        col->addWidget(new QLabel(QStringLiteral("Paso:")), 0, 0);
+        col->addWidget(step_, 0, 1);
+        col->addWidget(stepUnit, 0, 2);
+        // Movimiento con el teclado: mantener pulsada = mover, soltar = parar (teclas: menú Máquina)
+        keyboardBtn_ = new QPushButton(icons::icon(QStringLiteral("move")), QStringLiteral("Teclado"));
+        keyboardBtn_->setObjectName(QStringLiteral("moverConTeclado"));
+        keyboardBtn_->setCheckable(true);
+        keyboardBtn_->setProperty("compacto", true);
+        keyboardBtn_->setToolTip(QStringLiteral("Mover la máquina mientras se mantiene pulsada una tecla (se detiene al "
+                                                "soltarla). Solo en esta pestaña y sin programa en curso.\n"
+                                                "Las teclas se eligen en Máquina → Teclas de movimiento…"));
+        col->addWidget(keyboardBtn_, 1, 0, 1, 3);
+        auto *unlock = new QPushButton(QStringLiteral("Desbloquear ($X)"));
+        unlock->setObjectName(QStringLiteral("desbloquearGrbl"));
+        unlock->setProperty("compacto", true);
+        unlock->setToolTip(QStringLiteral("Quita el bloqueo de alarma de GRBL ($X)"));
+        connect(unlock, &QPushButton::clicked, this, [this] { sendConsole(QStringLiteral("$X")); });
+        col->addWidget(unlock, 2, 0, 1, 3);
+        col->setRowStretch(3, 1);
+        h->addLayout(col, 1);
+        v->addLayout(h);
+        // Cero de trabajo en la posición actual (G10 L20 P1), en una fila
+        auto *zr = new QHBoxLayout;
+        zr->setSpacing(4);
         const struct {
             const char *text, *name, *tip;
             bool x, y, z;
         } zeros[] = {
-            {"X0", "ceroX", "Fija X = 0 en la posición actual (G10 L20 P1 X0)", true, false, false},
-            {"Y0", "ceroY", "Fija Y = 0 en la posición actual (G10 L20 P1 Y0)", false, true, false},
-            {"XY0", "ceroXY", "Fija X = 0 e Y = 0 en la posición actual (G10 L20 P1 X0 Y0)", true, true, false},
-            {"Z0", "ceroZ", "Fija Z = 0 en la posición actual, a mano (G10 L20 P1 Z0).\n"
-                            "Para medirlo con la sonda use «Z con sonda».", false, false, true},
+            {"X0", "ceroX", "Cero de trabajo X aquí (G10 L20 P1 X0)", true, false, false},
+            {"Y0", "ceroY", "Cero de trabajo Y aquí (G10 L20 P1 Y0)", false, true, false},
+            {"XY0", "ceroXY", "Cero de trabajo X e Y aquí (G10 L20 P1 X0 Y0)", true, true, false},
+            {"Z0", "ceroZ", "Cero de trabajo Z aquí, a mano (G10 L20 P1 Z0).\nPara medirlo con la sonda use «Z-probe».", false,
+             false, true},
         };
-        int zi = 0;
-        for (const auto &zr : zeros) {
-            auto *b = new QPushButton(QString::fromLatin1(zr.text));
-            b->setObjectName(QString::fromLatin1(zr.name));
-            b->setToolTip(QString::fromUtf8(zr.tip));
-            b->setMinimumWidth(52);
-            b->setMinimumHeight(30);
-            const bool x = zr.x, y = zr.y, z = zr.z;
-            connect(b, &QPushButton::clicked, this, [this, x, y, z] { setWorkZero(x, y, z); });
-            zg->addWidget(b, zi / 2, zi % 2);
-            ++zi;
-        }
-        auto *probeZ = new QPushButton(QStringLiteral("Z con sonda"));
-        probeZ->setObjectName(QStringLiteral("ceroZSonda"));
-        probeZ->setToolTip(QStringLiteral("Mide Z = 0 con la sonda de continuidad (G38.2)"));
-        probeZ->setMinimumHeight(30);
-        connect(probeZ, &QPushButton::clicked, this, [this] { calib_->zeroZWithContinuity(); });
-        zg->addWidget(probeZ, 2, 0, 1, 2);
-        col->addLayout(zg);
-        col->addStretch();
-        h->addLayout(col, 2);
-        v->addLayout(h);
-
-        // Acciones de la máquina en una fila (antes, una columna larga que no cabía)
-        auto *acts = new QHBoxLayout;
-        acts->setSpacing(4);
-        auto add = [&](const QString &t, const QString &tip, auto fn, bool expert = false) {
-            auto *b = new QPushButton(t);
-            b->setToolTip(tip);
+        for (const auto &z : zeros) {
+            auto *b = new QPushButton(QString::fromLatin1(z.text));
+            b->setObjectName(QString::fromLatin1(z.name));
+            b->setToolTip(QString::fromUtf8(z.tip));
+            b->setProperty("compacto", true);
             b->setMinimumWidth(0);
             b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-            connect(b, &QPushButton::clicked, this, fn);
-            if (expert)
-                theme::markExpert(b);
-            acts->addWidget(b);
-            return b;
-        };
-        add(QStringLiteral("Desbloquear ($X)"), QStringLiteral("Quita el bloqueo de alarma de GRBL ($X)"),
-            [this] { sendConsole(QStringLiteral("$X")); });
-        homeBtn_ = new QPushButton(icons::icon(QStringLiteral("home")), QStringLiteral("Origen ($H)"));
-        homeBtn_->setObjectName(QStringLiteral("buscarOrigen"));
-        homeBtn_->setToolTip(QStringLiteral("Búsqueda de origen con los finales de carrera ($H)"));
-        homeBtn_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        homeBtn_->setVisible(false);
-        connect(homeBtn_, &QPushButton::clicked, this, [this] {
-            if (sender_->busy() || !link_)
-                return;
-            if (!popup::question(this, QStringLiteral("Buscar el origen"),
-                                 QStringLiteral("La máquina se moverá hasta los finales de carrera. Retire la herramienta "
-                                                "de la placa y compruebe que nada estorba. ¿Continuar?"),
-                                 true))
-                return;
-            QString reply;
-            if (!link_->sendSync(QStringLiteral("$H"), &reply, 120000))
-                popup::warning(this, QStringLiteral("Buscar el origen"), reply);
-        });
-        acts->addWidget(homeBtn_);
-        add(QStringLiteral("Montar sonda"), QStringLiteral("Montar la sonda seleccionada en Calibración"),
-            [this] { calib_->mountSelectedProbe(); }, true);
-        add(QStringLiteral("Montar herramienta"), QStringLiteral("Volver a montar la herramienta de corte"),
-            [this] { calib_->mountTool(); }, true);
-        v->addLayout(acts);
-        auto *steps = new QHBoxLayout;
-        steps->setSpacing(4);
-        steps->addWidget(new QLabel(QStringLiteral("Paso:")));
-        step_ = new QDoubleSpinBox;
-        step_->setRange(0.01, 50);
-        step_->setValue(1.0);
-        step_->setSuffix(QStringLiteral(" mm"));
-        step_->setObjectName(QStringLiteral("pasoMover"));
-        auto *grp = new QButtonGroup(g);
-        for (double st : {0.01, 0.1, 1.0, 10.0}) {
-            auto *b = new QPushButton(QString::number(st).replace(QLatin1Char('.'), QLatin1Char(',')));
-            b->setCheckable(true);
-            b->setChecked(st == 1.0);
-            b->setFixedWidth(52);
-            grp->addButton(b);
-            steps->addWidget(b);
-            connect(b, &QPushButton::clicked, this, [this, st] { step_->setValue(st); });
+            const bool x = z.x, y = z.y, zz = z.z;
+            connect(b, &QPushButton::clicked, this, [this, x, y, zz] { setWorkZero(x, y, zz); });
+            zr->addWidget(b);
         }
-        connect(step_, &QDoubleSpinBox::valueChanged, this, [grp](double val) {
-            for (auto *b : grp->buttons())
-                if (std::abs(b->text().replace(QLatin1Char(','), QLatin1Char('.')).toDouble() - val) < 1e-9)
-                    b->setChecked(true);
-        });
-        steps->addWidget(step_);
-        theme::markExpert(step_);
-        steps->addStretch();
-        v->addLayout(steps);
-        // Movimiento con el teclado: mantener pulsada = mover, soltar = parar
-        auto *kb = new QHBoxLayout;
-        keyboardBtn_ = new QPushButton(icons::icon(QStringLiteral("move")), QStringLiteral("Teclado"));
-        keyboardBtn_->setObjectName(QStringLiteral("moverConTeclado"));
-        keyboardBtn_->setCheckable(true);
-        keyboardBtn_->setToolTip(QStringLiteral("Mover la máquina mientras se mantiene pulsada una tecla (se detiene al "
-                                                "soltarla). Solo en esta pestaña y sin programa en curso."));
-        auto *keysBtn = new QPushButton(icons::icon(QStringLiteral("cog")), QStringLiteral("Teclas…"));
-        keysBtn->setObjectName(QStringLiteral("configurarTeclas"));
+        auto *probeZ = new QPushButton(QStringLiteral("Z-probe"));
+        probeZ->setObjectName(QStringLiteral("ceroZSonda"));
+        probeZ->setToolTip(QStringLiteral("Mide el cero Z con la sonda de continuidad (G38.2)"));
+        probeZ->setProperty("compacto", true);
+        probeZ->setMinimumWidth(0);
+        probeZ->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        connect(probeZ, &QPushButton::clicked, this, [this] { calib_->zeroZWithContinuity(); });
+        zr->addWidget(probeZ);
+        v->addLayout(zr);
         keysInfo_ = new QLabel;
         keysInfo_->setObjectName(QStringLiteral("textoSecundario"));
         keysInfo_->setWordWrap(true);
-        kb->addWidget(keyboardBtn_);
-        kb->addWidget(keysBtn);
-        kb->addWidget(keysInfo_, 1);
-        v->addLayout(kb);
+        v->addWidget(keysInfo_);
         connect(keyboardBtn_, &QPushButton::toggled, this, [this](bool on) { setKeyboardJog(on); });
-        connect(keysBtn, &QPushButton::clicked, this, &CncPage::openJogKeysDialog);
         right->addWidget(g);
     }
     auto *tabs = new QTabWidget;
@@ -669,6 +631,7 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
     tabs->addTab(new FitScrollArea(buildCorrections(), 80), QStringLiteral("Correcciones"));
     // Estado y Mover arriba, pestañas abajo: el divisor deja más sitio a la calibración
     auto *rightSplit = new QSplitter(Qt::Vertical);
+    rightSplit_ = rightSplit;
     // Si la pantalla no es alta, Estado y Mover se desplazan en vez de encimarse
     right->addStretch();
     auto *rightScroll = new FitScrollArea(rightW, 200);
@@ -680,13 +643,16 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
     tabs->setMinimumHeight(150);
     rightSplit->setStretchFactor(0, 0);
     rightSplit->setStretchFactor(1, 1);
-    rightSplit->setMinimumWidth(440);
+    rightSplit->setMinimumWidth(380);
     rightSplit->setMaximumWidth(660);
     split->addWidget(rightSplit);
     split->setStretchFactor(1, 3);
     split->setStretchFactor(2, 2);
     split->setCollapsible(1, false);
     split->setSizes({250, 900, 560});
+    // Mientras el usuario no mueva los divisores, el reparto se adapta al tamaño de la ventana
+    connect(split, &QSplitter::splitterMoved, this, [this] { userSplit_ = true; });
+    connect(rightSplit, &QSplitter::splitterMoved, this, [this] { userSplit_ = true; });
 
     // --- Conexiones ------------------------------------------------------------
     {
@@ -909,7 +875,8 @@ void CncPage::applyJog()
     }
     const double f = slow_ && keys_.shiftSlow ? 0.25 : 1.0;
     const auto m = machineFn_();
-    jog_->move(dir, std::min(keys_.feedXY, m.maxFeedXY) * f, std::min(keys_.feedZ, m.maxFeedZ) * f);
+    const double feed = manualFeed_ ? manualFeed_->value() : keys_.feedXY;   // «Avance manual»
+    jog_->move(dir, std::min(feed, m.maxFeedXY) * f, std::min(feed, m.maxFeedZ) * f);
 }
 
 void CncPage::releaseKeys()
@@ -955,7 +922,8 @@ void CncPage::refreshKeysInfo()
     keysInfo_->setText(keyboardJog_ ? QStringLiteral("X %1 %2 · Y %3 %4 · Z %5 %6")
                                           .arg(n(JogKeys::XPlus), n(JogKeys::XMinus), n(JogKeys::YPlus), n(JogKeys::YMinus),
                                                n(JogKeys::ZPlus), n(JogKeys::ZMinus))
-                                    : QStringLiteral("Desactivado"));
+                                    : QString());
+    keysInfo_->setVisible(keyboardJog_);   // las teclas solo se muestran mientras está activo
 }
 
 void CncPage::openJogKeysDialog()
@@ -965,6 +933,24 @@ void CncPage::openJogKeysDialog()
     JogKeysDialog dlg(keys_, m.maxFeedXY, m.maxFeedZ, this);
     if (dlg.exec() == QDialog::Accepted)
         setJogKeys(dlg.keys());
+}
+
+void CncPage::resizeEvent(QResizeEvent *e)
+{
+    QWidget::resizeEvent(e);
+    if (userSplit_ || !mainSplit_ || !rightSplit_)
+        return;
+    // Columna derecha: algo más de un tercio; Estado y Mover, como mucho el 45 % del alto
+    // (se desplazan si no caben): el resto para Consola / Calibración / Correcciones
+    const int W = mainSplit_->width(), H = rightSplit_->height();
+    if (W > 0) {
+        const int machines = 230, right = std::max(400, static_cast<int>(W * 0.36));
+        mainSplit_->setSizes({machines, std::max(300, W - machines - right), right});
+    }
+    if (H > 0) {
+        const int top = std::min(rightSplit_->widget(0)->sizeHint().height(), static_cast<int>(H * 0.45));
+        rightSplit_->setSizes({top, std::max(150, H - top)});
+    }
 }
 
 void CncPage::hideEvent(QHideEvent *e)
@@ -1157,8 +1143,7 @@ void CncPage::refreshMachines()
                                             "simulada y el emulador.</span>"));
     if (realtimeBox_)
         realtimeBox_->setVisible(real && connected);
-    if (homeBtn_)
-        homeBtn_->setVisible(real && connected && grbl_->settings().count(22) && grbl_->settings().at(22) > 0.5);
+    refreshManualLimits();
     if (real && connected && ovLabel_) {
         const auto &s = grbl_->status();
         ovLabel_->setText(QStringLiteral("Avance <b>%1 %</b> · Husillo <b>%2 %</b> · Rápidos <b>%3 %</b>")
@@ -1493,6 +1478,7 @@ void CncPage::updateLive()
     tile_[0]->setText(num(pos.x));
     tile_[1]->setText(num(pos.y));
     tile_[2]->setText(num(pos.z));
+    refreshSpindleButton();
     machinePos_->setText(QStringLiteral("Máquina: X %1  Y %2  Z %3 · origen G54: X %4 Y %5 Z %6")
                              .arg(num(w.x() + o.x()), num(w.y() + o.y()), num(w.z() + o.z()))
                              .arg(num(o.x()), num(o.y()), num(o.z())));
@@ -1518,6 +1504,87 @@ void CncPage::updateLive()
         remaining_->clear();
     }
     updateState();
+}
+
+double CncPage::stepValue() const
+{
+    bool ok = false;
+    double v = QLocale().toDouble(step_->currentText().trimmed(), &ok);
+    if (!ok)
+        v = step_->currentText().trimmed().toDouble(&ok);
+    return ok && v > 0 ? std::min(v, 100.0) : 1.0;
+}
+
+void CncPage::refreshManualLimits()
+{
+    if (!spindleRpm_)
+        return;
+    const auto m = machineFn_();
+    const int maxRpm = std::max(100, static_cast<int>(m.spindleMaxRpm));
+    const bool first = spindleRpm_->maximum() < 100;
+    spindleRpm_->setRange(100, maxRpm);
+    if (first)
+        spindleRpm_->setValue(std::min(10000, maxRpm));
+    manualFeed_->setMaximum(std::max(10, static_cast<int>(m.maxFeedXY)));
+    calib_->setManualFeed(manualFeed_->value());
+    refreshSpindleButton();
+}
+
+void CncPage::refreshSpindleButton()
+{
+    if (!spindleBtn_)
+        return;
+    const bool on = link_ && link_->spindleRunning();
+    if (spindleBtn_->isChecked() != on)
+        spindleBtn_->setChecked(on);
+    spindleBtn_->setText(on ? QStringLiteral("Apagar") : QStringLiteral("Encender"));
+    spindleBtn_->setEnabled(link_ && link_->isConnected() && !sender_->busy());
+}
+
+void CncPage::toggleSpindle()
+{
+    if (!link_ || sender_->busy()) {
+        refreshSpindleButton();
+        return;
+    }
+    QString reply;
+    if (!link_->spindleRunning()) {
+        const int rpm = spindleRpm_->value();
+        if (!popup::question(this, QStringLiteral("Encender el husillo"),
+                             QStringLiteral("El husillo girará a %1 RPM.\n\n• La fresa está bien apretada en la pinza.\n"
+                                            "• No toca la placa ni nada que la frene.\n• Manos, cables y objetos lejos de "
+                                            "la herramienta.\n\n¿Seguro que quiere encenderlo?")
+                                 .arg(rpm),
+                             true)) {
+            refreshSpindleButton();
+            return;
+        }
+        if (!link_->sendSync(QStringLiteral("M3 S%1").arg(rpm), &reply))
+            popup::warning(this, QStringLiteral("Encender el husillo"), reply);
+    } else if (!link_->sendSync(QStringLiteral("M5"), &reply)) {
+        popup::warning(this, QStringLiteral("Apagar el husillo"), reply);
+    }
+    refreshSpindleButton();
+}
+
+void CncPage::homeMachine()
+{
+    if (sender_->busy() || !link_)
+        return;
+    if (!link_->isSimulated() && grbl_ && grbl_->settings().count(22) && grbl_->settings().at(22) < 0.5) {
+        popup::warning(this, QStringLiteral("Home de la máquina"),
+                       QStringLiteral("La búsqueda de origen está desactivada en GRBL ($22 = 0). Si la máquina tiene "
+                                      "finales de carrera, actívela en «Ajustes de GRBL ($$)…»."));
+        return;
+    }
+    if (!popup::question(this, QStringLiteral("Home de la máquina"),
+                         QStringLiteral("La máquina buscará su origen moviéndose hasta los finales de carrera ($H). "
+                                        "Retire la herramienta de la placa y compruebe que nada estorba. ¿Continuar?"),
+                         true))
+        return;
+    QString reply;
+    if (!link_->sendSync(QStringLiteral("$H"), &reply, 120000))
+        popup::warning(this, QStringLiteral("Home de la máquina"), reply);
 }
 
 void CncPage::updateState()

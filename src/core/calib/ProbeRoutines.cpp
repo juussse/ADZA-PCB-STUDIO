@@ -231,7 +231,9 @@ HeightMapRun probeHeightMap(RoutineContext &ctx, const HeightMapParams &p)
     g.dy = (p.y1 - p.y0) / (p.ny - 1);
     g.z.assign(static_cast<size_t>(p.nx) * p.ny, 0.0);
     g.valid.assign(g.z.size(), 0);
-    g.refX = p.x0, g.refY = p.y0;
+    // Punto de referencia: el elegido o, si no, el centro de la zona (las correcciones son relativas a él)
+    g.refX = p.customReference ? p.refX : (p.x0 + p.x1) / 2;
+    g.refY = p.customReference ? p.refY : (p.y0 + p.y1) / 2;
     const int total = p.nx * p.ny;
 
     P.progress(0, "Punto de referencia");
@@ -254,15 +256,11 @@ HeightMapRun probeHeightMap(RoutineContext &ctx, const HeightMapParams &p)
         zref = 0;
         r.zeroSet = true;
     }
-    g.z[0] = zref;
-    g.valid[0] = 1;
     double maxSeen = zref;
-    int done = 1;
+    int done = 0;
     for (int j = 0; j < p.ny; ++j) {
         for (int k = 0; k < p.nx; ++k) {
             const int i = (j % 2 == 0) ? k : p.nx - 1 - k;   // en zigzag
-            if (i == 0 && j == 0)
-                continue;
             const double x = g.x0 + i * g.dx, y = g.y0 + j * g.dy;
             P.progress(double(done) / total, "Punto " + std::to_string(done + 1) + " de " + std::to_string(total));
             const double travel = maxSeen + p.clearance;

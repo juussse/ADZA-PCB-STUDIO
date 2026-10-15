@@ -24,8 +24,9 @@ namespace adza::app {
 
 /// La rueda del ratón sobre un campo numérico, una lista desplegable o un deslizador
 /// solo cambia su valor si antes se hizo clic en él (tiene el foco). Si no, la rueda
-/// desplaza el panel que lo contiene, como si el campo no estuviera. Se instala una vez
-/// para toda la aplicación.
+/// desplaza el panel que lo contiene, como si el campo no estuviera. Además, las ventanas
+/// emergentes se ajustan a la pantalla (si no caben, su contenido se desplaza). Se instala
+/// una vez para toda la aplicación.
 void installWheelGuard();
 
 /// Contenedor para un texto que cambia muy a menudo (posición, línea en curso…).
@@ -63,14 +64,20 @@ private:
 class JogPad : public QWidget {
     Q_OBJECT
 public:
-    explicit JogPad(QWidget *parent = nullptr);
+    /// Con `machineHome`, la casa del centro es el origen de la MÁQUINA ($H, finales de
+    /// carrera) y abajo a la izquierda hay otra casa, «work», para ir al cero de trabajo.
+    /// Sin él, la casa del centro va al cero de trabajo.
+    explicit JogPad(bool machineHome = false, QWidget *parent = nullptr);
 
 signals:
     /// Dirección del movimiento (−1, 0, +1 en X e Y).
     void jog(int dx, int dy);
     /// Dirección en Z (+1 sube, −1 baja).
     void jogZ(int dz);
+    /// Ir al cero de trabajo (X0 Y0).
     void home();
+    /// Búsqueda del origen de la máquina con los finales de carrera ($H).
+    void machineHome();
 
 protected:
     void changeEvent(QEvent *e) override;
@@ -78,6 +85,7 @@ protected:
 private:
     void refreshIcons();
     QPushButton *xp_, *xm_, *yp_, *ym_, *zp_, *zm_, *center_;
+    QToolButton *work_ = nullptr;
 };
 
 class StepIndicator : public QWidget {

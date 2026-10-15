@@ -1514,18 +1514,10 @@ void SimulationView::resizeEvent(QResizeEvent *)
 
 void SimulationView::mousePressEvent(QMouseEvent *e)
 {
-    double yaw, pitch;
-    if (mode_ == Mode::ThreeD && e->button() == Qt::LeftButton
-        && viewcube::pick(cam_, cubeArea(), e->position(), yaw, pitch)) {
-        cam_.yawDeg = yaw;
-        cam_.pitchDeg = pitch;
-        userMoved_ = true;
-        drag_ = Drag::None;
-        invalidateLines();
-        scheduleDetail();
-        return;
-    }
     last_ = e->pos();
+    pressAt_ = e->pos();
+    // Sobre el cubo: arrastrar gira la cámara; un clic sin mover elige la cara
+    cubePress_ = mode_ == Mode::ThreeD && e->button() == Qt::LeftButton && cubeArea().contains(e->position());
     drag_ = mode_ == Mode::ThreeD && e->button() == Qt::LeftButton ? Drag::Orbit : Drag::Pan;
 }
 
@@ -1562,8 +1554,17 @@ void SimulationView::mouseMoveEvent(QMouseEvent *e)
     invalidateLines();
 }
 
-void SimulationView::mouseReleaseEvent(QMouseEvent *)
+void SimulationView::mouseReleaseEvent(QMouseEvent *e)
 {
+    double yaw, pitch;
+    if (cubePress_ && (e->pos() - pressAt_).manhattanLength() < 4
+        && viewcube::pick(cam_, cubeArea(), QPointF(pressAt_), yaw, pitch)) {
+        cam_.yawDeg = yaw;
+        cam_.pitchDeg = pitch;
+        userMoved_ = true;
+        invalidateLines();
+    }
+    cubePress_ = false;
     drag_ = Drag::None;
     scheduleDetail();
     update();

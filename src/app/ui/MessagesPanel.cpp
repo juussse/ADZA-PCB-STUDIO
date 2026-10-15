@@ -83,6 +83,7 @@ void MessagesPanel::addMessages(const QList<ImportMessage> &msgs)
     }
     applyFilter();
     emit countsChanged(errors_, warnings_);
+    emit added(msgs);
 }
 
 void MessagesPanel::addMessage(Severity s, const QString &file, const QString &text)

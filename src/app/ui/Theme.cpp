@@ -160,11 +160,14 @@ QPlainTextEdit#consola { background: #0B1424; color: #CFE3FF; border: 1px solid 
     selection-background-color: #3A64A8; }
 QLineEdit#ordenConsola { background: #0B1424; color: #E6EEF9; border: 1px solid #1C2E4F; border-radius: 6px;
     padding: 5px 8px; }
-QPushButton[jog="true"] { background: @panel; color: @accent; border: 2px solid @border2; border-radius: 12px;
-    font-size: 12pt; font-weight: 700; padding: 6px; }
-QPushButton[jog="true"]:hover { background: @selLight; border-color: @accent; }
-QPushButton[jog="true"]:pressed { background: @track; }
+QPushButton[jog="true"], QToolButton[jog="true"] { background: @panel; color: @accent; border: 1px solid @border2;
+    border-radius: 8px; font-size: 9pt; font-weight: 700; padding: 3px; }
+QToolButton[jog="true"] { font-size: 7pt; font-weight: 600; padding: 1px 3px; }
+QPushButton[jog="true"]:hover, QToolButton[jog="true"]:hover { background: @selLight; border-color: @accent; }
+QPushButton[jog="true"]:pressed, QToolButton[jog="true"]:pressed { background: @track; }
 QFrame#pildoraVisor { background: @panel; border: 1px solid @border; border-radius: 10px; }
+QFrame#notificacion { background: @panel; border: 1px solid @border2; border-radius: 8px; }
+QPushButton[compacto="true"] { padding: 3px 8px; font-size: 8.5pt; min-height: 0; }
 QWidget#panelOperacion { background: @panel; border-left: 1px solid @border; }
 QLabel#valorGrande { font-size: 13pt; font-weight: 600; }
 QLabel#etiquetaEstado { border-radius: 9px; padding: 2px 10px; font-weight: 700; }

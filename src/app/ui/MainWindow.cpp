@@ -10,6 +10,7 @@
 #include "LayerPanel.h"
 #include "MachineProfileDialog.h"
 #include "MessagesPanel.h"
+#include "Notifications.h"
 #include "PcbViewer.h"
 #include "PcbViewer3D.h"
 #include "SimulationPage.h"
@@ -149,6 +150,13 @@ MainWindow::MainWindow(QWidget *parent)
     addDockWidget(Qt::BottomDockWidgetArea, dock);
     resizeDocks({dock}, {150}, Qt::Vertical);
     messagesDock_ = dock;
+    // Los mensajes se muestran como notificaciones en burbuja; el panel queda como historial
+    notifications_ = new NotificationCenter(centralWidget());
+    connect(messages_, &MessagesPanel::added, notifications_, &NotificationCenter::notifyMessages);
+    connect(notifications_, &NotificationCenter::historyRequested, this, [this] {
+        messagesDock_->show();
+        messagesDock_->raise();
+    });
 
     // Barra de estado
     statusCoords_ = new QLabel(QStringLiteral("X —  Y —"));
@@ -194,6 +202,8 @@ MainWindow::MainWindow(QWidget *parent)
         messagesDock_->setFloating(false);
         addDockWidget(Qt::BottomDockWidgetArea, messagesDock_);
     }
+    // El panel de mensajes es el historial: oculto hasta que se pida (Ver → Historial de mensajes)
+    messagesDock_->hide();
     // El historial empieza con la ventana ya preparada (lo de arriba no se deshace)
     history_->clear();
     QTimer::singleShot(0, history_, &UndoHistory::clear);
@@ -769,7 +779,7 @@ void MainWindow::buildMenus()
     mView->addAction(QStringLiteral("Alejar"), QKeySequence::ZoomOut, this, [this] { viewer_->zoomBy(1 / 1.25); });
     mView->addSeparator();
     auto *actMessages = messagesDock_->toggleViewAction();
-    actMessages->setText(QStringLiteral("Panel de mensajes"));
+    actMessages->setText(QStringLiteral("Historial de mensajes"));
     actMessages->setObjectName(QStringLiteral("verMensajes"));
     mView->addAction(actMessages);
     actDark_ = mView->addAction(QStringLiteral("Tema oscuro"));

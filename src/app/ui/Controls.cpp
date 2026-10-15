@@ -6,6 +6,16 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QWheelEvent>
+#include <QColorDialog>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFileDialog>
+#include <QFontDialog>
+#include <QGuiApplication>
+#include <QInputDialog>
+#include <QMessageBox>
+#include <QProgressDialog>
+#include <QScreen>
 
 #include "Theme.h"
 
@@ -29,12 +39,18 @@ namespace adza::app {
 // ===========================================================================
 // JogPad
 // ===========================================================================
+static void fitDialog(QWidget *w);
+
 namespace {
 class WheelGuard : public QObject {
 public:
     using QObject::QObject;
     bool eventFilter(QObject *o, QEvent *e) override
     {
+        if (e->type() == QEvent::Show && o->isWidgetType()) {
+            fitDialog(static_cast<QWidget *>(o));
+            return false;
+        }
         if ((e->type() != QEvent::Wheel && e->type() != QEvent::Polish) || !o->isWidgetType())
             return false;
         auto *w = static_cast<QWidget *>(o);
@@ -65,6 +81,68 @@ public:
     }
 };
 } // namespace
+
+/// Ventanas emergentes propias: que quepan en la pantalla en la que se abren. Si su
+/// contenido no cabe, se desplaza (los botones Aceptar/Cancelar quedan siempre a la vista).
+static void fitDialog(QWidget *w)
+{
+    auto *dlg = qobject_cast<QDialog *>(w);
+    if (!dlg || !dlg->isWindow() || qobject_cast<QMessageBox *>(dlg) || qobject_cast<QFileDialog *>(dlg)
+        || qobject_cast<QProgressDialog *>(dlg) || qobject_cast<QInputDialog *>(dlg) || qobject_cast<QColorDialog *>(dlg)
+        || qobject_cast<QFontDialog *>(dlg))
+        return;
+    QScreen *scr = dlg->screen() ? dlg->screen() : QGuiApplication::primaryScreen();
+    if (!scr)
+        return;
+    const QRect avail = scr->availableGeometry();
+    const int frameW = std::max(0, dlg->frameGeometry().width() - dlg->width());
+    const int frameH = std::max(30, dlg->frameGeometry().height() - dlg->height());
+    const int maxW = std::max(320, avail.width() - frameW - 24);
+    const int maxH = std::max(240, avail.height() - frameH - 24);
+    if (!dlg->property("adzaAjustada").toBool()) {
+        dlg->setProperty("adzaAjustada", true);
+        const QSize need = dlg->sizeHint().expandedTo(dlg->minimumSizeHint()).expandedTo(dlg->minimumSize());
+        if ((need.height() > maxH || need.width() > maxW) && dlg->layout()) {
+            QLayout *old = dlg->layout();
+            QDialogButtonBox *box = nullptr;
+            for (int i = 0; i < old->count(); ++i)
+                if (auto *b = qobject_cast<QDialogButtonBox *>(old->itemAt(i)->widget()))
+                    box = b;
+            if (box)
+                old->removeWidget(box);
+            const QMargins m = old->contentsMargins();
+            auto *inner = new QWidget;
+            inner->setLayout(old);   // el contenido pasa a la zona desplazable
+            auto *area = new QScrollArea;
+            area->setObjectName(QStringLiteral("contenidoDesplazable"));
+            area->setWidget(inner);
+            area->setWidgetResizable(true);
+            area->setFrameShape(QFrame::NoFrame);
+            auto *nl = new QVBoxLayout(dlg);
+            nl->setContentsMargins(0, 0, 0, box ? m.bottom() : 0);
+            nl->addWidget(area, 1);
+            if (box) {
+                auto *bl = new QHBoxLayout;
+                bl->setContentsMargins(m.left(), 6, m.right(), 0);
+                bl->addWidget(box);
+                nl->addLayout(bl);
+            }
+        }
+        dlg->setMinimumSize(std::min(dlg->minimumWidth(), maxW), std::min(dlg->minimumHeight(), maxH));
+    }
+    // Tamaño y posición dentro de la pantalla (centrada sobre la ventana principal si cabe)
+    QSize sz = dlg->size().boundedTo(QSize(maxW, maxH));
+    if (sz != dlg->size())
+        dlg->resize(sz);
+    QRect g = dlg->frameGeometry();
+    if (g.width() <= 0 || g.height() <= 0)
+        return;
+    QPoint tl = g.topLeft();
+    tl.setX(std::clamp(tl.x(), avail.left(), std::max(avail.left(), avail.right() - g.width() + 1)));
+    tl.setY(std::clamp(tl.y(), avail.top(), std::max(avail.top(), avail.bottom() - g.height() + 1)));
+    if (tl != g.topLeft())
+        dlg->move(tl);
+}
 
 void installWheelGuard()
 {
@@ -125,18 +203,19 @@ QSize FitScrollArea::minimumSizeHint() const
     return {w, minHeight_};
 }
 
-JogPad::JogPad(QWidget *parent) : QWidget(parent)
+JogPad::JogPad(bool machineHome, QWidget *parent) : QWidget(parent)
 {
     // Rejilla 3 × 3: Y+ / Z+ arriba, X− · origen · X+ en el centro, Y− / Z− abajo
     auto *g = new QGridLayout(this);
     g->setContentsMargins(0, 0, 0, 0);
-    g->setSpacing(8);
+    g->setSpacing(5);
     auto make = [this](const QString &t, const QString &name, const QString &tip) {
         auto *b = new QPushButton(t, this);
         b->setObjectName(name);
         b->setToolTip(tip);
         b->setProperty("jog", true);
-        b->setMinimumSize(64, 40);
+        b->setMinimumSize(44, 30);
+        b->setMaximumWidth(72);
         b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         b->setCursor(Qt::PointingHandCursor);
         return b;
@@ -147,8 +226,27 @@ JogPad::JogPad(QWidget *parent) : QWidget(parent)
     xm_ = make(QStringLiteral("X−"), QStringLiteral("moverXmenos"), QStringLiteral("Mover X a la izquierda un paso"));
     zp_ = make(QStringLiteral("Z+"), QStringLiteral("moverZmas"), QStringLiteral("Subir Z un paso"));
     zm_ = make(QStringLiteral("Z−"), QStringLiteral("moverZmenos"), QStringLiteral("Bajar Z un paso"));
-    center_ = make(QString(), QStringLiteral("irOrigen"), QStringLiteral("Ir al origen de trabajo X0 Y0"));
-    center_->setIconSize(QSize(26, 26));
+    if (machineHome) {
+        center_ = make(QString(), QStringLiteral("origenMaquina"),
+                       QStringLiteral("Home: búsqueda del origen de la máquina con los finales de carrera ($H)"));
+        // Cero de trabajo: la misma casa con «work» debajo, abajo a la izquierda
+        work_ = new QToolButton(this);
+        work_->setObjectName(QStringLiteral("irOrigen"));
+        work_->setToolTip(QStringLiteral("Ir al cero de trabajo X0 Y0 (sube antes a la altura segura)"));
+        work_->setProperty("jog", true);
+        work_->setText(QStringLiteral("work"));
+        work_->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+        work_->setIconSize(QSize(15, 15));
+        work_->setMinimumSize(44, 30);
+        work_->setMaximumWidth(72);
+        work_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        work_->setCursor(Qt::PointingHandCursor);
+        g->addWidget(work_, 2, 0);
+        connect(work_, &QToolButton::clicked, this, &JogPad::home);
+    } else {
+        center_ = make(QString(), QStringLiteral("irOrigen"), QStringLiteral("Ir al origen de trabajo X0 Y0"));
+    }
+    center_->setIconSize(QSize(18, 18));
     refreshIcons();
     g->addWidget(yp_, 0, 1);
     g->addWidget(zp_, 0, 2);
@@ -165,12 +263,17 @@ JogPad::JogPad(QWidget *parent) : QWidget(parent)
     connect(xm_, &QPushButton::clicked, this, [this] { emit jog(-1, 0); });
     connect(zp_, &QPushButton::clicked, this, [this] { emit jogZ(1); });
     connect(zm_, &QPushButton::clicked, this, [this] { emit jogZ(-1); });
-    connect(center_, &QPushButton::clicked, this, &JogPad::home);
+    if (machineHome)
+        connect(center_, &QPushButton::clicked, this, &JogPad::machineHome);
+    else
+        connect(center_, &QPushButton::clicked, this, &JogPad::home);
 }
 
 void JogPad::refreshIcons()
 {
     center_->setIcon(icons::icon(QStringLiteral("home"), theme::accent()));
+    if (work_)
+        work_->setIcon(icons::icon(QStringLiteral("home"), theme::accent()));
 }
 
 void JogPad::changeEvent(QEvent *e)

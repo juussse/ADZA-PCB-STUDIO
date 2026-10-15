@@ -27,6 +27,8 @@
 class QCheckBox;
 class QComboBox;
 class QToolButton;
+class QSpinBox;
+class QSplitter;
 class QDoubleSpinBox;
 class QLabel;
 class QLineEdit;
@@ -97,6 +99,10 @@ public:
     void setJogKeys(const JogKeys &k);
     const JogKeys &jogKeys() const { return keys_; }
     void openJogKeysDialog();
+    /// Home de la máquina ($H, finales de carrera), con confirmación.
+    void homeMachine();
+    /// Encender (M3, con confirmación) o apagar (M5) el husillo a mano.
+    void toggleSpindle();
     JogController *jogController() const { return jog_; }
     /// Velocidad del emulador (pruebas y ensayos).
     void setEmulatorTimeScale(double f) { emulatorScale_ = f; }
@@ -147,8 +153,12 @@ signals:
 protected:
     bool eventFilter(QObject *o, QEvent *e) override;
     void hideEvent(QHideEvent *e) override;
+    void resizeEvent(QResizeEvent *e) override;
 
 private:
+    double stepValue() const;
+    void refreshManualLimits();
+    void refreshSpindleButton();
     QWidget *buildCorrections();
     QWidget *buildMachines();
     void refreshMachines();
@@ -208,7 +218,11 @@ private:
     QLabel *state_, *work_, *machinePos_;
     QLabel *tile_[3];
     QTabWidget *panelTabs_;
-    QDoubleSpinBox *step_;
+    QComboBox *step_;
+    QSplitter *mainSplit_ = nullptr, *rightSplit_ = nullptr;
+    bool userSplit_ = false;   ///< el usuario movió un divisor: se respeta su reparto
+    QSpinBox *manualFeed_ = nullptr, *spindleRpm_ = nullptr;
+    QPushButton *spindleBtn_ = nullptr;
     // Consola
     QPlainTextEdit *console_;
     QLineEdit *consoleIn_;

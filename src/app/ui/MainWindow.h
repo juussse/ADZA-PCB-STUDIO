@@ -26,6 +26,7 @@ class QTreeWidget;
 namespace adza::app {
 
 class UndoHistory;
+class NotificationCenter;
 
 class BoardSetupPanel;
 class CalibrationPage;
@@ -87,6 +88,7 @@ public:
     SimulationPage *simulationPage() const { return simPage_; }
     CalibrationPage *calibrationPage() const;
     UndoHistory *history() const { return history_; }
+    NotificationCenter *notifications() const { return notifications_; }
     /// Abre en Operaciones la operación «Agujeros fiduciales» (posiciones de los fiduciales).
     void editFiducials();
     CncPage *cncPage() const { return cncPage_; }
@@ -179,6 +181,7 @@ private:
     QLabel *statusMeasure_;
 
     class UndoHistory *history_ = nullptr;
+    NotificationCenter *notifications_ = nullptr;
     QAction *actUndo_ = nullptr, *actRedo_ = nullptr;
     QAction *actImport_;
     QAction *actImportZip_;

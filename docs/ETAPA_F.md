@@ -78,12 +78,14 @@ Hasta la Etapa G no hay conexión con la CNC. La pestaña Calibración trabaja c
 ## 3. Mapa de alturas
 
 * **Zona:** por defecto, el material menos 6 mm por cada lado, fuera de los fiduciales sugeridos. El botón «Zona de las
-  trayectorias de esta cara» la ajusta a lo que se va a cortar.
+  trayectorias» la ajusta a lo que se va a cortar.
 * **Puntos:** de 2×2 a 40×40, unos 15 mm entre puntos por defecto. El recorrido es en zigzag.
-* **Punto de referencia** (el primero):
+* **Punto de referencia** (se mide el primero). Desde la v0.9.5, por defecto en el **centro de la placa**; «Referencia
+  aquí» lo pone en la posición actual de la herramienta y «Referencia al centro» lo devuelve al centro. Se ve en el
+  visualizador como una cruz roja «ref.»:
   * con la sonda de **continuidad**, la herramienta es la sonda y el cero Z se fija ahí mismo;
   * con la **3D**, las alturas son relativas a ese punto y la pestaña recuerda que hay que fijar ahí el cero Z de la
-    herramienta (botón «Ir al punto de referencia»).
+    herramienta (botón «Ir a la referencia»).
 * **Seguridad:**
   * se busca hacia abajo solo hasta 1 mm bajo la referencia, y nunca a menos de 0,3 mm del fondo de la placa (así no se
     raya la base si hay un agujero);

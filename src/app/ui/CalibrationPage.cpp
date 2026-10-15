@@ -127,9 +127,10 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         auto *w = new QWidget;
         auto *v = new QVBoxLayout(w);
         v->addWidget(note(QStringLiteral(
-            "La sonda toca el cobre en una rejilla de puntos y se guarda la altura de cada uno. Con la sonda de "
-            "<b>continuidad</b> la propia herramienta es la sonda y el cero Z se fija en el primer punto (punto de "
-            "referencia); con la <b>3D</b>, fije después el cero Z de la herramienta en ese punto.<br>"
+            "La sonda toca el cobre en una rejilla de puntos y se guarda la altura de cada uno. Primero mide el "
+            "<b>punto de referencia</b> (por defecto, el centro de la placa): con la sonda de <b>continuidad</b> la "
+            "propia herramienta es la sonda y el cero Z se fija ahí; con la <b>3D</b>, fije después el cero Z de la "
+            "herramienta en ese punto.<br>"
             "La corrección se activa en la pestaña <b>Correcciones</b>.")));
         auto *f = new QFormLayout;
         // 6 mm dentro del borde: fuera de los fiduciales sugeridos
@@ -154,10 +155,38 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         r3->addWidget(new QLabel(QStringLiteral("×")));
         r3->addWidget(hny_);
         f->addRow(QStringLiteral("Puntos:"), r3);
+        // Punto de referencia: las correcciones son relativas a él (allí se fija el cero Z)
+        refX_ = spin(-500, 500, W / 2, 2);
+        refY_ = spin(-500, 500, H / 2, 2);
+        refX_->setObjectName(QStringLiteral("referenciaX"));
+        refY_->setObjectName(QStringLiteral("referenciaY"));
+        auto *rr = new QHBoxLayout;
+        rr->addWidget(refX_);
+        rr->addWidget(refY_);
+        f->addRow(QStringLiteral("Referencia X, Y:"), rr);
+        auto *rrb = new QHBoxLayout;
+        auto *bRefHere = new QPushButton(icons::icon(QStringLiteral("target")), QStringLiteral("Referencia aquí"));
+        bRefHere->setObjectName(QStringLiteral("referenciaAqui"));
+        bRefHere->setToolTip(QStringLiteral("Asignar el punto de referencia aquí: la posición actual de la herramienta (X, Y)"));
+        auto *bRefCenter = new QPushButton(icons::icon(QStringLiteral("center")), QStringLiteral("Referencia al centro"));
+        bRefCenter->setObjectName(QStringLiteral("referenciaCentro"));
+        bRefCenter->setToolTip(QStringLiteral("Punto de referencia central: el centro de la placa"));
+        rrb->addWidget(bRefHere);
+        rrb->addWidget(bRefCenter);
+        f->addRow(QString(), rrb);
+        connect(bRefHere, &QPushButton::clicked, this, &CalibrationPage::setReferenceHere);
+        connect(bRefCenter, &QPushButton::clicked, this, &CalibrationPage::setReferenceCenter);
+        for (auto *sp : {refX_, refY_})
+            connect(sp, &QDoubleSpinBox::valueChanged, this, [this] {
+                if (!updating_ && !settingRef_)
+                    refCentered_ = false;   // escrito a mano
+                emit overlayChanged();
+            });
         hClear_ = spin(0.5, 10, 2.0, 2);
         hBelow_ = spin(0.2, 1.3, 1.0, 2);
         f->addRow(QStringLiteral("Altura entre puntos:"), hClear_);
-        f->addRow(QStringLiteral("Buscar hasta (bajo la ref.):"), hBelow_);
+        f->addRow(QStringLiteral("Buscar hasta:"), hBelow_);
+        hBelow_->setToolTip(QStringLiteral("Profundidad máxima de búsqueda por debajo del punto de referencia"));
         hView_ = new QComboBox;
         hView_->setObjectName(QStringLiteral("vistaMapa"));
         hView_->addItems({QStringLiteral("Colores"), QStringLiteral("Relieve (alturas exageradas)"), QStringLiteral("Solo los puntos")});
@@ -166,11 +195,8 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         hExag_->setPrefix(QStringLiteral("×"));
         hExag_->setSpecialValueText(QStringLiteral("automática"));
         hExag_->setSingleStep(50);
-        auto *rv = new QHBoxLayout;
-        rv->addWidget(hView_, 1);
-        rv->addWidget(new QLabel(QStringLiteral("Exageración:")));
-        rv->addWidget(hExag_);
-        f->addRow(QStringLiteral("Vista del mapa:"), rv);
+        f->addRow(QStringLiteral("Vista del mapa:"), hView_);
+        f->addRow(QStringLiteral("Exageración:"), hExag_);
         v->addLayout(f);
         auto *bBoard = new QPushButton(QStringLiteral("Ajustar a la placa"));
         bBoard->setObjectName(QStringLiteral("ajustarMapaPlaca"));
@@ -184,7 +210,8 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
             connect(sp, &QSpinBox::valueChanged, this, [this] { updatePlan(); });
         connect(hView_, &QComboBox::currentIndexChanged, this, [this] { emit overlayChanged(); });
         connect(hExag_, &QDoubleSpinBox::valueChanged, this, [this] { emit overlayChanged(); });
-        auto *bArea = new QPushButton(QStringLiteral("Zona de las trayectorias de esta cara"));
+        auto *bArea = new QPushButton(QStringLiteral("Zona de las trayectorias"));
+        bArea->setToolTip(QStringLiteral("La zona del mapa cubre las trayectorias de esta cara (2 mm de margen)"));
         connect(bArea, &QPushButton::clicked, this, [this] {
             const auto T = board::machiningTransform(model_->board(), side());
             geo::BBox b;
@@ -216,8 +243,9 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         connect(bRef, &QPushButton::clicked, this, &CalibrationPage::goToReference);
         auto *bClear = new QPushButton(QStringLiteral("Borrar el mapa"));
         connect(bClear, &QPushButton::clicked, this, &CalibrationPage::clearHeightMap);
+        bRef->setText(QStringLiteral("Ir a la referencia"));
+        v->addWidget(bMeasure);
         auto *rb = new QHBoxLayout;
-        rb->addWidget(bMeasure);
         rb->addWidget(bRef);
         rb->addWidget(bClear);
         v->addLayout(rb);
@@ -367,6 +395,8 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
     });
     connect(model_, &ProjectModel::boardChanged, this, [this] {
         const auto &b = model_->board();
+        if (refCentered_)
+            setReferenceCenter();
         eW_->setValue(b.stockWidth);
         eH_->setValue(b.stockHeight);
         hx0_->setValue(6);
@@ -574,6 +604,19 @@ void CalibrationPage::paintOverlay(QPainter &p, const std::function<bool(double,
                 if (pt(plan_.px(i), plan_.py(j), a))
                     p.drawEllipse(a, 1.8, 1.8);
             }
+    }
+    // Punto de referencia previsto (cruz roja en un círculo)
+    if (!h.measured() || std::fabs(h.refX - refX_->value()) > 1e-6 || std::fabs(h.refY - refY_->value()) > 1e-6) {
+        QPointF a;
+        if (pt(refX_->value(), refY_->value(), a)) {
+            p.setPen(QPen(red, 1.4));
+            p.setBrush(Qt::NoBrush);
+            p.drawEllipse(a, 6, 6);
+            p.drawLine(a + QPointF(-9, 0), a + QPointF(9, 0));
+            p.drawLine(a + QPointF(0, -9), a + QPointF(0, 9));
+            p.setPen(QColor(255, 140, 140));
+            p.drawText(a + QPointF(9, -8), QStringLiteral("ref."));
+        }
     }
     p.setPen(QPen(QColor(255, 150, 0), 1.6));
     for (int c : planConflicts_) {
@@ -873,7 +916,9 @@ bool CalibrationPage::send(const std::string &line)
 // ---------------------------------------------------------------------------
 void CalibrationPage::jog(double dx, double dy, double dz)
 {
-    const double f = (std::fabs(dz) > 1e-9 && std::fabs(dx) + std::fabs(dy) < 1e-9) ? machine_.maxFeedZ * 0.5 : machine_.maxFeedXY * 0.5;
+    // «Avance manual» de Dispositivo (Z, como mucho a su máximo)
+    const bool onlyZ = std::fabs(dz) > 1e-9 && std::fabs(dx) + std::fabs(dy) < 1e-9;
+    const double f = std::min(manualFeed_, onlyZ ? machine_.maxFeedZ : machine_.maxFeedXY);
     send(machine::grbl::jog(dx, dy, dz, f));
 }
 
@@ -1082,6 +1127,9 @@ bool CalibrationPage::measureHeightMap()
     p.nx = g.nx, p.ny = g.ny;
     p.clearance = hClear_->value();
     p.searchBelow = hBelow_->value();
+    p.customReference = true;
+    p.refX = refX_->value();
+    p.refY = refY_->value();
     LinkGrblIO io(link_);
     auto ctx = context();
     ctx.io = &io;
@@ -1115,14 +1163,40 @@ void CalibrationPage::clearEdges()
     commit(sc);
 }
 
+void CalibrationPage::setReferenceHere()
+{
+    if (!link_)
+        return;
+    const QVector3D p = link_->workPosition();
+    settingRef_ = true;
+    refX_->setValue(p.x());
+    refY_->setValue(p.y());
+    settingRef_ = false;
+    refCentered_ = false;
+    result_->setText(QStringLiteral("Punto de referencia del mapa: X %1, Y %2 (posición de la herramienta).")
+                         .arg(num(p.x(), 2), num(p.y(), 2)));
+    emit overlayChanged();
+}
+
+void CalibrationPage::setReferenceCenter()
+{
+    const auto &b = model_->board();
+    settingRef_ = true;
+    refX_->setValue(b.stockWidth / 2);
+    refY_->setValue(b.stockHeight / 2);
+    settingRef_ = false;
+    refCentered_ = true;
+    emit overlayChanged();
+}
+
 void CalibrationPage::goToReference()
 {
+    // El del mapa medido; si aún no hay, el que se usará al medir
     const auto &h = model_->calibration().side(side()).heightMap;
-    if (!h.measured()) {
-        popup::info(this, QStringLiteral("Punto de referencia"), QStringLiteral("Todavía no hay mapa de alturas en esta cara."));
-        return;
-    }
-    goTo(h.refX, h.refY);
+    if (h.measured())
+        goTo(h.refX, h.refY);
+    else
+        goTo(refX_->value(), refY_->value());
 }
 
 // ---------------------------------------------------------------------------

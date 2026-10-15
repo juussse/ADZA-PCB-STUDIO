@@ -57,6 +57,7 @@ add_library(adza_app_ui STATIC
     ui/JogKeysDialog.h         ui/JogKeysDialog.cpp
     ui/FlipDialog.h            ui/FlipDialog.cpp
     ui/FiducialEditor.h        ui/FiducialEditor.cpp
+    ui/Notifications.h         ui/Notifications.cpp
 )
 target_link_libraries(adza_app_ui PUBLIC adza_app_services Qt6::Widgets Qt6::Concurrent)
 target_compile_definitions(adza_app_ui PRIVATE ADZA_VERSION="${PROJECT_VERSION}")

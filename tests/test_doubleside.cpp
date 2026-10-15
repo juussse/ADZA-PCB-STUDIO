@@ -61,7 +61,7 @@ TEST_CASE("Doble cara: comprobación de los fiduciales medidos tras el volteo")
         f.positions = board::suggestFiducials(b, 4, 3.0);
         const auto nominal = nominalFiducials(f, b, board::MachiningSide::Bottom);
         Rigid2D real;
-        real.angleRad = 0.4 * M_PI / 180;
+        real.angleRad = 0.4 * 3.14159265 / 180;
         real.tx = 0.35;
         real.ty = -0.2;
 

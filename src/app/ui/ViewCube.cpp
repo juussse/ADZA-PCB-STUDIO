@@ -78,6 +78,7 @@ void paint(QPainter &p, const OrbitCamera &cam, const QRectF &a)
     V r, u, f;
     basis(cam, r, u, f);
     p.save();
+    p.setOpacity(0.62);   // translúcido: no tapa la placa
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::TextAntialiasing, true);
 

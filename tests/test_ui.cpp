@@ -60,6 +60,10 @@
 #include <QStandardPaths>
 #include <QTableWidget>
 #include <QLocale>
+#include <QDialogButtonBox>
+#include <QScreen>
+#include <QDoubleSpinBox>
+#include "ui/Notifications.h"
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSpinBox>
@@ -1273,11 +1277,24 @@ TEST_CASE("Etapa G: conexión con GRBL (emulador) en Dispositivo: mover, ceros, 
     CHECK(grbl->workPosition().z() == doctest::Approx(std::max(2.0, w.machine().safeZ)).epsilon(0.01));
     CHECK(emu->emulator().cnc().wcoZ() == doctest::Approx(-50.0).epsilon(0.001));
 
-    // Ajustes en marcha
-    cnc->findChild<QPushButton *>("avanceMas")->click();
-    REQUIRE(QTest_wait([&] { return grbl->status().ovFeed == 110; }));
-    cnc->findChild<QPushButton *>("avanceNormal")->click();
-    REQUIRE(QTest_wait([&] { return grbl->status().ovFeed == 100; }));
+    // Husillo a mano: con confirmación (respuesta automática «sí»), M3 y M5
+    {
+        auto *spBtn = cnc->findChild<QPushButton *>("encenderHusillo");
+        REQUIRE(spBtn);
+        CHECK(spBtn->isEnabled());
+        CHECK(cnc->findChild<QSpinBox *>("rpmHusillo")->maximum() == static_cast<int>(w.machine().spindleMaxRpm));
+        spBtn->click();
+        REQUIRE(QTest_wait([&] { return grbl->spindleRunning(); }));
+        CHECK(popup::lastMessages().join("\n").contains("Seguro"));
+        spBtn->click();
+        REQUIRE(QTest_wait([&] { return !grbl->spindleRunning(); }));
+        // Avance manual (solo los movimientos manuales)
+        auto *feed = cnc->findChild<QSpinBox *>("avanceManual");
+        REQUIRE(feed);
+        CHECK(feed->value() == 1000);
+        feed->setValue(800);
+        CHECK(w.calibrationPage()->manualFeed() == doctest::Approx(800));
+    }
 
     // Ajustes $$: escribir con confirmación y copiar al perfil
     {
@@ -1661,8 +1678,9 @@ TEST_CASE("Pantallas bajas: Dispositivo no encima los botones y el panel de mens
     for (const char *n : {"ceroX", "ceroY", "ceroXY", "ceroZ", "ceroZSonda"}) {
         auto *b = cnc->findChild<QPushButton *>(QString::fromLatin1(n));
         REQUIRE(b);
-        CHECK(b->height() >= 30);
+        CHECK(b->height() >= b->minimumSizeHint().height());
     }
+    CHECK(cnc->findChild<QPushButton *>("ceroZSonda")->text() == "Z-probe");
     // Panel de mensajes: fijo abajo, con altura mínima, y se recupera desde Ver
     auto *dock = w.findChild<QDockWidget *>(QStringLiteral("dockMensajes"));
     REQUIRE(dock);
@@ -1804,4 +1822,115 @@ TEST_CASE("0.9.4: rueda sin clic, deshacer, fiduciales en Operaciones, sondas y 
     cnc->findChild<QToolButton *>(QStringLiteral("ampliarHerramienta"))->click();
     CHECK(cnc->visualizer()->mode() == SimulationView::Mode::Plan);
     m->setModified(false);
+}
+
+TEST_CASE("0.9.5: Dispositivo compacto, home de máquina y de trabajo, referencia del mapa, notificaciones y ventanas que caben")
+{
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1366, 740);   // pantalla de portátil
+    w.show();
+    w.showTab(MainWindow::TabCnc);
+    QApplication::processEvents();
+    auto *cnc = w.cncPage();
+    auto *cal = w.calibrationPage();
+    auto *link = cal->simulatedMachine();
+    REQUIRE(link);
+    // Quitados: montar sonda/herramienta, «Teclas…», rótulo de ceros, ajustes en marcha −10/100/+10
+    for (auto *b : cnc->findChildren<QPushButton *>()) {
+        CHECK(b->text() != QStringLiteral("Montar sonda"));
+        CHECK(b->text() != QStringLiteral("Montar herramienta"));
+    }
+    CHECK_FALSE(cnc->findChild<QPushButton *>("configurarTeclas"));
+    CHECK_FALSE(cnc->findChild<QPushButton *>("avanceMas"));
+    for (auto *l : cnc->findChildren<QLabel *>())
+        CHECK(l->text() != QStringLiteral("CERO DE TRABAJO AQUÍ"));
+    // Paso en una lista
+    auto *step = cnc->findChild<QComboBox *>("pasoMover");
+    REQUIRE(step);
+    step->setCurrentIndex(step->findData(10.0));
+    const QVector3D p0 = link->workPosition();
+    cnc->findChild<QPushButton *>("moverXmas")->click();
+    CHECK(link->workPosition().x() == doctest::Approx(p0.x() + 10.0f));
+    // Home de trabajo («work») y de la máquina ($H)
+    cnc->findChild<QToolButton *>("irOrigen")->click();
+    CHECK(link->workPosition().x() == doctest::Approx(0.0f).epsilon(1e-3));
+    CHECK(link->workPosition().y() == doctest::Approx(0.0f).epsilon(1e-3));
+    cnc->findChild<QPushButton *>("origenMaquina")->click();
+    CHECK(link->cnc().mx() == doctest::Approx(1.0));
+    CHECK(link->cnc().my() == doctest::Approx(1.0));
+    // Husillo: el máximo es el de la máquina
+    CHECK(cnc->findChild<QSpinBox *>("rpmHusillo")->maximum() == static_cast<int>(w.machine().spindleMaxRpm));
+
+    // Punto de referencia del mapa: centro de la placa por defecto, «aquí» y «central»
+    auto *m = w.model();
+    auto b = m->board();
+    b.stockDefined = true;
+    b.stockOrigin = {0, 0};
+    b.stockWidth = 60;
+    b.stockHeight = 40;
+    m->setBoard(b);
+    auto *rx = cal->findChild<QDoubleSpinBox *>("referenciaX");
+    auto *ry = cal->findChild<QDoubleSpinBox *>("referenciaY");
+    REQUIRE(rx);
+    CHECK(rx->value() == doctest::Approx(30));
+    CHECK(ry->value() == doctest::Approx(20));
+    cal->jog(5, 7, 0);
+    cal->setReferenceHere();
+    CHECK(rx->value() == doctest::Approx(link->workPosition().x()));
+    CHECK(ry->value() == doctest::Approx(link->workPosition().y()));
+    cal->setReferenceCenter();
+    CHECK(rx->value() == doctest::Approx(30));
+
+    // Notificaciones en burbuja (el panel de mensajes queda como historial oculto)
+    auto *dock = w.findChild<QDockWidget *>(QStringLiteral("dockMensajes"));
+    REQUIRE(dock);
+    CHECK_FALSE(dock->isVisible());
+    auto *nc = w.notifications();
+    REQUIRE(nc);
+    nc->clearAll();
+    nc->notifyMessages({ImportMessage{Severity::Error, QStringLiteral("a.gbr"), 3, QStringLiteral("Comando desconocido")},
+                        ImportMessage{Severity::Warning, QStringLiteral("b.drl"), 0, QStringLiteral("Sin unidades")},
+                        ImportMessage{Severity::Info, QString(), 0, QStringLiteral("Uno")},
+                        ImportMessage{Severity::Info, QString(), 0, QStringLiteral("Dos")},
+                        ImportMessage{Severity::Info, QString(), 0, QStringLiteral("Tres")}});
+    auto shown = nc->visibleNotifications();
+    REQUIRE(shown.size() == 2);   // error y aviso (las informativas de un lote quedan en el historial)
+    CHECK(shown.back()->severity() == Severity::Error);
+    nc->notifyMessages({ImportMessage{Severity::Warning, QStringLiteral("c"), 0, QStringLiteral("1")},
+                        ImportMessage{Severity::Warning, QStringLiteral("c"), 0, QStringLiteral("2")},
+                        ImportMessage{Severity::Warning, QStringLiteral("c"), 0, QStringLiteral("3")},
+                        ImportMessage{Severity::Warning, QStringLiteral("c"), 0, QStringLiteral("4")}});
+    shown = nc->visibleNotifications();
+    CHECK(shown.front()->title().contains("más"));
+    CHECK(shown.front()->width() > shown.front()->height());   // más anchas que altas
+    shown.front()->setExpanded(true);
+    CHECK(shown.front()->expanded());
+    emit nc->historyRequested();
+    CHECK(dock->isVisible());
+    nc->clearAll();
+
+    // Una ventana más alta que la pantalla: cabe y su contenido se desplaza
+    {
+        QDialog dlg(&w);
+        auto *v = new QVBoxLayout(&dlg);
+        auto *tall = new QWidget;
+        tall->setMinimumSize(400, 3000);
+        v->addWidget(tall);
+        v->addWidget(new QDialogButtonBox(QDialogButtonBox::Ok));
+        dlg.show();
+        QApplication::processEvents();
+        const QRect avail = dlg.screen()->availableGeometry();
+        CHECK(dlg.height() <= avail.height());
+        CHECK(dlg.findChild<QScrollArea *>(QStringLiteral("contenidoDesplazable")));
+        CHECK(dlg.findChild<QDialogButtonBox *>()->isVisible());
+    }
+
+    // Cubo 3D proporcional a la vista
+    auto *view = cnc->visualizer();
+    view->setMode(SimulationView::Mode::ThreeD);
+    CHECK(view->cubeArea().width() <= 88);
+    CHECK(view->cubeArea().width() >= 52);
+    view->setMode(SimulationView::Mode::Plan);
+    w.model()->setModified(false);
 }
