@@ -68,6 +68,7 @@ const QHash<QString, QString> &defs()
         {"follow", "o 12 12 4;M12 2V6M12 18V22M2 12H6M18 12H22"},
         {"code", "M8 7L3 12L8 17M16 7L21 12L16 17"},
         {"warn", "M12 4L2 20H22ZM12 10V14;p 12 17"},
+        {"bell", "M6 16V11C6 7.7 8.7 5 12 5C15.3 5 18 7.7 18 11V16L20 18H4ZM10 20H14"},
         {"tool", "M10 3H14V11L12 21L10 11Z"},
         {"plug", "M9 3V8M15 3V8M7 8H17V12C17 14.8 14.8 17 12 17C9.2 17 7 14.8 7 12ZM12 17V21"},
         {"sliders", "M4 7H14M18 7H20M4 17H8M12 17H20M16 5V9M10 15V19"},

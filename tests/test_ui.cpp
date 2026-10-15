@@ -1896,7 +1896,20 @@ TEST_CASE("0.9.5: Dispositivo compacto, home de máquina y de trabajo, referenci
                         ImportMessage{Severity::Info, QString(), 0, QStringLiteral("Tres")}});
     auto shown = nc->visibleNotifications();
     REQUIRE(shown.size() == 2);   // error y aviso (las informativas de un lote quedan en el historial)
-    CHECK(shown.back()->severity() == Severity::Error);
+    CHECK(shown.front()->severity() == Severity::Error);   // la más grave, abajo (la más reciente)
+    // Estilo Qt Creator: abajo a la derecha, compactas, título centrado
+    CHECK(nc->geometry().bottom() > w.centralWidget()->height() - 40);
+    CHECK(nc->geometry().right() > w.centralWidget()->width() - 40);
+    CHECK(shown.front()->width() <= 260);
+    CHECK(bool(shown.front()->findChild<QLabel *>(QStringLiteral("tituloNotificacion"))->alignment() & Qt::AlignHCenter));
+    auto *bell = w.findChild<QToolButton *>(QStringLiteral("botonNotificaciones"));
+    REQUIRE(bell);
+    CHECK(bell->text() == QStringLiteral("2"));
+    bell->click();
+    CHECK_FALSE(nc->isVisible());
+    CHECK(nc->count() == 2);
+    bell->click();
+    CHECK(nc->isVisible());
     nc->notifyMessages({ImportMessage{Severity::Warning, QStringLiteral("c"), 0, QStringLiteral("1")},
                         ImportMessage{Severity::Warning, QStringLiteral("c"), 0, QStringLiteral("2")},
                         ImportMessage{Severity::Warning, QStringLiteral("c"), 0, QStringLiteral("3")},

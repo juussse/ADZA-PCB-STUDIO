@@ -170,6 +170,34 @@ MainWindow::MainWindow(QWidget *parent)
     statusBar()->addWidget(statusMeasure_, 1);
     statusBar()->addPermanentWidget(statusMachine_);
     statusBar()->addPermanentWidget(statusCnc_);
+    // Botón para mostrar u ocultar las notificaciones (como el de la barra de Qt Creator)
+    notifyBtn_ = new QToolButton;
+    notifyBtn_->setObjectName(QStringLiteral("botonNotificaciones"));
+    notifyBtn_->setCheckable(true);
+    notifyBtn_->setChecked(true);
+    notifyBtn_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    notifyBtn_->setIcon(icons::icon(QStringLiteral("bell")));
+    notifyBtn_->setIconSize(QSize(14, 14));
+    auto refreshNotifyBtn = [this](int count, int errors) {
+        notifyBtn_->setText(count > 0 ? QString::number(count) : QString());
+        notifyBtn_->setStyleSheet(errors > 0 ? QStringLiteral("color: #D64545; font-weight: 700;") : QString());
+        notifyBtn_->setToolTip(QStringLiteral("%1 las notificaciones (%2 abiertas%3).\n"
+                                              "El historial completo está en Ver → Historial de mensajes.")
+                                   .arg(notifyBtn_->isChecked() ? QStringLiteral("Ocultar") : QStringLiteral("Mostrar"))
+                                   .arg(count)
+                                   .arg(errors > 0 ? QStringLiteral(", %1 de error").arg(errors) : QString()));
+    };
+    refreshNotifyBtn(0, 0);
+    connect(notifications_, &NotificationCenter::countChanged, this, refreshNotifyBtn);
+    connect(notifyBtn_, &QToolButton::toggled, this, [this, refreshNotifyBtn](bool on) {
+        notifications_->setShown(on);
+        refreshNotifyBtn(notifications_->count(), 0);
+        int errors = 0;
+        for (auto *n : notifications_->visibleNotifications())
+            errors += n->severity() == Severity::Error ? 1 : 0;
+        refreshNotifyBtn(notifications_->count(), errors);
+    });
+    statusBar()->addPermanentWidget(notifyBtn_);
 
     connect(viewer_, &PcbViewer::cursorMoved, this, [this](const QPointF &w) {
         statusCoords_->setText(QStringLiteral("X %1  Y %2 mm").arg(w.x(), 0, 'f', 3).arg(w.y(), 0, 'f', 3));

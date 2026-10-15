@@ -178,6 +178,7 @@ private:
     QLabel *statusCoords_;
     QLabel *statusMachine_;
     QLabel *statusCnc_;
+    QToolButton *notifyBtn_ = nullptr;
     QLabel *statusMeasure_;
 
     class UndoHistory *history_ = nullptr;

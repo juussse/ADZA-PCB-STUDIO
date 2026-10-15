@@ -166,7 +166,12 @@ QToolButton[jog="true"] { font-size: 7pt; font-weight: 600; padding: 1px 3px; }
 QPushButton[jog="true"]:hover, QToolButton[jog="true"]:hover { background: @selLight; border-color: @accent; }
 QPushButton[jog="true"]:pressed, QToolButton[jog="true"]:pressed { background: @track; }
 QFrame#pildoraVisor { background: @panel; border: 1px solid @border; border-radius: 10px; }
-QFrame#notificacion { background: @panel; border: 1px solid @border2; border-radius: 8px; }
+QFrame#notificacion { background: @panel; border: 1px solid @border2; border-radius: 5px; }
+QFrame#notificacion QLabel#tituloNotificacion { font-weight: 700; font-size: 8.5pt; }
+QFrame#notificacion QLabel#lineaNotificacion { color: @muted; font-size: 8pt; }
+QFrame#notificacion QLabel#detalleNotificacion { font-size: 8pt; }
+QToolButton#botonNotificaciones { border: none; padding: 0 6px; font-size: 8.5pt; }
+QToolButton#botonNotificaciones:hover { background: @selLight; border-radius: 4px; }
 QPushButton[compacto="true"] { padding: 3px 8px; font-size: 8.5pt; min-height: 0; }
 QWidget#panelOperacion { background: @panel; border-left: 1px solid @border; }
 QLabel#valorGrande { font-size: 13pt; font-weight: 600; }
