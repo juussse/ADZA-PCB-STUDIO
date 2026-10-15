@@ -1105,6 +1105,15 @@ void CalibrationPage::clearHeightMap()
     commit(sc);
 }
 
+void CalibrationPage::clearEdges()
+{
+    auto sc = sideData();
+    calib::EdgeResult none;
+    sc.edges = none;
+    sc.edgeDate.clear();
+    commit(sc);
+}
+
 void CalibrationPage::goToReference()
 {
     const auto &h = model_->calibration().side(side()).heightMap;

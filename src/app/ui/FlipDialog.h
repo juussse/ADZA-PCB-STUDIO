@@ -16,7 +16,10 @@
 #include <QDialog>
 #include <QWidget>
 
+class QCheckBox;
 class QComboBox;
+class QGroupBox;
+class QRadioButton;
 class QLabel;
 class QPushButton;
 class QTableWidget;
@@ -48,6 +51,18 @@ public:
     FlipDialog(ProjectModel *model, CalibrationPage *calib, MachineLink *link, const machine::MachineProfile &machine,
                QWidget *parent = nullptr);
 
+    /// Cómo se recupera la posición tras voltear.
+    enum class Mode {
+        FixedSupports,  ///< agujeros de sujeción simétricos en soportes fijos: misma posición, alineación de la cara superior
+        Remeasure,      ///< medir de nuevo desde abajo (fiduciales, o bordes si es el método elegido)
+    };
+    void setMode(Mode m);
+    Mode mode() const;
+    /// El operador comprobó que la esquina marcada quedó donde indica el dibujo.
+    void setOrientationConfirmed(bool on);
+    /// Resumen para la consola.
+    QString summary() const;
+
     // Acciones (también las usan las pruebas)
     void raiseToChangeHeight();
     void selectFiducial(int index);
@@ -56,6 +71,7 @@ public:
     bool probeSelected();      ///< sonda 3D
     void clearSelected();
     bool measureHeightMap();
+    bool measureEdges();       ///< bordes de la cara inferior (sonda 3D)
     calib::FlipCheck check() const;
     /// Continuar con la cara inferior: exige un ajuste válido (o confirmar que se sigue sin alinear).
     bool tryContinue();
@@ -71,6 +87,12 @@ private:
     QPushButton *continue_, *probeBtn_, *hmBtn_;
     QComboBox *step_;
     int selected_ = 0;
+    QRadioButton *fixed_, *remeasure_;
+    QCheckBox *orientation_;
+    QGroupBox *gFid_;
+    QPushButton *edgesBtn_;
+    QLabel *modeInfo_;
+    double verifyError_ = 0;
 };
 
 } // namespace adza::app

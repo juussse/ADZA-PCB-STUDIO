@@ -1476,7 +1476,7 @@ TEST_CASE("Etapa H: doble cara con volteo guiado, fiduciales desde abajo y cara 
     bool sawFlipNotice = false;
     cnc->setSendDialogHandler([&](SendJobDialog &dlg) {
         for (const auto &t : dlg.noticeTexts())
-            sawFlipNotice = sawFlipNotice || t.contains("volteo guiado");
+            sawFlipNotice = sawFlipNotice || t.contains("volteo guiado") || t.contains("soportes fijos");
         dlg.checkAll();
         dlg.acceptRisk(true);
         return dlg.canSend();
@@ -1503,6 +1503,12 @@ TEST_CASE("Etapa H: doble cara con volteo guiado, fiduciales desde abajo y cara 
             CHECK_FALSE(f.measured);
         CHECK_FALSE(dlg.check().ok());
         CHECK_FALSE(dlg.findChild<QLabel *>("resultadoVolteo")->text().isEmpty());
+        // Por defecto, soportes fijos (alineación compartida); aquí se miden de nuevo los fiduciales
+        CHECK(dlg.mode() == FlipDialog::Mode::FixedSupports);
+        dlg.setMode(FlipDialog::Mode::Remeasure);
+        // Sin comprobar la esquina marcada no se continúa
+        CHECK_FALSE(dlg.tryContinue());
+        dlg.setOrientationConfirmed(true);
         // Centrar cada fiducial donde está de verdad (placa simulada desplazada y girada)
         dlg.raiseToChangeHeight();
         const auto &cnc0 = sim->cnc();
@@ -1542,6 +1548,60 @@ TEST_CASE("Etapa H: doble cara con volteo guiado, fiduciales desde abajo y cara 
             bottomCorrected = bottomCorrected && f.text.find("ADZA CORRECCIONES APLICADAS") != std::string::npos;
     }
     CHECK(bottomCorrected);
+
+    // --- Soportes fijos: la alineación medida arriba (fiduciales) vale abajo; comprobación con 2 fiduciales
+    cal->setSide(board::MachiningSide::Top);
+    {
+        const auto &cn = sim->cnc();
+        const auto &holes = cn.world().holes;
+        REQUIRE(holes.size() == 4);
+        cal->jog(0, 0, 5);
+        for (int i = 0; i < 4; ++i) {
+            double mx, my;
+            cn.boardToMachine(holes[static_cast<size_t>(i)].u, holes[static_cast<size_t>(i)].v, mx, my);
+            cal->goTo(mx - cn.wcoX(), my - cn.wcoY());
+            REQUIRE(cal->assignFiducial(i));
+        }
+    }
+    REQUIRE(m->calibration().side(board::MachiningSide::Top).fiducialFit.ok);
+    {
+        auto st = m->calibration().settings;
+        st.align = calib::AlignMethod::Fiducials;
+        st.shareAlignment = true;
+        m->setCorrectionSettings(st);
+    }
+    double verifyShown = -1;
+    cnc->setFlipHandler([&](FlipDialog &dlg) {
+        CHECK(dlg.mode() == FlipDialog::Mode::FixedSupports);
+        dlg.setOrientationConfirmed(true);
+        // Comprobación opcional: dos fiduciales desde abajo, donde están de verdad
+        const auto &cn = sim->cnc();
+        const auto &holes = cn.world().holes;
+        dlg.raiseToChangeHeight();
+        for (int i = 0; i < 2; ++i) {
+            double mx, my;
+            cn.boardToMachine(holes[static_cast<size_t>(i)].u, holes[static_cast<size_t>(i)].v, mx, my);
+            cal->goTo(mx - cn.wcoX(), my - cn.wcoY());
+            dlg.selectFiducial(i);
+            REQUIRE(dlg.assignSelected());
+        }
+        const QString txt = dlg.findChild<QLabel *>("resultadoVolteo")->text();
+        CHECK(txt.contains("volvió a su sitio"));
+        verifyShown = 1;
+        return dlg.tryContinue();
+    });
+    REQUIRE(cnc->openSendDialog());
+    REQUIRE(QTest_wait([&] { return sender->state() == JobSender::State::Finished; }, 120000));
+    CHECK(verifyShown == 1);
+    CHECK(cnc->consoleText().contains("soportes fijos"));
+    // Abajo no queda medida propia: se usa la de arriba, y la cara inferior va corregida
+    CHECK_FALSE(m->calibration().side(board::MachiningSide::Bottom).fiducialFit.ok);
+    bool sharedBottom = false;
+    CHECK(calib::alignmentFor(m->calibration(), board::MachiningSide::Bottom, &sharedBottom) != nullptr);
+    CHECK(sharedBottom);
+    for (int i = 0; i < sender->fileCount(); ++i)
+        if (sender->file(i).side == board::MachiningSide::Bottom)
+            CHECK(sender->file(i).text.find("ADZA CORRECCIONES APLICADAS") != std::string::npos);
 
     // Volteo rechazado: el trabajo se detiene ahí
     cal->setSide(board::MachiningSide::Top);

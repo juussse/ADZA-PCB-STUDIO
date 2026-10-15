@@ -125,14 +125,26 @@ std::vector<Notice> doubleSideNotices(const DoubleSidePlan &p, const board::Fidu
     if (!p.doubleSided || !p.hasBottomWork)
         return out;
     auto add = [&](NoticeLevel l, const std::string &t, const std::string &x) { out.push_back({l, t, x}); };
+    if (p.shareAlignment) {
+        // Soportes fijos: agujeros de sujeción simétricos; al voltear, la placa vuelve a la misma posición
+        add(NoticeLevel::Info, "Doble cara con soportes fijos",
+            "Al terminar la cara superior se pedirá voltear la placa " + flipAxisName(b.flipAxis) +
+                " sobre los mismos soportes. La cara inferior usa el giro y el desplazamiento medidos en la superior "
+                "(si los hay). Como los agujeros de sujeción son simétricos, la placa también entraría volteada sobre "
+                "el otro eje: marque una esquina antes de voltear para comprobarlo.");
+        return out;
+    }
     add(NoticeLevel::Info, "Doble cara: volteo guiado",
         "Al terminar la cara superior se pedirá voltear la placa " + flipAxisName(b.flipAxis) +
             ", medir los fiduciales desde la cara inferior y fijar de nuevo el cero Z. El G-code de la cara inferior se "
             "vuelve a generar con esa alineación antes de seguir.");
+    if (p.align == AlignMethod::Edges)
+        return out;   // se miden los bordes también abajo: no hacen falta fiduciales
     if (p.fiducialCount < board::kMinFiducials)
         add(NoticeLevel::Warning, "Doble cara sin fiduciales",
             "No hay 3 o 4 fiduciales definidos: la cara inferior solo quedará alineada si la placa vuelve exactamente al "
-            "mismo sitio. Defínalos en Dispositivo → Calibración → Fiduciales.");
+            "mismo sitio (soportes fijos). Defínalos en Dispositivo → Calibración → Fiduciales o active «alineación "
+            "compartida» si usa soportes fijos.");
     else if (p.hasTopWork && !p.fiducialsDrilledFromTop)
         add(NoticeLevel::Warning, "Los fiduciales no se taladran",
             "No hay una operación «Fiduciales» en la cara superior: los agujeros no existirán al voltear. Añádala en "

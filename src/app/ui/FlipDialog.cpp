@@ -9,7 +9,9 @@
 #include "services/MachineLink.h"
 #include "services/ProjectModel.h"
 
+#include <QCheckBox>
 #include <QComboBox>
+#include <QRadioButton>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -140,7 +142,7 @@ FlipDialog::FlipDialog(ProjectModel *model, CalibrationPage *calib, MachineLink 
     : QDialog(parent), model_(model), calib_(calib), link_(link), machine_(machine)
 {
     setWindowTitle(QStringLiteral("Voltear la placa (doble cara)"));
-    resize(900, 720);
+    resize(920, 860);
     auto *v = new QVBoxLayout(this);
     const auto &b = model_->board();
     auto *head = new QLabel(QStringLiteral(
@@ -158,7 +160,8 @@ FlipDialog::FlipDialog(ProjectModel *model, CalibrationPage *calib, MachineLink 
         "<li>Suba la herramienta y pare el husillo (botón de abajo). Aspire el polvo.</li>"
         "<li>%1</li>"
         "<li>Sujétela sin tapar los fiduciales.</li>"
-        "<li>Mida los fiduciales en la tabla: vaya a cada uno, céntrelo (a ojo) o mídalo con la sonda 3D.</li>"
+        "<li>Con soportes fijos no hace falta medir (puede comprobar uno o dos fiduciales). Si elige medir de nuevo, "
+        "vaya a cada fiducial y céntrelo (a ojo) o mídalo con la sonda 3D.</li>"
         "<li>Revise el resultado y pulse «Continuar».</li></ol>")
                                  .arg(QString::fromStdString(calib::flipInstructions(b.flipAxis)).toHtmlEscaped()));
     steps->setWordWrap(true);
@@ -166,9 +169,33 @@ FlipDialog::FlipDialog(ProjectModel *model, CalibrationPage *calib, MachineLink 
     top->addWidget(steps, 1);
     v->addLayout(top);
 
+    // --- Cómo se recupera la posición ----------------------------------------------------
+    auto *gMode = new QGroupBox(QStringLiteral("Posición de la placa volteada"));
+    auto *gm = new QVBoxLayout(gMode);
+    fixed_ = new QRadioButton(QStringLiteral("Soportes fijos: los agujeros de sujeción son simétricos, la placa vuelve a la "
+                                             "misma posición y se usa la alineación de la cara superior"));
+    fixed_->setObjectName(QStringLiteral("volteoSoportesFijos"));
+    remeasure_ = new QRadioButton;
+    remeasure_->setObjectName(QStringLiteral("volteoMedir"));
+    modeInfo_ = new QLabel;
+    modeInfo_->setWordWrap(true);
+    modeInfo_->setTextFormat(Qt::RichText);
+    modeInfo_->setContentsMargins(22, 0, 0, 0);
+    orientation_ = new QCheckBox(QStringLiteral("Marqué una esquina antes de voltear y ha quedado donde indica el dibujo "
+                                                "(círculo verde)"));
+    orientation_->setObjectName(QStringLiteral("orientacionComprobada"));
+    orientation_->setToolTip(QStringLiteral("Con agujeros simétricos la placa también entra volteada sobre el otro eje: "
+                                            "solo se nota mirando la esquina marcada."));
+    gm->addWidget(fixed_);
+    gm->addWidget(modeInfo_);
+    gm->addWidget(remeasure_);
+    gm->addWidget(orientation_);
+    v->addWidget(gMode);
+
     // --- Fiduciales y movimiento --------------------------------------------------
     auto *mid = new QHBoxLayout;
     auto *gFid = new QGroupBox(QStringLiteral("Fiduciales desde la cara inferior"));
+    gFid_ = gFid;
     auto *fl = new QVBoxLayout(gFid);
     table_ = new QTableWidget(0, 4);
     table_->setObjectName(QStringLiteral("fiducialesVolteo"));
@@ -194,6 +221,9 @@ FlipDialog::FlipDialog(ProjectModel *model, CalibrationPage *calib, MachineLink 
     fb->addWidget(probeBtn_);
     fb->addWidget(bClear);
     fl->addLayout(fb);
+    edgesBtn_ = new QPushButton(QStringLiteral("Medir los bordes de la cara inferior (sonda 3D)"));
+    edgesBtn_->setObjectName(QStringLiteral("bordesVolteo"));
+    fl->addWidget(edgesBtn_);
     const bool wide = model_->calibration().fiducials.kind == board::FiducialKind::Wide;
     bool has3D = false;
     for (const auto &pr : machine_.probes)
@@ -260,6 +290,9 @@ FlipDialog::FlipDialog(ProjectModel *model, CalibrationPage *calib, MachineLink 
     connect(bClear, &QPushButton::clicked, this, &FlipDialog::clearSelected);
     connect(bRaise, &QPushButton::clicked, this, &FlipDialog::raiseToChangeHeight);
     connect(hmBtn_, &QPushButton::clicked, this, &FlipDialog::measureHeightMap);
+    connect(edgesBtn_, &QPushButton::clicked, this, &FlipDialog::measureEdges);
+    connect(fixed_, &QRadioButton::toggled, this, &FlipDialog::refresh);
+    connect(orientation_, &QCheckBox::toggled, this, &FlipDialog::refresh);
     connect(pad, &JogPad::jog, this, [this](int dx, int dy) {
         const double st = step_->currentData().toDouble();
         calib_->jog(dx * st, dy * st, 0);
@@ -290,6 +323,13 @@ FlipDialog::FlipDialog(ProjectModel *model, CalibrationPage *calib, MachineLink 
         calib_->clearFiducial(i);
     if (model_->calibration().side(MachiningSide::Bottom).heightMap.measured())
         calib_->clearHeightMap();
+    if (model_->calibration().side(MachiningSide::Bottom).edges.measured)
+        calib_->clearEdges();
+    const auto &st = model_->calibration().settings;
+    remeasure_->setText(st.align == calib::AlignMethod::Edges
+                            ? QStringLiteral("Medir de nuevo los bordes desde la cara inferior (sonda 3D)")
+                            : QStringLiteral("Medir de nuevo los fiduciales desde la cara inferior"));
+    (st.shareAlignment ? fixed_ : remeasure_)->setChecked(true);
     refresh();
     if (n > 0)
         table_->setCurrentCell(0, 0);
@@ -307,12 +347,25 @@ void FlipDialog::refresh()
     const auto nominal = calib::nominalFiducials(c.fiducials, model_->board(), MachiningSide::Bottom);
     const auto &meas = c.side(MachiningSide::Bottom).fiducials;
     const calib::FlipCheck chk = check();
+    const bool fixedEarly = fixed_->isChecked();
+    const calib::Rigid2D *topAlign = nullptr;
+    {
+        const auto &tp = c.side(MachiningSide::Top);
+        if (c.settings.align == calib::AlignMethod::Fiducials && tp.fiducialFit.ok)
+            topAlign = &tp.fiducialFit.t;
+        else if (c.settings.align == calib::AlignMethod::Edges && tp.edges.measured)
+            topAlign = &tp.edges.t;
+    }
     table_->setRowCount(static_cast<int>(nominal.size()));
     int k = 0;
     for (size_t i = 0; i < nominal.size(); ++i) {
         const bool m = i < meas.size() && meas[i].measured;
         QString err;
-        if (m && chk.fit.ok) {
+        if (m && fixedEarly && topAlign) {
+            // Soportes fijos: distancia a donde lo pone la alineación de la cara superior
+            const geo::Point pr = topAlign->apply(nominal[i]);
+            err = num(std::hypot(meas[i].x - pr.x, meas[i].y - pr.y)) + QStringLiteral(" mm");
+        } else if (m && !fixedEarly && chk.fit.ok) {
             const geo::Point pr = chk.fit.t.apply(nominal[i]);
             err = num(std::hypot(meas[i].x - pr.x, meas[i].y - pr.y)) + QStringLiteral(" mm");
         }
@@ -352,8 +405,100 @@ void FlipDialog::refresh()
                          : QStringLiteral("<span style='color:#b9770e'><b>Mapa de alturas:</b> la cara inferior está sin "
                                           "medir (el de la superior no vale para esta cara).</span>"));
     hmBtn_->setVisible(hmOn);
-    continue_->setText(chk.ok() ? QStringLiteral("Continuar con la cara inferior")
-                                : QStringLiteral("Continuar…"));
+    // Modo: soportes fijos (alineación de la cara superior) o medir de nuevo
+    const bool fixedMode = fixed_->isChecked();
+    const bool edges = c.settings.align == calib::AlignMethod::Edges;
+    gFid_->setTitle(fixedMode ? QStringLiteral("Comprobación opcional con fiduciales")
+                    : edges   ? QStringLiteral("Bordes desde la cara inferior")
+                              : QStringLiteral("Fiduciales desde la cara inferior"));
+    table_->setVisible(!edges || fixedMode);
+    edgesBtn_->setVisible(!fixedMode && edges);
+    const calib::Rigid2D *topT = nullptr;
+    {
+        const auto &top = c.side(MachiningSide::Top);
+        if (c.settings.align == calib::AlignMethod::Fiducials && top.fiducialFit.ok)
+            topT = &top.fiducialFit.t;
+        else if (edges && top.edges.measured)
+            topT = &top.edges.t;
+    }
+    modeInfo_->setText(topT ? QStringLiteral("<span style='color:gray'>Alineación de la cara superior (%1): giro %2°, "
+                                             "desplazamiento X %3 Y %4 mm.</span>")
+                                  .arg(QString::fromUtf8(calib::alignMethodName(c.settings.align)))
+                                  .arg(num(topT->angleDeg(), 3), num(topT->tx), num(topT->ty))
+                            : QStringLiteral("<span style='color:gray'>La cara superior no tiene alineación medida: la "
+                                             "inferior se fabrica sin corrección (la posición la fijan los "
+                                             "soportes).</span>"));
+    if (fixedMode && chk.measured > 0 && topT) {
+        // Comprobación: ¿la alineación de arriba predice dónde están los fiduciales vistos desde abajo?
+        double worst = 0;
+        for (size_t i = 0; i < nominal.size() && i < meas.size(); ++i)
+            if (meas[i].measured) {
+                const geo::Point pr = topT->apply(nominal[i]);
+                worst = std::max(worst, std::hypot(meas[i].x - pr.x, meas[i].y - pr.y));
+            }
+        const double lim = c.fiducials.kind == board::FiducialKind::Fine ? 0.25 : 0.08;
+        res = QStringLiteral("<b>Comprobación:</b> los fiduciales medidos quedan a %1 mm como máximo de donde los pone "
+                             "la alineación de la cara superior%2")
+                  .arg(num(worst))
+                  .arg(worst > lim ? QStringLiteral(" — <span style='color:#c0392b'><b>demasiado:</b> la placa no volvió "
+                                                    "a la misma posición; elija «Medir de nuevo».</span>")
+                                   : QStringLiteral(": la placa volvió a su sitio."));
+        result_->setText(res);
+        verifyError_ = worst;
+    } else {
+        verifyError_ = 0;
+        if (fixedMode)
+            result_->setText(QStringLiteral("<span style='color:gray'>Con soportes fijos no hace falta medir. Si quiere, "
+                                            "compruebe uno o dos fiduciales.</span>"));
+        else if (edges) {
+            const auto &e = c.side(MachiningSide::Bottom).edges;
+            result_->setText(e.measured ? QStringLiteral("<b>Bordes:</b> giro %1°, esquina superior derecha X %2 Y %3.")
+                                              .arg(num(e.angleDeg, 3), num(e.corner.x), num(e.corner.y))
+                                        : QStringLiteral("<span style='color:#b9770e'>Mida los bordes de la cara "
+                                                         "inferior.</span>"));
+        }
+    }
+    continue_->setEnabled(orientation_->isChecked());
+    continue_->setToolTip(orientation_->isChecked() ? QString()
+                                                    : QStringLiteral("Compruebe antes la esquina marcada"));
+    continue_->setText(QStringLiteral("Continuar con la cara inferior"));
+}
+
+void FlipDialog::setMode(Mode m)
+{
+    (m == Mode::FixedSupports ? fixed_ : remeasure_)->setChecked(true);
+    refresh();
+}
+
+FlipDialog::Mode FlipDialog::mode() const
+{
+    return fixed_->isChecked() ? Mode::FixedSupports : Mode::Remeasure;
+}
+
+void FlipDialog::setOrientationConfirmed(bool on)
+{
+    orientation_->setChecked(on);
+}
+
+bool FlipDialog::measureEdges()
+{
+    const bool ok = calib_->measureEdges();
+    refresh();
+    return ok;
+}
+
+QString FlipDialog::summary() const
+{
+    const auto &c = model_->calibration();
+    if (mode() == Mode::FixedSupports)
+        return QStringLiteral("soportes fijos: se usa la alineación de la cara superior (%1)")
+            .arg(QString::fromUtf8(calib::alignMethodName(c.settings.align)));
+    if (c.settings.align == calib::AlignMethod::Edges)
+        return QStringLiteral("bordes medidos de nuevo desde la cara inferior");
+    const auto chk = check();
+    return QStringLiteral("fiduciales medidos desde abajo (%1), giro %2°, desplazamiento X %3 Y %4 mm")
+        .arg(chk.measured)
+        .arg(num(chk.fit.t.angleDeg(), 3), num(chk.fit.t.tx), num(chk.fit.t.ty));
 }
 
 void FlipDialog::raiseToChangeHeight()
@@ -413,11 +558,45 @@ bool FlipDialog::measureHeightMap()
 
 bool FlipDialog::tryContinue()
 {
+    if (!orientation_->isChecked()) {
+        popup::warning(this, QStringLiteral("Volteo"),
+                       QStringLiteral("Compruebe que la esquina marcada quedó donde indica el dibujo y marque la casilla. "
+                                      "Con agujeros de sujeción simétricos la placa entra también volteada sobre el otro "
+                                      "eje, y la cara inferior saldría girada 180°."));
+        return false;
+    }
+    auto st = model_->calibration().settings;
+    if (mode() == Mode::FixedSupports) {
+        const double lim = model_->calibration().fiducials.kind == board::FiducialKind::Fine ? 0.25 : 0.08;
+        if (verifyError_ > lim) {
+            popup::warning(this, QStringLiteral("Volteo"),
+                           QStringLiteral("Los fiduciales comprobados quedan a %1 mm de donde los pone la alineación de "
+                                          "la cara superior: la placa no volvió a la misma posición. Elija «Medir de "
+                                          "nuevo».")
+                               .arg(num(verifyError_)));
+            return false;
+        }
+        // Lo medido abajo solo era una comprobación: la cara inferior usa la alineación de la superior
+        const int n = static_cast<int>(model_->calibration().fiducials.positions.size());
+        for (int i = 0; i < n; ++i)
+            calib_->clearFiducial(i);
+        if (!st.shareAlignment) {
+            st.shareAlignment = true;
+            model_->setCorrectionSettings(st);
+        }
+        return true;
+    }
+    if (st.align == calib::AlignMethod::Edges) {
+        if (!model_->calibration().side(MachiningSide::Bottom).edges.measured) {
+            popup::warning(this, QStringLiteral("Volteo"), QStringLiteral("Mida antes los bordes de la cara inferior."));
+            return false;
+        }
+        return true;
+    }
     const calib::FlipCheck chk = check();
     if (chk.ok()) {
-        if (model_->calibration().settings.align != calib::AlignMethod::Fiducials) {
+        if (st.align != calib::AlignMethod::Fiducials) {
             // Se midió, pero la alineación elegida no la usaría: se activa
-            auto st = model_->calibration().settings;
             st.align = calib::AlignMethod::Fiducials;
             model_->setCorrectionSettings(st);
         }
@@ -429,7 +608,6 @@ bool FlipDialog::tryContinue()
                            QStringLiteral("%1\n\n%2").arg(QString::fromStdString(n.title), QString::fromStdString(n.text)));
             return false;
         }
-    // Sin fiduciales suficientes: solo si el operador lo confirma (la cara inferior quedará sin alinear)
     return popup::question(this, QStringLiteral("Continuar sin alinear"),
                            QStringLiteral("No hay al menos 2 fiduciales medidos: la cara inferior se fabricará sin "
                                           "alinear con la superior (solo si la placa volvió exactamente al mismo sitio). "

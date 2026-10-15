@@ -18,6 +18,35 @@ la cara inferior alineada con la superior.
 
 ## Lo nuevo
 
+### 0. Dos formas de recuperar la posición
+
+**Soportes fijos (por defecto, con «alineación compartida» activada).** La placa se sujeta
+en soportes fijos de la cama por 4 agujeros simétricos y alineados. Al voltearla vuelve
+exactamente a la misma posición, así que **el giro y el desplazamiento medidos en la cara
+superior se conservan**, sea por los 2 bordes (sonda 3D) o por fiduciales.
+
+* No hace falta medir nada abajo: la cara inferior se regenera con la alineación de la superior.
+  Si la superior no tiene alineación medida, la inferior va sin corrección y la posición la
+  fijan los soportes.
+* **Comprobación opcional:** puede centrar uno o dos fiduciales desde abajo. La ventana dice
+  a cuánto quedan de donde los pone la alineación de arriba. Si pasa del límite (0,08 mm los
+  anchos, 0,25 mm los finos), la placa no volvió a su sitio y se pide medir de nuevo.
+  Esas medidas solo sirven de comprobación: no se guardan como alineación de la cara inferior.
+* **La esquina marcada (obligatorio).** Con agujeros simétricos la placa también entra si
+  se voltea sobre el otro eje, y ninguna medida lo detecta. Antes de voltear, marque una
+  esquina (el círculo verde del dibujo). No se continúa sin confirmar que quedó donde indica
+  el dibujo.
+
+**Medir de nuevo desde la cara inferior.** Para cuando la placa no vuelve sola al mismo sitio:
+
+* con fiduciales: el flujo de abajo, que además detecta un volteo sobre el eje equivocado
+  si el patrón es asimétrico;
+* con el método «bordes»: un botón mide los dos bordes de la cara inferior con la sonda 3D.
+
+Los avisos del envío se adaptan. Con soportes fijos no se exigen fiduciales y solo se
+recuerda marcar la esquina. Con «bordes» y sin alineación compartida tampoco se exigen
+fiduciales.
+
 ### 1. Volteo guiado durante el envío
 
 Cuando termina el último archivo de la cara superior, antes del primero de la inferior,
@@ -99,7 +128,9 @@ Aparecen en el diálogo **Enviar a la CNC** y al exportar:
   * comprobación con los dos ejes de volteo: correcto, eje equivocado, un fiducial mal
     medido, 2 y 1 medidos;
   * avisos de planificación.
-* Prueba de interfaz «Etapa H», con la máquina simulada:
+* Prueba de interfaz «Etapa H», con la máquina simulada (incluye soportes fijos: los
+  fiduciales se miden arriba, se comprueban 2 desde abajo y la cara inferior usa la
+  alineación de la superior):
   * asistente de doble cara;
   * envío completo con un volteo y cuatro cambios de herramienta;
   * fiduciales centrados donde está de verdad la placa simulada (desplazada 0,6 / −0,45 mm
@@ -108,6 +139,9 @@ Aparecen en el diálogo **Enviar a la CNC** y al exportar:
   * volteo rechazado: el trabajo se detiene.
 
 ## Pendiente
+
+* La medición de los bordes de la cara inferior desde la ventana de volteo no tiene aún una
+  prueba de interfaz propia. Las rutinas de bordes están probadas en la Etapa F.
 
 * Probarlo con la máquina real.
 * Asistente de doble cara también fuera del envío (por ejemplo, para retomar una placa a medias).

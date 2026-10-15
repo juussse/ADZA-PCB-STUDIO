@@ -84,6 +84,8 @@ public:
     void mountTool();
     bool measureHeightMap();
     void clearHeightMap();
+    /// Olvida los bordes medidos en la cara actual.
+    void clearEdges();
     void goToReference();
     void suggestFiducials();
     void setFiducialKind(board::FiducialKind k);

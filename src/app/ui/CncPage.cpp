@@ -1362,13 +1362,7 @@ void CncPage::onFileFinished(int index)
                               .arg(sender_->fileCount()));
             return;
         }
-        const auto chk = flip.check();
-        if (chk.ok())
-            appendConsole(QStringLiteral("** Volteo: fiduciales medidos (%1), giro %2°, desplazamiento X %3 Y %4 mm.")
-                              .arg(chk.measured)
-                              .arg(chk.fit.t.angleDeg(), 0, 'f', 3)
-                              .arg(chk.fit.t.tx, 0, 'f', 3)
-                              .arg(chk.fit.t.ty, 0, 'f', 3));
+        appendConsole(QStringLiteral("** Volteo: %1.").arg(flip.summary()));
         if (projectJob_) {
             // La cara inferior se vuelve a generar con la alineación recién medida
             const int count = sender_->fileCount();

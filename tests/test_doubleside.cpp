@@ -114,6 +114,7 @@ TEST_CASE("Doble cara: avisos al planificar el trabajo")
     p.fiducialCount = 4;
     p.fiducialsDrilledFromTop = true;
     p.align = AlignMethod::Fiducials;
+    p.shareAlignment = false;   // fiduciales medidos desde abajo
     auto n = doubleSideNotices(p, f, b);
     REQUIRE(n.size() == 1);   // solo el aviso informativo del volteo
     CHECK(n[0].level == NoticeLevel::Info);
@@ -121,6 +122,15 @@ TEST_CASE("Doble cara: avisos al planificar el trabajo")
     p.align = AlignMethod::None;
     n = doubleSideNotices(p, f, b);
     CHECK(n.size() == 3);
+    // Soportes fijos (alineación compartida): sin fiduciales no hay avisos, solo la información del volteo
+    p.shareAlignment = true;
+    n = doubleSideNotices(p, f, b);
+    REQUIRE(n.size() == 1);
+    CHECK(n[0].title == "Doble cara con soportes fijos");
+    // Por bordes medidos también abajo: no hacen falta fiduciales
+    p.shareAlignment = false;
+    p.align = AlignMethod::Edges;
+    CHECK(doubleSideNotices(p, f, b).size() == 1);
     p.doubleSided = false;
     CHECK(doubleSideNotices(p, f, b).empty());
 }
