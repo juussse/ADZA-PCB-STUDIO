@@ -192,6 +192,19 @@ int main(int argc, char *argv[])
             QObject::connect(&w, &adza::app::MainWindow::importFinished, &w, afterImport);
     }
     if (!files.isEmpty())
-        QTimer::singleShot(0, &w, [&w, files] { w.importPaths(files); });
+        QTimer::singleShot(0, &w, [&w, files] {
+            // Doble clic en un proyecto (.adza, o .adza.zip si se renombró al copiarlo) lo abre;
+            // cualquier otro archivo (Gerber, taladros, ZIP de fabricación) se importa
+            QStringList other;
+            for (const QString &f : files) {
+                const QString l = f.toLower();
+                if (l.endsWith(QLatin1String(".adza")) || l.endsWith(QLatin1String(".adza.zip")))
+                    w.openProject(f);
+                else
+                    other << f;
+            }
+            if (!other.isEmpty())
+                w.importPaths(other);
+        });
     return QApplication::exec();
 }

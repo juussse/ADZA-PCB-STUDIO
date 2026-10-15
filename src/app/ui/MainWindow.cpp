@@ -1178,7 +1178,7 @@ void MainWindow::chooseOpenProject()
     QSettings s;
     const QString f = QFileDialog::getOpenFileName(this, QStringLiteral("Abrir proyecto"),
                                                    s.value(QStringLiteral("rutas/proyectos")).toString(),
-                                                   QStringLiteral("Proyecto Adza (*.adza)"));
+                                                   QStringLiteral("Proyecto Adza (*.adza *.adza.zip);;Todos los archivos (*)"));
     if (f.isEmpty())
         return;
     s.setValue(QStringLiteral("rutas/proyectos"), QFileInfo(f).absolutePath());
