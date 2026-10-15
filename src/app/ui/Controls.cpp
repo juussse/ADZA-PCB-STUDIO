@@ -25,51 +25,58 @@ namespace adza::app {
 // ===========================================================================
 JogPad::JogPad(QWidget *parent) : QWidget(parent)
 {
+    // Rejilla 3 × 3: Y+ / Z+ arriba, X− · origen · X+ en el centro, Y− / Z− abajo
+    auto *g = new QGridLayout(this);
+    g->setContentsMargins(0, 0, 0, 0);
+    g->setSpacing(8);
     auto make = [this](const QString &t, const QString &name, const QString &tip) {
         auto *b = new QPushButton(t, this);
         b->setObjectName(name);
         b->setToolTip(tip);
-        b->setFixedSize(46, 46);
+        b->setProperty("jog", true);
+        b->setMinimumSize(64, 46);
+        b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         b->setCursor(Qt::PointingHandCursor);
-        b->setStyleSheet(QStringLiteral("QPushButton { border-radius: 23px; font-weight: 700; padding: 0; }"));
         return b;
     };
     yp_ = make(QStringLiteral("Y+"), QStringLiteral("moverYmas"), QStringLiteral("Mover Y hacia atrás un paso"));
     ym_ = make(QStringLiteral("Y−"), QStringLiteral("moverYmenos"), QStringLiteral("Mover Y hacia delante un paso"));
     xp_ = make(QStringLiteral("X+"), QStringLiteral("moverXmas"), QStringLiteral("Mover X a la derecha un paso"));
     xm_ = make(QStringLiteral("X−"), QStringLiteral("moverXmenos"), QStringLiteral("Mover X a la izquierda un paso"));
-    center_ = make(QStringLiteral("X0Y0"), QStringLiteral("irOrigen"), QStringLiteral("Ir al origen de trabajo X0 Y0"));
-    center_->setProperty("rol", QStringLiteral("primario"));
-    center_->setStyleSheet(center_->styleSheet() + QStringLiteral("QPushButton { font-size: 8pt; }"));
+    zp_ = make(QStringLiteral("Z+"), QStringLiteral("moverZmas"), QStringLiteral("Subir Z un paso"));
+    zm_ = make(QStringLiteral("Z−"), QStringLiteral("moverZmenos"), QStringLiteral("Bajar Z un paso"));
+    center_ = make(QString(), QStringLiteral("irOrigen"), QStringLiteral("Ir al origen de trabajo X0 Y0"));
+    center_->setIconSize(QSize(26, 26));
+    refreshIcons();
+    g->addWidget(yp_, 0, 1);
+    g->addWidget(zp_, 0, 2);
+    g->addWidget(xm_, 1, 0);
+    g->addWidget(center_, 1, 1);
+    g->addWidget(xp_, 1, 2);
+    g->addWidget(ym_, 2, 1);
+    g->addWidget(zm_, 2, 2);
+    for (int col = 0; col < 3; ++col)
+        g->setColumnStretch(col, 1);
     connect(yp_, &QPushButton::clicked, this, [this] { emit jog(0, 1); });
     connect(ym_, &QPushButton::clicked, this, [this] { emit jog(0, -1); });
     connect(xp_, &QPushButton::clicked, this, [this] { emit jog(1, 0); });
     connect(xm_, &QPushButton::clicked, this, [this] { emit jog(-1, 0); });
+    connect(zp_, &QPushButton::clicked, this, [this] { emit jogZ(1); });
+    connect(zm_, &QPushButton::clicked, this, [this] { emit jogZ(-1); });
     connect(center_, &QPushButton::clicked, this, &JogPad::home);
-    setMinimumSize(176, 176);
 }
 
-void JogPad::resizeEvent(QResizeEvent *)
+void JogPad::refreshIcons()
 {
-    const int s = std::min(width(), height());
-    const int cx = width() / 2, cy = height() / 2, r = s / 2 - 30;
-    auto place = [](QPushButton *b, int x, int y) { b->move(x - b->width() / 2, y - b->height() / 2); };
-    place(yp_, cx, cy - r);
-    place(ym_, cx, cy + r);
-    place(xm_, cx - r, cy);
-    place(xp_, cx + r, cy);
-    place(center_, cx, cy);
+    center_->setIcon(icons::icon(QStringLiteral("home"), theme::accent()));
 }
 
-void JogPad::paintEvent(QPaintEvent *)
+void JogPad::changeEvent(QEvent *e)
 {
-    QPainter p(this);
-    p.setRenderHint(QPainter::Antialiasing);
-    const double s = std::min(width(), height()) - 2;
-    const QRectF r((width() - s) / 2, (height() - s) / 2, s, s);
-    p.setPen(QPen(theme::border(), 1));
-    p.setBrush(theme::track());
-    p.drawEllipse(r);
+    // Al cambiar de tema, la casa se vuelve a dibujar con el color nuevo
+    if (e->type() == QEvent::StyleChange || e->type() == QEvent::PaletteChange)
+        refreshIcons();
+    QWidget::changeEvent(e);
 }
 
 // ===========================================================================

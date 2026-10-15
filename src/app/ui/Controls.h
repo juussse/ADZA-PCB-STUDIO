@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Controles propios de la interfaz (solo texto, sin símbolos):
-//   * JogPad: control circular para mover X/Y, con el origen en el centro;
+//   * JogPad: rejilla de botones para mover X, Y y Z, con el origen (casa) en el centro;
 //   * StepIndicator: pasos numerados de un asistente (hecho / actual / pendiente);
 //   * JobTimeline: línea de tiempo del trabajo, un tramo por archivo, con los
 //     cambios de herramienta y de cara marcados.
@@ -25,20 +25,20 @@ class JogPad : public QWidget {
     Q_OBJECT
 public:
     explicit JogPad(QWidget *parent = nullptr);
-    QSize sizeHint() const override { return {176, 176}; }
-    QSize minimumSizeHint() const override { return {176, 176}; }
 
 signals:
     /// Dirección del movimiento (−1, 0, +1 en X e Y).
     void jog(int dx, int dy);
+    /// Dirección en Z (+1 sube, −1 baja).
+    void jogZ(int dz);
     void home();
 
 protected:
-    void paintEvent(QPaintEvent *) override;
-    void resizeEvent(QResizeEvent *) override;
+    void changeEvent(QEvent *e) override;
 
 private:
-    QPushButton *xp_, *xm_, *yp_, *ym_, *center_;
+    void refreshIcons();
+    QPushButton *xp_, *xm_, *yp_, *ym_, *zp_, *zm_, *center_;
 };
 
 class StepIndicator : public QWidget {

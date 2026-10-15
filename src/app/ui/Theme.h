@@ -27,6 +27,7 @@ void save(Mode m);
 
 /// Colores para lo que se dibuja a mano.
 QColor viewportBackground();
+QColor accent();         ///< azul vivo de los botones de mover
 QColor primary();        ///< azul marino de los botones principales
 QColor text();
 QColor muted();

@@ -56,7 +56,7 @@ const QHash<QString, QString> &defs()
         {"trash", "M4 7H20M9 7V4H15V7M6 7L7 20H17L18 7"},
         {"copy", "M8 8H19V20H8ZM5 16V4H16"},
         {"cog", "o 12 12 3;M12 2V5M12 19V22M2 12H5M19 12H22M5 5L7 7M17 17L19 19M5 19L7 17M17 7L19 5"},
-        {"home", "M3 11L12 4L21 11V20H15V14H9V20H3Z"},
+        {"home", "M3 11.5L12 4L21 11.5M5.5 9.5V20H18.5V9.5M10 20V14.5H14V20"},
         {"target", "o 12 12 7;M12 2V8M12 16V22M2 12H8M16 12H22"},
         {"fiducial", "o 12 12 7;o 12 12 2"},
         {"probe", "M12 3V14M8 14H16L12 20Z"},

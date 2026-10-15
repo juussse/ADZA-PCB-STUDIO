@@ -24,7 +24,7 @@ la CNC…**. Debajo queda la barra de menús de siempre.
 | **Preparar** | Barra lateral de tarjetas (contraíble en riel con ventanas flotantes) (Máquina, Placa y material, Capas del proyecto con «Importar», Transformaciones, Archivos importados) y el visor 2D/3D a la derecha. Reúne las antiguas pestañas Proyecto y Previsualización. | 1 |
 | **Operaciones** | Asistente rápido (modo simple), secuencia, parámetros (modo experto), visor de trayectorias y **Resumen del trabajo**: tiempo total, tabla de operaciones (herramienta y tiempo), cambios de herramienta y de cara en orden, y aviso si el mapa de alturas está desactivado. | 2 y 3 |
 | **Simular** | Visor, G-code y **línea de tiempo del trabajo**: un tramo por archivo con la herramienta, marcas «Cambio» / «Volteo», cabezal y clic para ir a cualquier punto. | 6 |
-| **Dispositivo** | Visualizador en vivo y programa (Candle), barra de progreso con porcentaje y tiempo restante, **estado** con etiqueta de color y coordenadas en tarjetas, **Mover** con control circular (X±, Y±, origen X0Y0 en el centro), Z± y pasos 0,01 / 0,1 / 1 / 10 mm. Debajo, con un divisor ajustable: Consola, Calibración y Correcciones. | 4 |
+| **Dispositivo** | Visualizador en vivo y programa (Candle), barra de progreso con porcentaje y tiempo restante, **estado** con etiqueta de color y coordenadas en tarjetas, **Mover** con una rejilla de botones (Y+ / Z+ arriba, X− · casa · X+ en el centro, Y− / Z− abajo; la casa lleva al origen X0 Y0) y pasos 0,01 / 0,1 / 1 / 10 mm. Debajo, con un divisor ajustable: Consola, Calibración y Correcciones. | 4 |
 
 Atajos: Ctrl+1 … Ctrl+4 cambian de pestaña. *Ver → Tema oscuro* y *Ver → Modo experto*
 se guardan en la configuración.

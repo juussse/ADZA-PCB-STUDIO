@@ -348,18 +348,8 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
             calib_->jog(dx * st, dy * st, 0);
         });
         connect(pad, &JogPad::home, this, [this] { calib_->goTo(0, 0); });
-        h->addWidget(pad);
-        auto *zc = new QVBoxLayout;
-        zc->addStretch();
-        for (int dz : {1, -1}) {
-            auto *b = new QPushButton(dz > 0 ? QStringLiteral("Z+") : QStringLiteral("Z−"));
-            b->setObjectName(dz > 0 ? QStringLiteral("moverZmas") : QStringLiteral("moverZmenos"));
-            b->setFixedSize(64, 44);
-            connect(b, &QPushButton::clicked, this, [this, dz] { calib_->jog(0, 0, dz * step_->value()); });
-            zc->addWidget(b);
-        }
-        zc->addStretch();
-        h->addLayout(zc);
+        connect(pad, &JogPad::jogZ, this, [this](int dz) { calib_->jog(0, 0, dz * step_->value()); });
+        h->addWidget(pad, 3);
         auto *col = new QVBoxLayout;
         col->setSpacing(4);
         auto add = [&](const QString &t, auto fn, bool expert = false) {
@@ -402,7 +392,7 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         add(QStringLiteral("Montar la sonda"), [this] { calib_->mountSelectedProbe(); }, true);
         add(QStringLiteral("Montar la herramienta"), [this] { calib_->mountTool(); }, true);
         col->addStretch();
-        h->addLayout(col, 1);
+        h->addLayout(col, 2);
         v->addLayout(h);
         auto *steps = new QHBoxLayout;
         steps->setSpacing(4);

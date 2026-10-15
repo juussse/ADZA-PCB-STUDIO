@@ -16,7 +16,7 @@ namespace {
 struct Colors {
     QString top, topHover, topText, topMuted, topButton, topBorder, tabLine;
     QString ground, panel, header, input, border, border2, text, muted, disabled, disabledBg;
-    QString primary, primaryHover, primaryText, selLight, sel, alt, track, viewport;
+    QString primary, primaryHover, primaryText, selLight, sel, alt, track, viewport, accent;
 };
 
 Colors light()
@@ -46,6 +46,7 @@ Colors light()
     c.sel = "#3A64A8";
     c.alt = "#F7F9FC";
     c.track = "#DFE5EF";
+    c.accent = "#1F6FD1";
     c.viewport = "#0E1A2F";
     return c;
 }
@@ -77,6 +78,7 @@ Colors dark()
     c.sel = "#3A64A8";
     c.alt = "#14223B";
     c.track = "#22355A";
+    c.accent = "#7FA6E6";
     c.viewport = "#09111F";
     return c;
 }
@@ -158,6 +160,10 @@ QPlainTextEdit#consola { background: #0B1424; color: #CFE3FF; border: 1px solid 
     selection-background-color: #3A64A8; }
 QLineEdit#ordenConsola { background: #0B1424; color: #E6EEF9; border: 1px solid #1C2E4F; border-radius: 6px;
     padding: 5px 8px; }
+QPushButton[jog="true"] { background: @panel; color: @accent; border: 2px solid @border2; border-radius: 12px;
+    font-size: 12pt; font-weight: 700; padding: 6px; }
+QPushButton[jog="true"]:hover { background: @selLight; border-color: @accent; }
+QPushButton[jog="true"]:pressed { background: @track; }
 QFrame#pildoraVisor { background: @panel; border: 1px solid @border; border-radius: 10px; }
 QWidget#panelOperacion { background: @panel; border-left: 1px solid @border; }
 QLabel#valorGrande { font-size: 13pt; font-weight: 600; }
@@ -224,7 +230,7 @@ QSlider::handle:horizontal { background: @panel; border: 2px solid @primary; wid
         {"@border", &c.border},       {"@text", &c.text},           {"@muted", &c.muted},
         {"@disabledBg", &c.disabledBg}, {"@disabled", &c.disabled}, {"@primaryHover", &c.primaryHover},
         {"@primaryText", &c.primaryText}, {"@primary", &c.primary}, {"@selLight", &c.selLight},
-        {"@sel", &c.sel},             {"@alt", &c.alt},             {"@track", &c.track},
+        {"@sel", &c.sel},             {"@alt", &c.alt},             {"@track", &c.track},       {"@accent", &c.accent},
     };
     // Las claves largas van antes que sus prefijos (@topHover antes que @top…)
     for (const auto &[k, v] : keys)
@@ -286,6 +292,7 @@ QColor muted() { return QColor(colors().muted); }
 QColor panel() { return QColor(colors().panel); }
 QColor border() { return QColor(colors().border); }
 QColor track() { return QColor(colors().track); }
+QColor accent() { return QColor(colors().accent); }
 
 void setRole(QWidget *b, Role r)
 {
