@@ -1,0 +1,373 @@
+# Mapa del código — Adza PCB Studio (v0.9.6)
+
+Este documento dice **dónde está cada archivo, qué hace y dónde tocar** para cambiar
+algo. Está pensado para adaptar el programa a tu gusto sin tener que leerlo entero.
+
+* Las referencias son a **funciones y nombres de objeto** (`objectName`), no a números de
+  línea, porque los números cambian con cada versión. Para llegar rápido: en Qt Creator,
+  `Ctrl+K` y escribe el nombre de la función (p. ej. `CncPage::toggleSpindle`), o
+  `Ctrl+Shift+F` para buscar un texto en todo el proyecto (p. ej. `"pasoMover"`).
+* Los informes de cada etapa (`docs/ETAPA_*.md`) explican **por qué** se hizo cada cosa;
+  este mapa explica **dónde** está.
+
+---
+
+## 1. Cómo está organizado
+
+El programa tiene tres capas. Cada una solo usa la de debajo:
+
+```
+ main.cpp                       arranque, opciones de línea de órdenes, abrir .adza
+    │
+ src/app/ui/        (Qt Widgets)  ventanas, pestañas, visores, diálogos, tema
+    │
+ src/app/services/  (Qt Core)     proyecto, importar, exportar, enlace con la CNC,
+    │                             guardar/cargar, deshacer, perfiles, herramientas
+ src/core/          (C++17 puro)  Gerber, Excellon, geometría, CAM (trayectorias),
+                                  postprocesador GRBL, simulación, calibración, GRBL
+```
+
+* **`src/core`** no conoce Qt: es la lógica de fabricación. Si quieres cambiar **cómo se
+  calcula** algo (trayectorias, G-code, mapa de alturas…), es aquí.
+* **`src/app/services`** une el núcleo con la aplicación: guarda el estado del proyecto
+  (`ProjectModel`), lanza cálculos en segundo plano, lee y escribe archivos, habla con la
+  máquina.
+* **`src/app/ui`** es lo que se ve. Si quieres cambiar **cómo se ve o dónde está** un
+  botón, es aquí.
+
+### Flujo de datos típico
+
+```
+Archivos Gerber/Excellon/ZIP
+   → ImportService (lee, interpreta con core/gerber y core/excellon, clasifica la capa)
+   → ProjectModel (capas, placa, colocación, secuencia de operaciones)
+   → OperationsPage → core/cam/Operations (trayectorias, en segundo plano)
+   → GcodeExport → core/cam/GrblPost (G-code dividido en archivos)
+   → SimulationPage (core/gcode/GcodeProgram + core/sim/MaterialSim)
+   → CncPage / JobSender → MachineLink (GRBL real por serie, o máquina simulada)
+        con correcciones de calibración (core/calib/GcodeCorrector)
+```
+
+### Bibliotecas que se compilan (CMake)
+
+| Destino | Contenido | Definido en |
+|---|---|---|
+| `adza_core` | todo `src/core` | `src/core/CMakeLists.txt` |
+| `adza_app_services` | `src/app/services` | `src/app/CMakeLists.txt` |
+| `adza_app_ui` | `src/app/ui` | `src/app/CMakeLists.txt` |
+| `Adza_pcb_studio` | el ejecutable (`main.cpp`) | `src/app/CMakeLists.txt` |
+| `adza_core_tests`, `adza_app_tests`, `adza_link_tests`, `adza_ui_tests` | pruebas | `tests/CMakeLists.txt` |
+
+**Si añades un archivo `.cpp`/`.h` nuevo**, agrégalo a la lista del `add_library`
+correspondiente en `src/core/CMakeLists.txt` o `src/app/CMakeLists.txt` y vuelve a ejecutar
+CMake (Compilar → Ejecutar CMake).
+
+---
+
+## 2. Raíz del repositorio
+
+| Archivo | Propósito |
+|---|---|
+| `CMakeLists.txt` | Proyecto principal. **Aquí está la versión** (`project(... VERSION 0.9.6 ...)`), las opciones `ADZA_BUILD_APP`, `ADZA_BUILD_TESTS`, `ADZA_OPTIMIZE_CORE_IN_DEBUG`, la búsqueda de Qt 6 (Core, Gui, Widgets, Concurrent; SerialPort opcional) y la biblioteca `miniz`. |
+| `README.md` | Presentación, tabla de estado por versión, cómo compilar. |
+| `LICENSE` | Licencia MIT. |
+| `empaquetar_windows.bat` | (en tu copia de Windows) Crea `AdzaPCB_portable\` y `AdzaPCB_portable.zip` con `windeployqt` y las DLL de MinGW, para llevar el programa a otra PC. |
+| `.gitignore` | Excluye `build/`, el portable y el ZIP. |
+| `docs/` | Documentación (ver §8). |
+| `external/` | Bibliotecas de terceros incluidas (ver §7). |
+| `src/` | Código fuente. |
+| `tests/` | Pruebas automáticas (ver §6). |
+
+---
+
+## 3. `src/core` — núcleo (sin Qt)
+
+Unidades siempre en **mm**, mm/min y RPM. Eje Y **hacia arriba** (como Gerber y la CNC);
+la inversión para la pantalla solo ocurre en los visores.
+
+### `src/core/Diagnostics.h`
+`Severity` (Info / Warning / Error) y `Diagnostic`: el tipo de mensaje que devuelven
+validaciones e intérpretes. La interfaz los convierte en notificaciones.
+
+### `src/core/geometry/` — geometría 2D
+| Archivo | Qué hace | Tocar para… |
+|---|---|---|
+| `Geometry.h/.cpp` | Puntos, trayectorias (`Path`, `Paths`), `BBox`, uniones/restas/intersecciones (Clipper2), desplazamientos, círculos, rectángulos, estadios, islas, lazos, envolvente convexa y `Transform2D`. `kDefaultArcTolerance` = error de cuerda al aproximar arcos. | Cambiar la precisión con que se aproximan los arcos (`kDefaultArcTolerance`), o añadir una operación geométrica nueva. |
+
+### `src/core/gerber/` — archivos Gerber
+| Archivo | Qué hace | Tocar para… |
+|---|---|---|
+| `GerberLayer.h` | Resultado de interpretar un Gerber: regiones de cobre, trazos (`Stroke`), estadísticas, unidades. `looksLikeGerber()`. | Añadir datos que quieras conservar de cada capa. |
+| `GerberParser.cpp` | Intérprete RS-274X / X2: aperturas, D01/D02/D03, regiones G36/G37, polaridad, interpolación circular, atributos `%TF`. | Soportar un comando que hoy se ignora o se reporta como desconocido (los mensajes «Comando desconocido» salen de aquí). |
+| `ApertureMacro.h/.cpp` | Macros de apertura `%AM`: expresiones, primitivas y su forma. | Una macro de algún programa de diseño que no se dibuje bien. |
+
+### `src/core/excellon/` — taladros
+| Archivo | Qué hace |
+|---|---|
+| `DrillLayer.h` | Herramientas, agujeros (`DrillHit`) y ranuras (`DrillSlot`) de un Excellon; metalizado. |
+| `ExcellonParser.cpp` | Intérprete Excellon: cabecera `M48`, unidades/formato, `T`, coordenadas, ranuras `G85`/`G00-G01` con `M15/M16`. `looksLikeExcellon()`. |
+
+### `src/core/layers/LayerClassifier.h/.cpp` — ¿qué capa es?
+Decide si un archivo es cobre superior, inferior, máscara, serigrafía, contorno, taladros…
+usando el atributo `%TF.FileFunction`, la extensión (`.gtl`, `.gbl`, …) y el nombre
+(`F_Cu`, `B_Cu`, `Edge_Cuts`…). Devuelve también la **confianza**.
+**Tocar para:** que reconozca las extensiones o nombres de tu programa de diseño (tabla de
+extensiones dentro del `.cpp` y la función `classify`).
+
+### `src/core/board/` — placa y material
+| Archivo | Qué hace | Tocar para… |
+|---|---|---|
+| `BoardSetup.h/.cpp` | Material bruto (tamaño, espesor, margen, origen), una o dos caras, cara de cobre, eje de volteo; `validate()` contra la máquina. Explica los **sistemas de coordenadas**. | Valores por defecto del material o nuevas comprobaciones. |
+| `Placement.h/.cpp` | Rotación/desplazamiento del diseño y `machiningTransform()` (espejo de la cara inferior + origen en la esquina del material). Contiene el diagrama de la cadena de coordenadas. | Cambiar dónde queda el origen de trabajo (X0 Y0). |
+| `Fiducials.h/.cpp` | Agujeros fiduciales: `suggestFiducials()` (posiciones sugeridas, asimétricas a propósito), diámetros por defecto finos/anchos. | Otra disposición sugerida o diámetros por defecto. |
+
+### `src/core/tools/Tool.h/.cpp` — herramientas
+Tipos (fresa en V, fresa recta, broca, láser), diámetro nominal vs. **ancho efectivo a una
+profundidad** (`effectiveWidthAt`), validación y **`defaultToolLibrary()`** (la biblioteca
+con la que arranca el programa la primera vez).
+**Tocar para:** cambiar las herramientas por defecto o añadir un tipo nuevo.
+
+### `src/core/machine/` — máquina
+| Archivo | Qué hace | Tocar para… |
+|---|---|---|
+| `MachineProfile.h/.cpp` | Perfil de máquina (recorridos, velocidades, aceleraciones, husillo máx., láser) y sondas (`ProbeConfig`: continuidad / 3D). **`genmitsu3020ProMaxV2()`** es el perfil de fábrica de tu máquina; `defaultContinuityProbe()`, `default3DProbe()`. | Valores de fábrica de la máquina o de las sondas. |
+| `GrblCommands.h/.cpp` | Texto de órdenes manuales: `jog` (`$J=`), ir a Z, ceros (`G10 L20`), secuencia de sonda Z (`probeZ`) y cero con papel (`paperZero`). | Cambiar cómo se mide el cero Z (velocidades, retroceso, segunda pasada). |
+
+### `src/core/cam/` — operaciones y G-code
+| Archivo | Qué hace | Tocar para… |
+|---|---|---|
+| `Operation.h` | `OperationType` (Aislamiento, Vaciado, Perforación, Contorno, Láser, Pausa, Fiduciales), `OperationSpec` (todos los parámetros de una operación), `CamContext`, `OperationResult`, `OperationGenerator` (interfaz). | Añadir un parámetro a una operación (campo en `OperationSpec`). |
+| `Operations.cpp` | **Un generador por operación**: `IsolationGenerator`, `ClearingGenerator`, `DrillingGenerator`, `ContourGenerator`, `LaserGenerator`, `FiducialGenerator`, `PauseGenerator`; el registro `operationRegistry()`; la validación común `generateOperation()`; **`defaultSpec()`** (parámetros por defecto de cada operación y qué herramienta elige); `checkSequence()`. | Cambiar cómo se calcula una trayectoria; valores por defecto de cada operación; **añadir una operación nueva** (ver §9). |
+| `Toolpath.h/.cpp` | Trayectorias (`CutChain`, `DrillHole`), estadísticas (longitud, tiempo), área barrida, **orden de cadenas y taladros** (`orderChains`, `orderDrills`). | Cambiar el orden en que se recorren pistas o agujeros. |
+| `GrblPost.h/.cpp` | **Postprocesador GRBL 1.1**: `postProcessGrbl()` convierte la secuencia en archivos de G-code (cabecera, altura segura, bajadas, M3/M5, láser M4), dividiendo en cada pausa, cambio de herramienta o de cara. `PostOptions` = opciones. | Cambiar el **texto del G-code** (cabecera, comentarios, decimales, orden de M3/G0, altura segura). |
+
+### `src/core/gcode/GcodeProgram.h/.cpp` — leer G-code
+Lector/validador de G-code GRBL y **planificador** de movimientos (aceleración trapezoidal,
+desviación de unión): da los tiempos para la simulación y la estimación de duración.
+`formatNumber`, `formatDuration`, `asciiComment`.
+**Tocar para:** soportar otra orden en la simulación, o ajustar la estimación de tiempo.
+
+### `src/core/sim/` — simulación
+| Archivo | Qué hace |
+|---|---|
+| `MaterialSim.h/.cpp` | Mapa de alturas de la placa que la herramienta va rebajando con su forma real (V, recta, broca 118°, láser). |
+| `VirtualCnc.h/.cpp` | Máquina **virtual** con GRBL simplificado y una placa «real» desplazada, girada, inclinada y con agujeros: sirve para ensayar calibración y cambios de herramienta sin la CNC. `$H` = home. |
+
+### `src/core/calib/` — calibración (Etapa F/H)
+| Archivo | Qué hace | Tocar para… |
+|---|---|---|
+| `Calibration.h/.cpp` | Estructuras de mapa de alturas, fiduciales y bordes; ajuste rígido (`fitRigid`), rectas, círculo por 3 puntos, avisos de calibración (`correctionNotices`). | Umbrales de los avisos («desplazamiento grande», etc.). |
+| `ProbeRoutines.h/.cpp` | **Rutinas de sondeo**: `probeHeightMap` (con punto de referencia, centro por defecto), `probeHoleCenter`, `probeEdges`. Usan G38.3 rápido + G38.2 lento. | Velocidades, número de toques, orden de la rejilla, punto de referencia. |
+| `GcodeCorrector.h/.cpp` | Aplica alineación y mapa de alturas al G-code final (`applyCorrections`), troceando los G1. | Longitud de troceo o interpolación del mapa. |
+| `DoubleSide.h/.cpp` | Doble cara: instrucciones de volteo, comprobación del eje (`checkFlip`), simetría del patrón. | Textos de las instrucciones de volteo. |
+
+### `src/core/grbl/` — protocolo GRBL
+| Archivo | Qué hace | Tocar para… |
+|---|---|---|
+| `GrblProtocol.h/.cpp` | Lectura de `<estado>`, `ok`, `error:N`, `ALARM:N`, `$$`, `$#`; **textos en español** de errores (`errorText`) y alarmas (`alarmText`); descripción de los ajustes `$` (`knownSettings`). | Traducir o aclarar un mensaje de error o alarma de GRBL. |
+| `GrblStreamer.h/.cpp` | Envío por conteo de caracteres (búfer de 128 bytes). | Tamaño del búfer si usas otra placa controladora. |
+| `GrblEmulator.h/.cpp` | Emulador de GRBL 1.1h por bytes (para pruebas y ensayo sin máquina). | — |
+
+---
+
+## 4. `src/app/services` — servicios (Qt sin interfaz)
+
+| Archivo | Qué hace | Tocar para… |
+|---|---|---|
+| `ProjectModel.h/.cpp` | **Estado del proyecto abierto**: capas (`LayerItem`), placa, colocación, secuencia de operaciones (`OperationItem`), fiduciales, calibración por cara. Emite señales cuando algo cambia (los visores y pestañas se actualizan con ellas). `defaultColor()` = **color por defecto de cada tipo de capa**; también el color de cada tipo de operación. `snapshot()/restore()` para deshacer. | Colores por defecto de capas y operaciones; nuevos datos del proyecto (añadirlos aquí y en `ProjectFile` y `snapshot`). |
+| `ProjectFile.h/.cpp` | Guardar/abrir **`.adza`** (un ZIP con `project.json` + copia de los archivos importados). | Añadir campos al archivo del proyecto (leer y escribir en las dos funciones). |
+| `ImportService.h/.cpp` | Importar: lee archivos/ZIP, detecta formato, interpreta (núcleo), clasifica y prepara la geometría. Seguro en segundo plano. `ImportMessage` = mensaje que acaba como notificación. | Mensajes de importación; formatos nuevos. |
+| `ArchiveReader.h/.cpp` | Lectura de ZIP (miniz). | — |
+| `CamContextBuilder.h/.cpp` | Prepara las entradas del CAM (cobre, contorno, taladros) ya colocadas. | Cómo se obtiene el contorno de la placa. |
+| `ToolpathGraphics.h/.cpp` | Forma dibujable de una trayectoria, compartida entre visores. | — |
+| `GcodeExport.h/.cpp` | Junta la secuencia y llama al postprocesador; zonas de corte y avisos de calibración; `applyCorrectionsTo…`. | Nombres de los archivos exportados. |
+| `MachineLink.h/.cpp` | Interfaz común del enlace con la máquina; `SimulatedMachineLink` (máquina simulada); `LinkGrblIO` (puente para las rutinas de sondeo). | — |
+| `GrblLink.h/.cpp` | **Conexión real por puerto serie** (`SerialTransport`, requiere Qt SerialPort) o con el emulador; saludo, `$$`, `$#`, estado 5 veces por segundo, alarmas. | Frecuencia de consulta de estado, tiempos de espera, baudios. |
+| `JobSender.h/.cpp` | Envío del programa línea a línea con estado por línea; se detiene ante error o alarma. | Comportamiento ante errores durante el envío. |
+| `JogController.h/.cpp` | Movimiento continuo con el teclado (`$J=` cortos + cancelar 0x85 al soltar). `JogKeys` = **teclas por defecto** (flechas, RePág/AvPág) y avances. | Teclas por defecto, adelanto máximo, reducción con Mayús. |
+| `MachineProfileStore.h/.cpp` | Guarda perfiles de máquina como JSON (uno por archivo). | — |
+| `ToolLibraryStore.h/.cpp` | Guarda la biblioteca de herramientas (`tools.json`). | — |
+| `UndoHistory.h/.cpp` | Deshacer/rehacer por instantáneas, agrupando cambios seguidos (450 ms). | Tiempo de agrupación o número máximo de pasos. |
+
+---
+
+## 5. `src/app/ui` — interfaz
+
+### 5.1 Ventana principal y elementos comunes
+
+| Archivo | Qué hace | Tocar para… |
+|---|---|---|
+| `MainWindow.h/.cpp` | **Ventana principal**. `buildTopBar` (barra azul con las pestañas Preparar / Operaciones / Simular / Dispositivo y el selector de máquina), `buildPreparePage`, `buildOperationsPage`, `buildRail` (barra lateral), `buildViewerPane`, **`buildMenus`** (Archivo, Edición, Ver… y sus atajos), barra de estado (en el constructor: coordenadas, medida, máquina, CNC y el botón de notificaciones), importar, abrir/guardar, deshacer, tema, modo simple/experto, arrastrar y soltar archivos. | Menús y atajos; orden o nombre de las pestañas (`titles` en `buildTopBar`); qué hay en la barra de estado; tamaño inicial de la ventana. |
+| `Theme.h/.cpp` | **Colores y estilo de toda la aplicación.** `light()` y `dark()` = paletas (tokens `@panel`, `@text`, `@accent`, `@border`…); `styleSheet()` = hoja de estilos QSS con todos los selectores (`QPushButton[rol="primario"]`, `QFrame#notificacion`, `QPushButton[jog="true"]`…). Funciones de color para lo que se dibuja a mano (`viewportBackground()`, `track()`…). `setRole()` y `markExpert()`. | **Cambiar colores, bordes, tamaños de letra, redondeos de cualquier control.** Un color cambiado en `light()`/`dark()` afecta a todo lo que usa ese token. |
+| `Icons.h/.cpp` | Iconos lineales dibujados con trazos tipo SVG (tabla de nombres → trazo en 24×24). | Añadir un icono: una línea en la tabla, p. ej. `{"bell", "M6 16V11…"}`. |
+| `Controls.h/.cpp` | Controles propios: `installWheelGuard()` (la rueda solo cambia un campo si antes se hizo clic; ventanas emergentes que caben en la pantalla), `GeometryShield`, `FitScrollArea`, **`JogPad`** (botones de mover con las casas *home* y *work*), `StepIndicator`, `JobTimeline` (línea de tiempo del trabajo), `FloatingPanel`. | Disposición o tamaño de los botones de mover (`JogPad`); comportamiento de la rueda del ratón. |
+| `Notifications.h/.cpp` | **Notificaciones** estilo Qt Creator: tarjetas abajo a la derecha con barra de gravedad. `Notification` (una tarjeta), `NotificationCenter` (la columna), `NotificationBar`. Duración en el constructor de `Notification` (`lifeMs_`: info 6 s, aviso 12 s, error fijo); colores en `severityColor()`; ancho y máximo en `kWidth` y `kMax` (`.h`); agrupación de mensajes en `notifyMessages()`. | Duración, ancho, colores, posición (`place()`), cuántas se ven a la vez. |
+| `MessagesPanel.h/.cpp` | Historial de mensajes (Ver → Historial de mensajes). | Columnas o filtro del historial. |
+| `SafetyDialogs.h/.cpp` | Ventanas de seguridad: `SafetyChecklistDialog` (lista de comprobaciones antes de enviar) y otras confirmaciones modales. `popup::setAutomaticAnswers` para pruebas. | **Textos de la lista de seguridad** y avisos obligatorios. |
+
+### 5.2 Pestaña **Preparar**
+
+| Archivo | Qué hace |
+|---|---|
+| `PcbViewer.h/.cpp` | **Visor 2D** de capas y trayectorias (también en Operaciones): zoom, desplazamiento, medir (`M`), ajustar (`F`), rejilla, área de la máquina, material. Dibujo por mosaicos con `ViewerTiles`. `drawOverlay`, `drawGrid`, `drawStock`, `drawMeasurement`. |
+| `ViewerTiles.h/.cpp` | Motor de dibujo por mosaicos de 256 px en varios hilos (rendimiento; ver `docs/RENDIMIENTO.md`). |
+| `PcbViewer3D.h/.cpp` | Vista previa 3D de la placa (cámara orbital, sin OpenGL). |
+| `ViewCube.h/.cpp` | Cubo de orientación de las vistas 3D (tamaño, transparencia, arrastre). |
+| `LayerPanel.h/.cpp` | Lista de capas: visibilidad, función, color, opacidad. |
+| `BoardSetupPanel.h/.cpp` | Material: tamaño, espesor, margen, una/dos caras. |
+| `DesignTransformPanel.h/.cpp` | Rotar/desplazar el diseño sobre el material. |
+| `CenterFrameTool.h/.cpp` | Herramienta para centrar el diseño en el material. |
+
+La página se arma en `MainWindow::buildPreparePage`.
+
+### 5.3 Pestaña **Operaciones**
+
+| Archivo | Qué hace | Tocar para… |
+|---|---|---|
+| `OperationsPage.h/.cpp` | Secuencia de fabricación (árbol), añadir/mover/duplicar operaciones, generar en segundo plano (`generate`, `generateAll`, `processQueue`), asistente rápido (`buildQuickAssistant`, `createQuickSequence`), resumen, exportar y simular. | Qué operaciones crea el asistente rápido; columnas del árbol. |
+| `OperationEditor.h/.cpp` | Panel de parámetros de la operación seleccionada, por secciones plegables (`addSection`, `addRow`, `populate`, `collect`). Incluye el `FiducialEditor` en la sección «Fiduciales». | **Añadir, quitar o reordenar campos** de una operación (en `populate` crear el campo y en `collect` leerlo a `OperationSpec`). |
+| `FiducialEditor.h/.cpp` | Tipo, diámetro, cantidad y posiciones de los fiduciales. | — |
+| `ToolLibraryDialog.h/.cpp` | Biblioteca de herramientas (crear, editar, borrar). | Campos de cada herramienta. |
+| `GcodeExportDialog.h/.cpp` | Exportar G-code: comprobación previa, lista de archivos, vista del texto, guardar como carpeta o ZIP. | — |
+
+### 5.4 Pestaña **Simular**
+
+| Archivo | Qué hace | Tocar para… |
+|---|---|---|
+| `SimulationPage.h/.cpp` | Controles: reproducir/pausa, velocidad, línea de tiempo, lista de archivos, texto del G-code con la línea en curso, ensayo con la máquina simulada. `tick` avanza la reproducción. | Velocidades de reproducción; diseño de la barra de controles. |
+| `SimulationView.h/.cpp` | **Vista de la simulación** (planta y 3D): placa con FR-4 y cobre, arranque de material (`advanceMaterial`, `cellColor`), detalle al acercarse, líneas de trayectoria (`drawLines`), herramienta 3D (`drawTool3D`), seguir herramienta, también usada **en vivo** en Dispositivo (`setLive`, `setLivePosition`). | **Colores de la placa y del cobre simulado** (`cellColor`), grosor/colores de líneas, cubo, cámara. |
+| `Render3D.h/.cpp` | Rasterizador por software de la herramienta con búfer de profundidad. | Forma o transparencia de la herramienta dibujada. |
+
+### 5.5 Pestaña **Dispositivo** (Control CNC)
+
+| Archivo | Qué hace | Tocar para… |
+|---|---|---|
+| `CncPage.h/.cpp` | **Toda la pestaña Dispositivo.** El constructor está dividido por comentarios: `// --- Izquierda: visualizador y programa`, `// --- Derecha: estado, control y pestañas`, `// --- Conexiones`. Funciones: `buildMachines` (lista de máquinas/puertos), `connectMachine`/`disconnectMachine`/`useSimulatedMachine`, envío (`loadFiles`, `startJob`, `pauseOrResume`, `stopJob`, `onFileFinished`), mover (`applyJog`, `stepValue`, teclado: `handleJogKey`, `setKeyboardJog`), ceros (`setWorkZero`), `homeMachine` ($H), husillo (`toggleSpindle`, `refreshSpindleButton`), avance manual (`refreshManualLimits`), consola (`appendConsole`, `sendConsole`), correcciones (`buildCorrections`, `refreshCorrections`), reparto del espacio (`resizeEvent`). | Ver §9: pasos de movimiento (`pasoMover`), avance manual por defecto (`avanceManual`, 1000), velocidades de ensayo (`velocidadEnvio`), proporciones de los paneles (`resizeEvent`), botones de cero. |
+| `CalibrationPage.h/.cpp` | Subpestaña **Calibración**: mapa de alturas (rejilla, punto de referencia: `setReferenceHere`, `setReferenceCenter`), fiduciales (`goToFiducial`, `assignFiducial`, `probeFiducial`), bordes (`measureEdges`), selección de sonda (`selectProbe`, `syncProbes`), dibujo sobre el visor (`paintOverlay`). | Tamaño de rejilla por defecto, textos de los pasos, lo que se dibuja sobre la placa. |
+| `SendJobDialog.h/.cpp` | Diálogo «Enviar a la CNC»: resumen, correcciones, avisos y comprobaciones. | Textos y comprobaciones previas al envío. |
+| `ToolChangeDialog.h/.cpp` | Ventana entre archivos: cambiar herramienta, mover ejes, rehacer cero Z (sonda o papel). | Pasos del cambio de herramienta. |
+| `FlipDialog.h/.cpp` | Volteo guiado de doble cara con dibujo y comprobación de fiduciales. | — |
+| `GrblSettingsDialog.h/.cpp` | Ajustes `$$` de GRBL: leer, editar con confirmación, comparar con el perfil. | — |
+| `JogKeysDialog.h/.cpp` | Configurar las teclas de mover. | — |
+| `MachineProfileDialog.h/.cpp` | Crear/editar/duplicar/borrar perfiles de máquina y sus sondas. | Campos del perfil que se pueden editar. |
+
+---
+
+## 6. `tests/` — pruebas automáticas (doctest)
+
+| Archivo | Prueba |
+|---|---|
+| `test_main.cpp` | Punto de entrada de doctest. |
+| `test_geometry.cpp`, `test_gerber.cpp`, `test_excellon.cpp`, `test_classifier.cpp` | Geometría, intérpretes y clasificador. |
+| `test_tools_board.cpp`, `test_machine.cpp` | Herramientas, placa, perfiles. |
+| `test_cam.cpp`, `test_post.cpp` | Operaciones y G-code generado. |
+| `test_sim.cpp`, `test_calib.cpp`, `test_doubleside.cpp` | Simulación, calibración, doble cara. |
+| `test_grbl.cpp`, `test_grbl_link.cpp` | Protocolo, emulador y enlace serie. |
+| `test_app_services.cpp` | Proyecto, guardar/abrir, importar, exportar, deshacer. |
+| `test_ui.cpp` | Interfaz (sin pantalla, `QT_QPA_PLATFORM=offscreen`): cada versión tiene su caso (`"0.9.5: …"`). Buscan los controles por su **`objectName`**: si renombras uno, actualiza la prueba. |
+
+Ejecutar: en Qt Creator, *Herramientas → Pruebas*, o `ctest` en la carpeta de compilación.
+
+---
+
+## 7. `external/` — terceros (no se modifican)
+
+| Carpeta | Para qué |
+|---|---|
+| `clipper2/` | Operaciones booleanas y desplazamientos de polígonos (aislamiento, vaciado). |
+| `doctest/` | Marco de pruebas. |
+| `miniz/` | Leer y escribir ZIP (`.adza`, importación de ZIP, exportación). |
+
+---
+
+## 8. `docs/`
+
+| Archivo | Contenido |
+|---|---|
+| `MAPA_DEL_CODIGO.md` | Este documento. |
+| `ETAPA_0_B_C.md` | Base: importación Gerber/Excellon, geometría, clasificador. |
+| `ETAPA_D1.md` | Placa, herramientas, vistas, proyecto. |
+| `ETAPA_D2.md` | Operaciones de manufactura y transformaciones del diseño. |
+| `ETAPA_E.md` | Pausas, G-code GRBL y simulación. |
+| `ETAPA_F.md` | Calibración (mapa de alturas, fiduciales, bordes). |
+| `ETAPA_G.md` | Conexión con GRBL por puerto serie. |
+| `ETAPA_H.md` | Doble cara y volteo guiado. |
+| `INTERFAZ.md` | Criterios de diseño de la interfaz y colores. |
+| `RENDIMIENTO.md` | Cómo se optimizaron los visores y la simulación. |
+
+---
+
+## 9. ¿Dónde cambio…? (recetas)
+
+| Quiero cambiar… | Archivo → lugar |
+|---|---|
+| Colores de botones, paneles, bordes, letras (claro u oscuro) | `ui/Theme.cpp` → `light()` / `dark()` (tokens) y `styleSheet()` (selectores QSS). |
+| Color de fondo de los visores | `ui/Theme.cpp` → token `viewport` en `light()`/`dark()`. |
+| Color por defecto de cada capa o de cada operación | `services/ProjectModel.cpp` → `defaultColor()` y el `switch` de colores de operación. |
+| Duración, ancho, colores o posición de las notificaciones | `ui/Notifications.cpp` → constructor de `Notification` (`lifeMs_`), `severityColor()`, `NotificationCenter::place()`; `ui/Notifications.h` → `kWidth`, `kMax`. |
+| Botón de notificaciones de la barra de estado | `ui/MainWindow.cpp` → constructor, bloque `// Botón para mostrar u ocultar las notificaciones`. |
+| Menús y atajos de teclado | `ui/MainWindow.cpp` → `buildMenus()`; vistas (`Alt+1/2/3`, `F`, `M`) en `buildViewerPane()`. |
+| Nombre u orden de las pestañas superiores | `ui/MainWindow.cpp` → `buildTopBar()` (`titles`) y `showTab()`. |
+| Pasos de la lista «Paso» de Mover | `ui/CncPage.cpp` → donde se crea `pasoMover`: `{"0.01", "0.05", …, "50"}` y el paso inicial (`findData(1.0)`). |
+| Avance manual por defecto (1000 mm/min) | `ui/CncPage.cpp` → donde se crea `avanceManual` (`setValue(1000)`). |
+| RPM del husillo y su confirmación | `ui/CncPage.cpp` → `rpmHusillo`, `toggleSpindle()`, `refreshSpindleButton()`. |
+| Botones de Mover (tamaño, disposición, casas *home*/*work*) | `ui/Controls.cpp` → `JogPad` (constructor); estilo en `ui/Theme.cpp` → `QPushButton[jog="true"]`. |
+| Botones de cero (X, Y, XY, Z, Z-probe) | `ui/CncPage.cpp` → fila `ceroX`… `ceroZSonda`; acción en `setWorkZero()`; sonda en `CalibrationPage::zeroZWithContinuity()`. |
+| Proporciones de los paneles de Dispositivo | `ui/CncPage.cpp` → `resizeEvent()` (máquinas 230 px, derecha 36 %, arriba ≤ 45 %). |
+| Velocidades del ensayo simulado (×1…×1000) | `ui/CncPage.cpp` → `velocidadEnvio`. |
+| Teclas de mover por defecto | `services/JogController.h` → `struct JogKeys` (`keys`, `feedXY`, `feedZ`). |
+| Textos de la lista de seguridad | `ui/SafetyDialogs.cpp` (y `ui/SendJobDialog.cpp` para el primer envío). |
+| Mensajes de error/alarma de GRBL | `core/grbl/GrblProtocol.cpp` → `errorText()`, `alarmText()`. |
+| Perfil de fábrica de la máquina | `core/machine/MachineProfile.cpp` → `genmitsu3020ProMaxV2()`. |
+| Sondas por defecto | `core/machine/MachineProfile.cpp` → `defaultContinuityProbe()`, `default3DProbe()`. |
+| Herramientas por defecto | `core/tools/Tool.cpp` → `defaultToolLibrary()`. |
+| Parámetros por defecto de una operación | `core/cam/Operations.cpp` → `defaultSpec()`. |
+| Cómo se calcula el aislamiento / vaciado / taladrado / contorno / láser | `core/cam/Operations.cpp` → la clase `…Generator` correspondiente, método `generate`. |
+| Texto del G-code (cabecera, comentarios, M3/M5, alturas) | `core/cam/GrblPost.cpp` → `postProcessGrbl()` y `PostOptions` en `GrblPost.h`. |
+| Campos del panel de una operación | `ui/OperationEditor.cpp` → `populate()` (crear) y `collect()` (leer). |
+| Reconocer otras extensiones o nombres de capas | `core/layers/LayerClassifier.cpp` → tabla de extensiones y `classify()`. |
+| Rejilla y referencia del mapa de alturas | `ui/CalibrationPage.cpp` (`setReferenceHere`, `setReferenceCenter`) y `core/calib/ProbeRoutines.cpp` (`probeHeightMap`). |
+| Colores de la placa simulada | `ui/SimulationView.cpp` → `cellColor()`. |
+| Tamaño/transparencia del cubo 3D | `ui/ViewCube.cpp` (opacidad) y `SimulationView::cubeArea()` (tamaño). |
+| Rueda del ratón en campos numéricos | `ui/Controls.cpp` → `installWheelGuard()` (clase `WheelGuard`). |
+| Versión del programa | `CMakeLists.txt` (raíz) → `project(... VERSION x.y.z ...)`. |
+
+### Añadir una operación nueva (resumen)
+1. `core/cam/Operation.h`: nuevo valor en `OperationType` y, si hace falta, campos en
+   `OperationSpec`.
+2. `core/cam/Operations.cpp`: una clase `MiGenerator : public OperationGenerator`, su
+   registro en `operationRegistry()`, su caso en `defaultSpec()`, `operationTypeName()` e
+   `isCompatible()`.
+3. `services/ProjectModel.cpp`: su color.
+4. `ui/OperationEditor.cpp`: sus campos en `populate()`/`collect()`.
+5. `ui/OperationsPage.cpp`: el botón o menú para añadirla.
+6. `services/ProjectFile.cpp`: si añadiste campos, guardarlos y leerlos.
+7. Una prueba en `tests/test_cam.cpp`.
+
+### Añadir un campo nuevo al proyecto
+`ProjectModel.h` (dato + señal) → `ProjectModel::snapshot/restore` (deshacer) →
+`ProjectFile.cpp` (guardar/abrir) → la pantalla que lo edita.
+
+---
+
+## 10. Datos que el programa guarda fuera del proyecto
+
+| Qué | Dónde (Windows) | Código |
+|---|---|---|
+| Preferencias (tema, modo experto, panel contraído, teclado activo, teclas, exportación, últimas carpetas usadas, tamaño de la ventana) | Registro: `HKEY_CURRENT_USER\Software\Adza\Adza PCB Studio` (claves `interfaz/tema`, `interfaz/experto`, `teclado/activo`, `exportar/zip`…) | `QSettings` en `Theme.cpp`, `MainWindow.cpp`, `CncPage.cpp`, `JogController.cpp`, `GcodeExportDialog.cpp`, `SimulationPage.cpp` |
+| Perfiles de máquina | `%APPDATA%\Adza\Adza PCB Studio\machines\*.json` | `services/MachineProfileStore.cpp` |
+| Biblioteca de herramientas | `%APPDATA%\Adza\Adza PCB Studio\tools.json` | `services/ToolLibraryStore.cpp` |
+| Proyectos | Donde los guardes: `.adza` (ZIP con `project.json` + archivos originales) | `services/ProjectFile.cpp` |
+
+El nombre de la organización y de la aplicación (que deciden esas rutas) están en
+`src/app/main.cpp` (`setOrganizationName`, `setApplicationName`). Para volver a los
+valores de fábrica basta con borrar la clave del registro o esos archivos JSON.
+
+---
+
+## 11. `src/app/main.cpp`
+
+Arranque: nombre y versión de la aplicación, tema guardado, opciones de línea de órdenes
+(capturas automáticas `--captura`, `--pestana`, `--tema`, `--demo-operaciones`…, útiles para
+pruebas) y **abrir un `.adza` con doble clic** (si el argumento termina en `.adza` o
+`.adza.zip`, se abre como proyecto; si no, se importa).
