@@ -79,7 +79,7 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
     side_->setObjectName(QStringLiteral("caraOperacion"));
     tool_ = new QComboBox;
     tool_->setObjectName(QStringLiteral("herramientaOperacion"));
-    depth_ = spin(0, 10, 3, QStringLiteral(" mm"), QStringLiteral("Profundidad de corte. «De la herramienta» usa la de la biblioteca."));
+    depth_ = spin(0, 10, 3, QStringLiteral(" mm"), QStringLiteral("Profundidad total de corte de esta operación."));
     depth_->setSpecialValueText(QStringLiteral("De la herramienta"));
     depth_->setSingleStep(0.01);
     depth_->setObjectName(QStringLiteral("profundidadOperacion"));
@@ -133,12 +133,25 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
         "Con otros programas de envío, GRBL no permite mover los ejes durante un M0: exporte un archivo\n"
         "por tramo o use fresas con anillo de tope."));
 
-    feedXY_ = new QLabel;
-    feedZ_ = new QLabel;
-    stepDown_ = new QLabel;
-    spindle_ = new QLabel;
-    auto *feedNote = new QLabel(QStringLiteral("Los avances son los de la herramienta: se cambian en la biblioteca "
-                                               "(Herramientas → Biblioteca)."));
+    feedXY_ = spin(1, 20000, 1, QStringLiteral(" mm/min"), QStringLiteral("Avance horizontal de esta operación."));
+    feedXY_->setSingleStep(10);
+    feedXY_->setObjectName(QStringLiteral("avanceXYOperacion"));
+    feedZ_ = spin(1, 10000, 1, QStringLiteral(" mm/min"), QStringLiteral("Avance de bajada de esta operación."));
+    feedZ_->setSingleStep(10);
+    feedZ_->setObjectName(QStringLiteral("avanceZOperacion"));
+    stepDown_ = spin(0, 10, 3, QStringLiteral(" mm"),
+                     QStringLiteral("Profundidad por pasada de esta operación. 0 = bajada en una sola pasada."));
+    stepDown_->setSingleStep(0.01);
+    stepDown_->setObjectName(QStringLiteral("pasadaOperacion"));
+    spindle_ = spin(0, 60000, 0, QStringLiteral(" RPM"), QStringLiteral("Velocidad del husillo de esta operación."));
+    spindle_->setSingleStep(500);
+    spindle_->setObjectName(QStringLiteral("husilloOperacion"));
+    // Texto de ayuda de cada casilla (la marca de «distinto del guardado» lo antepone)
+    for (auto *b : {depth_, overlap_, feedXY_, feedZ_, stepDown_, spindle_})
+        b->setProperty("ayuda", b->toolTip());
+    auto *feedNote = new QLabel(QStringLiteral("Estos valores son de esta operación: al elegir otra herramienta "
+                                               "se toman los suyos. En naranja, los que difieren de los guardados "
+                                               "en la herramienta (Herramientas → Biblioteca)."));
     feedNote->setWordWrap(true);
     feedNote->setObjectName(QStringLiteral("textoSecundario"));
 
@@ -174,7 +187,7 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
     addRow(sLaser, QStringLiteral("Anillos"), rings_);
     addRow(sLaser, QStringLiteral("Ángulo de relleno"), hatch_);
     addRow(sLaser, QStringLiteral("Polaridad inversa"), invert_);
-    const int sFeed = section(QStringLiteral("Avances"), false);
+    const int sFeed = section(QStringLiteral("Avances"), true);
     addRow(sFeed, QStringLiteral("Avance XY"), feedXY_);
     addRow(sFeed, QStringLiteral("Avance Z"), feedZ_);
     addRow(sFeed, QStringLiteral("Por pasada"), stepDown_);
@@ -198,6 +211,13 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
         connect(c, &QComboBox::activated, this, changed);
     for (auto *s : {depth_, overlap_, clearance_, drillTol_, breakthrough_, tabWidth_, tabHeight_, hatch_})
         connect(s, &QDoubleSpinBox::valueChanged, this, changed);
+    // Parámetros propios de la operación (no pasan por collect(): no tocan el resto)
+    auto toolField = [this] {
+        if (!loading_)
+            collectToolFields();
+    };
+    for (auto *s : {feedXY_, feedZ_, stepDown_, spindle_})
+        connect(s, &QDoubleSpinBox::valueChanged, this, toolField);
     for (auto *s : {passes_, tabCount_, rings_})
         connect(s, &QSpinBox::valueChanged, this, changed);
     for (auto *c : {plated_, nonPlated_, invert_})
@@ -290,8 +310,7 @@ void OperationEditor::populate()
     if (tool_->currentData().toString() == QLatin1String(kGroup))
         tool_->setCurrentIndex(std::min(tool_->count() - 1, tool_->currentIndex() + 1));
 
-    depth_->setValue(s.depth);
-    overlap_->setValue(s.overlap * 100);
+    loadToolFields(s);
     passes_->setValue(s.passes);
     clearance_->setValue(s.clearance);
     boundary_->setCurrentIndex(boundary_->findData(static_cast<int>(s.boundary)));
@@ -366,14 +385,6 @@ void OperationEditor::updateRows()
             r.typeVisible = vis.value(r.field);
         else if (sections_[r.sec].title == QLatin1String("Avances"))
             r.typeVisible = !pau && s.hasTool;   // la nota acompaña a los avances
-    }
-    if (s.hasTool) {
-        const auto &t = s.tool;
-        feedXY_->setText(QStringLiteral("%1 mm/min").arg(t.feedXY, 0, 'f', 0));
-        feedZ_->setText(QStringLiteral("%1 mm/min").arg(t.feedZ, 0, 'f', 0));
-        stepDown_->setText(QStringLiteral("%1 mm").arg(t.stepDown, 0, 'f', 3));
-        spindle_->setText(t.isMechanical() ? QStringLiteral("%1 RPM").arg(t.spindleRpm, 0, 'f', 0)
-                                           : QStringLiteral("Láser al %1 %").arg(t.laserPower, 0, 'f', 0));
     }
     applyVisibility();
 }
@@ -560,15 +571,19 @@ void OperationEditor::collect()
         for (const auto &t : library_())
             if (QString::fromStdString(t.id) == id) {
                 toolChanged = !s.hasTool || s.tool.id != t.id;
-                s.tool = t;
-                s.hasTool = true;
-                if (toolChanged)
-                    s.overlap = t.overlap; // al cambiar de herramienta se toma su solapamiento
+                if (toolChanged) {
+                    // Herramienta nueva: sus valores de partida. Después la operación los conserva.
+                    s.tool = t;
+                    s.hasTool = true;
+                    s.overlap = t.overlap;
+                    s.depth = t.cutDepth;
+                }
             }
     }
-    s.depth = depth_->value();
-    if (!toolChanged)
+    if (!toolChanged) {
+        s.depth = depth_->value();
         s.overlap = overlap_->value() / 100.0;
+    }
     s.passes = passes_->value();
     s.clearance = clearance_->value();
     s.boundary = static_cast<cam::ClearBoundary>(boundary_->currentData().toInt());
@@ -592,12 +607,102 @@ void OperationEditor::collect()
     index_ = operation();                     // las pausas automáticas pueden mover la operación
     if (index_ < 0)
         return;
-    // Reflejar el posible cambio de solapamiento por herramienta
-    loading_ = true;
-    overlap_->setValue(s.overlap * 100);
-    loading_ = false;
+    // Reflejar la herramienta elegida (sus valores de partida) y las marcas de diferencia
+    loadToolFields(model_->operation(index_).spec);
     updateRows();
     updateWidthInfo();
+}
+
+std::optional<tools::Tool> OperationEditor::savedTool(const cam::OperationSpec &s) const
+{
+    if (!s.hasTool)
+        return std::nullopt;
+    for (const auto &t : library_())
+        if (t.id == s.tool.id)
+            return t;
+    return std::nullopt;
+}
+
+void OperationEditor::markDifferent(QDoubleSpinBox *b, bool differs, const QString &savedText)
+{
+    b->setProperty("valorDistinto", differs);
+    const QString help = b->property("ayuda").toString();
+    b->setToolTip(differs ? QStringLiteral("%1\nDistinto del valor guardado en la herramienta (%2).").arg(help, savedText)
+                          : help);
+    b->style()->unpolish(b);
+    b->style()->polish(b);
+}
+
+void OperationEditor::loadToolFields(const cam::OperationSpec &s)
+{
+    const bool wasLoading = loading_;
+    loading_ = true;
+    constexpr double kEps = 1e-6;
+    const auto saved = savedTool(s);
+    const tools::Tool &t = s.tool;
+    depth_->setValue(s.depth);
+    overlap_->setValue(s.overlap * 100);
+    if (s.hasTool) {
+        feedXY_->setValue(t.feedXY);
+        feedZ_->setValue(t.feedZ);
+        stepDown_->setValue(t.stepDown);
+        if (t.isMechanical()) {
+            spindle_->setRange(0, 60000);
+            spindle_->setDecimals(0);
+            spindle_->setSingleStep(500);
+            spindle_->setSuffix(QStringLiteral(" RPM"));
+            spindle_->setValue(t.spindleRpm);
+        } else {
+            spindle_->setRange(0, 100);
+            spindle_->setDecimals(0);
+            spindle_->setSingleStep(5);
+            spindle_->setSuffix(QStringLiteral(" %"));
+            spindle_->setValue(t.laserPower);
+        }
+    }
+    // Marcas: solo si hay herramienta guardada en la biblioteca con ese identificador
+    const tools::Tool ref = saved.value_or(t);
+    const bool has = saved.has_value();
+    markDifferent(depth_, has && s.depth > 0 && std::abs(s.depth - ref.cutDepth) > kEps,
+                  QString::number(ref.cutDepth, 'f', 3) + QStringLiteral(" mm"));
+    markDifferent(overlap_, has && std::abs(s.overlap - ref.overlap) > kEps,
+                  QString::number(ref.overlap * 100, 'f', 0) + QStringLiteral(" %"));
+    if (s.hasTool) {
+        markDifferent(feedXY_, has && std::abs(t.feedXY - ref.feedXY) > kEps,
+                      QString::number(ref.feedXY, 'f', 0) + QStringLiteral(" mm/min"));
+        markDifferent(feedZ_, has && std::abs(t.feedZ - ref.feedZ) > kEps,
+                      QString::number(ref.feedZ, 'f', 0) + QStringLiteral(" mm/min"));
+        markDifferent(stepDown_, has && std::abs(t.stepDown - ref.stepDown) > kEps,
+                      QString::number(ref.stepDown, 'f', 3) + QStringLiteral(" mm"));
+        const bool mech = t.isMechanical();
+        const double current = mech ? t.spindleRpm : t.laserPower, original = mech ? ref.spindleRpm : ref.laserPower;
+        markDifferent(spindle_, has && std::abs(current - original) > kEps,
+                      QString::number(original, 'f', 0) + (mech ? QStringLiteral(" RPM") : QStringLiteral(" %")));
+    }
+    loading_ = wasLoading;
+}
+
+void OperationEditor::collectToolFields()
+{
+    index_ = operation();
+    if (index_ < 0 || index_ >= model_->operationCount())
+        return;
+    auto s = model_->operation(index_).spec;
+    if (!s.hasTool)
+        return;
+    s.tool.feedXY = feedXY_->value();
+    s.tool.feedZ = feedZ_->value();
+    s.tool.stepDown = stepDown_->value();
+    if (s.tool.isMechanical())
+        s.tool.spindleRpm = spindle_->value();
+    else
+        s.tool.laserPower = spindle_->value();
+    if (operationToJson(s) == operationToJson(model_->operation(index_).spec))
+        return;
+    model_->setOperationSpec(index_, s);
+    index_ = operation();
+    if (index_ >= 0)
+        loadToolFields(model_->operation(index_).spec);
 }
 
 } // namespace adza::app

@@ -85,6 +85,7 @@ public:
     bool saveProjectAs(const QString &path);
     ProjectModel *model() const { return model_; }
     OperationsPage *operationsPage() const { return opsPage_; }
+    ToolLibraryStore *toolLibraryStore() const { return toolStore_.get(); }
     SimulationPage *simulationPage() const { return simPage_; }
     CalibrationPage *calibrationPage() const;
     UndoHistory *history() const { return history_; }

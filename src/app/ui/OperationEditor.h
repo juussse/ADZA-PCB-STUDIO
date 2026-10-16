@@ -7,6 +7,7 @@
 #include <QWidget>
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,10 @@ class QLineEdit;
 class QSpinBox;
 class QToolButton;
 class QVBoxLayout;
+
+namespace adza::cam {
+struct OperationSpec;
+}
 
 namespace adza::app {
 
@@ -45,6 +50,14 @@ public:
 private:
     void populate();
     void collect();
+    /// Parámetros de corte de la propia operación (avances, husillo, paso, profundidad, solapamiento).
+    /// Se copian de la herramienta al elegirla y después son independientes de ella.
+    void loadToolFields(const cam::OperationSpec &s);
+    void collectToolFields();
+    /// La herramienta tal como está guardada en la biblioteca (vacío si no está).
+    std::optional<tools::Tool> savedTool(const cam::OperationSpec &s) const;
+    /// Pone el valor en naranja (propiedad «valorDistinto») si difiere del guardado en la herramienta.
+    void markDifferent(QDoubleSpinBox *b, bool differs, const QString &savedText);
     void updateRows();
     void updateWidthInfo();
     void applyVisibility();
@@ -69,7 +82,7 @@ private:
     QVBoxLayout *sectionsLayout_;
     QLineEdit *search_;
     QString filter_;
-    QLabel *feedXY_, *feedZ_, *stepDown_, *spindle_;
+    QDoubleSpinBox *feedXY_, *feedZ_, *stepDown_, *spindle_;
 
     ProjectModel *model_;
     LibraryFn library_;

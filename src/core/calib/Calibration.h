@@ -144,6 +144,10 @@ struct EdgeSettings {
     /// No se sondea a menos de tanto de las esquinas (tornillos y piezas de
     /// sujeción): los puntos van por el centro de cada borde.
     double cornerClearance = 15.0;
+    /// Al tocar el canto en Z, la sonda se aleja tanto (mm) antes de medir de lado.
+    double retreat = 1.0;
+    /// Subida tras el contacto de la búsqueda rápida, antes de la medición precisa (mm).
+    double retract = 1.0;
 };
 
 struct EdgeResult {

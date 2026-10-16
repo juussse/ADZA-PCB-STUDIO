@@ -533,3 +533,70 @@ TEST_CASE("Rutina: mapa de alturas con un punto de referencia elegido")
     // El cero Z se fijó en la superficie de ese punto
     CHECK(m.wcoZ() == doctest::Approx(m.copperZ(11.5 + 25, 8.4 + 40)).epsilon(1e-3));
 }
+
+TEST_CASE("0.9.6: bordes: el segundo punto de un borde no vuelve a buscar el canto")
+{
+    auto m = machineWith3D(12.3);
+    calib::VirtualCncIO io(m);
+    auto probe = machine::default3DProbe();
+    probe.zOffset = 12.3;
+    auto ctx = context(io, probe);
+    auto count = [](const std::vector<std::string> &log, const std::string &what) {
+        int n = 0;
+        for (const auto &l : log)
+            if (l.rfind("> ", 0) == 0 && l.find(what) != std::string::npos)
+                ++n;
+        return n;
+    };
+    calib::EdgeSettings two;
+    two.width = 100, two.height = 70;
+    two.pointsPerEdge = 2;
+    calib::EdgeSettings four = two;
+    four.pointsPerEdge = 4;
+    const auto r2 = calib::probeEdges(ctx, two);
+    REQUIRE(r2.ok);
+    const auto r4 = calib::probeEdges(ctx, four);
+    INFO(firstMessage(r4.diagnostics));
+    REQUIRE(r4.ok);
+    // Cada punto extra (2 en el borde superior y 2 en el derecho) solo hace una medición
+    // lateral (un G38.3); buscar el canto de nuevo costaría varias bajadas más.
+    CHECK(count(r4.log, "G38.3") - count(r2.log, "G38.3") == 4);
+    // La medición con la retirada y la subida configuradas también funciona
+    calib::EdgeSettings tuned = four;
+    tuned.retreat = 2.0;
+    tuned.retract = 0.5;
+    const auto rt = calib::probeEdges(ctx, tuned);
+    INFO(firstMessage(rt.diagnostics));
+    CHECK(rt.ok);
+    CHECK(rt.edges.angleDeg == doctest::Approx(0.6).epsilon(0.02));
+}
+
+TEST_CASE("0.9.6: mapa de alturas con la subida antes de la medición precisa ajustable")
+{
+    auto m = machineWith3D(12.3);
+    calib::VirtualCncIO io(m);
+    auto probe = machine::default3DProbe();
+    probe.zOffset = 12.3;
+    auto ctx = context(io, probe);
+    calib::HeightMapParams p;
+    p.x0 = 10, p.y0 = 10, p.x1 = 40, p.y1 = 30;
+    p.nx = 3, p.ny = 3;
+    p.retract = 1.0;
+    const auto normal = calib::probeHeightMap(ctx, p);
+    REQUIRE(normal.ok);
+    p.retract = 0.3;
+    const auto fast = calib::probeHeightMap(ctx, p);
+    REQUIRE(fast.ok);
+    // Subir menos antes de la medición precisa acorta el recorrido lento
+    auto slowMoves = [](const std::vector<std::string> &log) {
+        int n = 0;
+        for (const auto &l : log)
+            if (l.rfind("> ", 0) == 0 && l.find("G38.2") != std::string::npos)
+                ++n;
+        return n;
+    };
+    CHECK(slowMoves(fast.log) == slowMoves(normal.log));
+    // Mismo resultado: la precisión no depende de la subida
+    for (size_t i = 0; i < normal.grid.z.size(); ++i)
+        CHECK(std::fabs(normal.grid.z[i] - fast.grid.z[i]) < 0.01);
+}

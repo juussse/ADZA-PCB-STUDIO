@@ -169,6 +169,14 @@ SimulationView::SimulationView(QWidget *parent) : QWidget(parent)
     detailTimer_->setSingleShot(true);
     detailTimer_->setInterval(140);
     connect(detailTimer_, &QTimer::timeout, this, &SimulationView::refreshDetail);
+    liveClock_.start();
+    liveTimer_ = new QTimer(this);
+    liveTimer_->setInterval(16);
+    connect(liveTimer_, &QTimer::timeout, this, [this] {
+        if (liveClock_.elapsed() >= liveAnimStart_ + qint64(std::ceil(liveSpanMs_)))
+            liveTimer_->stop();   // la última pintada ya es la posición exacta
+        update();
+    });
     detailWatch_ = new QFutureWatcher<std::shared_ptr<Detail>>(this);
     connect(detailWatch_, &QFutureWatcher<std::shared_ptr<Detail>>::finished, this, &SimulationView::detailFinished);
 }
@@ -1283,18 +1291,45 @@ void SimulationView::setLive(bool on)
     if (live_ == on)
         return;
     live_ = on;
+    liveHaveShown_ = false;
+    liveTimer_->stop();
     if (on && removal_)
         setMaterialRemoval(false);
     invalidateLines();
 }
 
+cam::Point3 SimulationView::liveShown(qint64 now) const
+{
+    if (!liveHaveShown_)
+        return livePos_;
+    const double t = std::clamp(double(now - liveAnimStart_) / liveSpanMs_, 0.0, 1.0);
+    return {liveFrom_.x + (livePos_.x - liveFrom_.x) * t,
+            liveFrom_.y + (livePos_.y - liveFrom_.y) * t,
+            liveFrom_.z + (livePos_.z - liveFrom_.z) * t};
+}
+
 void SimulationView::setLivePosition(const cam::Point3 &p, size_t completedMoves, bool spindleOn)
 {
+    const qint64 now = liveClock_.elapsed();
+    if (liveHaveShown_) {
+        // El ritmo de las respuestas de la máquina marca lo que dura el deslizamiento
+        const double gap = double(now - liveLastArrival_);
+        liveSpanMs_ = std::clamp(0.5 * liveSpanMs_ + 0.5 * gap, 40.0, 400.0);
+    }
+    liveLastArrival_ = now;
+    const bool jump = std::max({std::abs(p.x - livePos_.x), std::abs(p.y - livePos_.y), std::abs(p.z - livePos_.z)}) > 25.0;
+    const bool restart = !liveHaveShown_ || jump || completedMoves < liveCompleted_;
+    // Desde donde está dibujada ahora, para no dar un salto al cambiar de destino
+    liveFrom_ = restart ? p : liveShown(now);
     livePos_ = p;
+    liveAnimStart_ = now;
+    liveHaveShown_ = true;
     if (completedMoves != liveCompleted_ && completedMoves < liveCompleted_)
         doneCount_ = 0, done_.fill(Qt::transparent);
     liveCompleted_ = completedMoves;
     liveOn_ = spindleOn;
+    if (!restart && !liveTimer_->isActive())
+        liveTimer_->start();
     update();   // en planta las trayectorias guardadas se desplazan con la vista
 }
 
@@ -1330,7 +1365,7 @@ void SimulationView::paintEvent(QPaintEvent *)
     size_t cur = 0;
     cam::Point3 pos{0, 0, 0};
     if (live_) {
-        pos = livePos_;
+        pos = liveShown(liveClock_.elapsed());
         cur = liveCompleted_;
     } else if (pr && !pr->moves.empty()) {
         pos = pr->positionAt(t_, &cur);

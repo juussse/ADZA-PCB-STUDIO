@@ -23,6 +23,7 @@
 #include "sim/MaterialSim.h"
 #include "tools/Tool.h"
 
+#include <QElapsedTimer>
 #include <QFutureWatcher>
 #include <QImage>
 #include <QRectF>
@@ -95,6 +96,8 @@ public:
     }
     board::MachiningSide defaultSide() const { return defaultSide_; }
     bool isLive() const { return live_; }
+    /// Nueva posición de la máquina. La herramienta no salta: se desliza desde donde
+    /// estaba hasta la nueva en el tiempo que tardan en llegar las respuestas.
     void setLivePosition(const cam::Point3 &p, size_t completedMoves, bool spindleOn);
     const cam::Point3 &livePosition() const { return livePos_; }
     /// Capa extra (calibración): `map` pasa de X Y Z de trabajo a píxeles (en
@@ -269,7 +272,15 @@ private:
     // En vivo
     bool live_ = false;
     board::MachiningSide defaultSide_ = board::MachiningSide::Top;
-    cam::Point3 livePos_{};
+    cam::Point3 livePos_{};          ///< última posición recibida (destino de la animación)
+    cam::Point3 liveFrom_{};         ///< desde dónde se desliza hacia livePos_
+    QElapsedTimer liveClock_;
+    qint64 liveAnimStart_ = 0;       ///< instante (ms) en que llegó livePos_
+    qint64 liveLastArrival_ = 0;     ///< instante (ms) de la respuesta anterior
+    double liveSpanMs_ = 120;        ///< duración del deslizamiento (≈ intervalo entre respuestas)
+    bool liveHaveShown_ = false;
+    QTimer *liveTimer_ = nullptr;
+    cam::Point3 liveShown(qint64 now) const;   ///< posición dibujada en el instante `now`
     size_t liveCompleted_ = 0;
     bool liveOn_ = false;
     Overlay overlay_;

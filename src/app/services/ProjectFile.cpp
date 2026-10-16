@@ -256,7 +256,8 @@ QJsonObject calibrationToJson(const calib::ProjectCalibration &c)
             {"edgeSettings", QJsonObject{{"cornerX", es.cornerX}, {"cornerY", es.cornerY}, {"width", es.width},
                                          {"height", es.height}, {"points", es.pointsPerEdge}, {"step", es.step},
                                          {"inset", es.inset}, {"maxSearch", es.maxSearch}, {"clearance", es.clearance},
-                                         {"cornerClearance", es.cornerClearance}}},
+                                         {"cornerClearance", es.cornerClearance}, {"retreat", es.retreat},
+                                         {"retract", es.retract}}},
             {"edges", QJsonObject{{"measured", sc.edges.measured}, {"top", pointsToJson(sc.edges.top)},
                                   {"right", pointsToJson(sc.edges.right)}}},
             {"edgeDate", QString::fromStdString(sc.edgeDate)},
@@ -338,6 +339,8 @@ calib::ProjectCalibration calibrationFromJson(const QJsonObject &o, const board:
         e.inset = es.value("inset").toDouble(3.0), e.maxSearch = es.value("maxSearch").toDouble(12.0);
         e.clearance = es.value("clearance").toDouble(2.0);
         e.cornerClearance = es.value("cornerClearance").toDouble(15.0);
+        e.retreat = es.value("retreat").toDouble(1.0);
+        e.retract = es.value("retract").toDouble(1.0);
         const QJsonObject eo = so.value("edges").toObject();
         if (eo.value("measured").toBool())
             sc.edges = calib::solveEdges(pointsFromJson(eo.value("top")), pointsFromJson(eo.value("right")), e.width, e.height);

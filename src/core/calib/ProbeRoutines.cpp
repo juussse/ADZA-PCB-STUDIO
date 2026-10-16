@@ -42,7 +42,10 @@ struct P3 {
 /// Envía órdenes, comprueba respuestas y lleva el registro.
 class Prober {
 public:
-    Prober(RoutineContext &c, RoutineResult &r) : c_(c), r_(r) {}
+    Prober(RoutineContext &c, RoutineResult &r) : c_(c), r_(r), retract_(c.probe.retract) {}
+
+    /// Subida tras el contacto antes de la medición precisa (la rutina puede fijar la suya).
+    void setRetract(double mm) { retract_ = mm; }
 
     bool failed() const { return failed_; }
     bool fail(const std::string &m)
@@ -133,7 +136,7 @@ public:
                                                    + (hit.z - start.z) * (hit.z - start.z))
                                        : dist;
         const double room = std::max(0.02, 0.8 * travelled);
-        double back = std::min(std::clamp(p.retract, 0.2, std::max(0.2, dist / 2)), room);
+        double back = std::min(std::clamp(retract_, 0.1, std::max(0.1, dist / 2)), room);
         if (fine) {
             if (!cmd("G0" + axes(-ux * back, -uy * back, -uz * back)))
                 return -1;
@@ -160,6 +163,7 @@ private:
     RoutineContext &c_;
     RoutineResult &r_;
     bool failed_ = false;
+    double retract_;
     P3 pos_;
     bool kxy_ = false, kz_ = false;
 };
@@ -217,6 +221,7 @@ HeightMapRun probeHeightMap(RoutineContext &ctx, const HeightMapParams &p)
 {
     HeightMapRun r;
     Prober P(ctx, r);
+    P.setRetract(p.retract);
     if (p.nx < 2 || p.ny < 2 || p.x1 - p.x0 < 1 || p.y1 - p.y0 < 1) {
         P.fail("La zona del mapa debe tener al menos 2 × 2 puntos y 1 mm de lado");
         return r;
@@ -426,6 +431,7 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
 {
     EdgeRun r;
     Prober P(ctx, r);
+    P.setRetract(s.retract);
     if (!ctx.probe.canMeasureXY()) {
         P.fail("Los bordes se miden con la sonda 3D (la de continuidad no detecta el canto de FR-4)");
         return r;
@@ -467,50 +473,77 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
     if (!P.moveZ(travel))
         return r;
 
-    // Un punto del borde: se sondea en Z avanzando hacia fuera hasta que ya no
-    // hay placa; se baja junto al canto y se toca en horizontal hacia dentro.
+    // Un punto del borde. Solo el primero de cada borde busca el canto: se baja en Z
+    // avanzando hacia fuera hasta que ya no hay placa. Después la sonda se aleja del
+    // canto (`retreat`) antes de medir de lado: así no empieza ya en contacto. Los
+    // puntos siguientes del mismo borde no vuelven a buscarlo: se alejan, se desplazan
+    // a su coordenada y miden de lado a la misma distancia del canto.
     int doneCount = 0;
-    auto edgePoint = [&](double ax, double ay, double ox, double oy, geo::Point &out) -> bool {
-        if (!P.moveZ(travel) || !P.moveXY(ax, ay))
+    double edgeZ = zs;                  // superficie junto al borde
+    geo::Point edgeOut{};               // posición exterior, a «retreat» del canto
+    const double retreat = std::max(0.0, s.retreat);
+    constexpr double kApproach = 1.0;   // altura sobre la superficie desde la que se baja a buscar el canto
+    auto edgePoint = [&](double ax, double ay, double ox, double oy, bool located, geo::Point &out) -> bool {
+        if (!P.moveZ(travel))
             return false;
-        int cc = P.probe(0, 0, -1, travel - (zs + tip), hit, false);
-        if (cc < 0)
-            return false;
-        if (cc == 0) {
-            P.moveZ(travel);
-            return P.fail("No hay placa en X " + fmt(ax, 2) + ", Y " + fmt(ay, 2)
-                          + ": revise la esquina inferior izquierda, el ancho y el alto");
-        }
-        // Altura de la superficie en este punto: referencia de las bajadas (si
-        // se tomara la del último contacto, al rozar la esquina del canto cada
-        // bajada sería más profunda hasta tocar la base)
-        const double zc = hit.z;
-        double px = ax, py = ay;
-        const double limit = inset + s.maxSearch;
-        double moved = 0;
-        for (;;) {
-            if (!P.moveZ(zc + 1.0))
+        geo::Point spot;
+        double zc = edgeZ;
+        if (!located) {
+            if (!P.moveXY(ax, ay))
                 return false;
-            px += ox * step, py += oy * step, moved += step;
-            if (moved > limit) {
-                P.moveZ(travel);
-                return P.fail("No se encontró el borde a menos de " + fmt(s.maxSearch, 1)
-                              + " mm del previsto: revise las medidas de la placa");
-            }
-            if (!P.moveXY(px, py))
-                return false;
-            cc = P.probe(0, 0, -1, 1.0 - tip, hit, false);
+            int cc = P.probe(0, 0, -1, travel - (zs + tip), hit, false);
             if (cc < 0)
                 return false;
-            if (cc == 0)
-                break;              // fuera de la placa, ya a la altura del canto
+            if (cc == 0) {
+                P.moveZ(travel);
+                return P.fail("No hay placa en X " + fmt(ax, 2) + ", Y " + fmt(ay, 2)
+                              + ": revise la esquina inferior izquierda, el ancho y el alto");
+            }
+            // Altura de la superficie en este punto: referencia de las bajadas (si
+            // se tomara la del último contacto, al rozar la esquina del canto cada
+            // bajada sería más profunda hasta tocar la base)
+            zc = hit.z;
+            double px = ax, py = ay;
+            const double limit = inset + s.maxSearch;
+            double moved = 0;
+            for (;;) {
+                if (!P.moveZ(zc + kApproach))
+                    return false;
+                px += ox * step, py += oy * step, moved += step;
+                if (moved > limit) {
+                    P.moveZ(travel);
+                    return P.fail("No se encontró el borde a menos de " + fmt(s.maxSearch, 1)
+                                  + " mm del previsto: revise las medidas de la placa");
+                }
+                if (!P.moveXY(px, py))
+                    return false;
+                cc = P.probe(0, 0, -1, kApproach - tip, hit, false);
+                if (cc < 0)
+                    return false;
+                if (cc == 0)
+                    break;              // fuera de la placa, ya junto al canto
+            }
+            // Se aleja del canto antes de medir de lado
+            spot = {px + ox * retreat, py + oy * retreat};
+            edgeZ = zc;
+            edgeOut = spot;
+            if (!P.moveXY(spot.x, spot.y))
+                return false;
+        } else {
+            // El borde ya está localizado: se aleja y se desplaza a la coordenada de este punto
+            spot = {ox == 0 ? ax : edgeOut.x, oy == 0 ? ay : edgeOut.y};
+            if (!P.moveXY(spot.x, spot.y))
+                return false;
         }
-        cc = P.probe(-ox, -oy, 0, step + rb + 2.0, hit);
+        // De lado, la bola va a la profundidad de la punta (por debajo de la superficie)
+        if (!P.moveZ(zc + tip))
+            return false;
+        int cc = P.probe(-ox, -oy, 0, retreat + step + rb + 2.0, hit);
         if (cc < 0)
             return false;
         if (cc == 0) {
             P.moveZ(travel);
-            return P.fail("No se tocó el canto de la placa en X " + fmt(px, 2) + ", Y " + fmt(py, 2));
+            return P.fail("No se tocó el canto de la placa en X " + fmt(spot.x, 2) + ", Y " + fmt(spot.y, 2));
         }
         out = {hit.x - ox * rEff, hit.y - oy * rEff};
         ++doneCount;
@@ -522,7 +555,7 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
     for (int k = 0; k < n; ++k) {
         P.progress(0.05 + 0.45 * k / n, "Borde superior: punto " + std::to_string(k + 1) + " de " + std::to_string(n));
         geo::Point e;
-        if (!edgePoint(at(xa, xb, k), y0 + H - inset, 0, 1, e))
+        if (!edgePoint(at(xa, xb, k), y0 + H - inset, 0, 1, k > 0, e))
             return r;
         top.push_back(e);
     }
@@ -530,7 +563,7 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
     for (int k = 0; k < n; ++k) {
         P.progress(0.5 + 0.45 * k / n, "Borde derecho: punto " + std::to_string(k + 1) + " de " + std::to_string(n));
         geo::Point e;
-        if (!edgePoint(x0 + W - inset, at(ya, yb, k), 1, 0, e))
+        if (!edgePoint(x0 + W - inset, at(ya, yb, k), 1, 0, k > 0, e))
             return r;
         right.push_back(e);
     }

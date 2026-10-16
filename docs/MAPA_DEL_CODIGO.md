@@ -1,4 +1,4 @@
-# Mapa del código — Adza PCB Studio (v0.9.6)
+# Mapa del código — Adza PCB Studio (v0.9.7)
 
 Este documento dice **dónde está cada archivo, qué hace y dónde tocar** para cambiar
 algo. Está pensado para adaptar el programa a tu gusto sin tener que leerlo entero.
@@ -225,7 +225,7 @@ La página se arma en `MainWindow::buildPreparePage`.
 | Archivo | Qué hace | Tocar para… |
 |---|---|---|
 | `OperationsPage.h/.cpp` | Secuencia de fabricación (árbol), añadir/mover/duplicar operaciones, generar en segundo plano (`generate`, `generateAll`, `processQueue`), asistente rápido (`buildQuickAssistant`, `createQuickSequence`), resumen, exportar y simular. | Qué operaciones crea el asistente rápido; columnas del árbol. |
-| `OperationEditor.h/.cpp` | Panel de parámetros de la operación seleccionada, por secciones plegables (`addSection`, `addRow`, `populate`, `collect`). Incluye el `FiducialEditor` en la sección «Fiduciales». | **Añadir, quitar o reordenar campos** de una operación (en `populate` crear el campo y en `collect` leerlo a `OperationSpec`). |
+| `OperationEditor.h/.cpp` | Panel de parámetros de la operación seleccionada, por secciones plegables (`addSection`, `addRow`, `populate`, `collect`). Avances, husillo, paso, profundidad y solapamiento son de cada operación (`loadToolFields`, `collectToolFields`): se marcan en naranja si difieren de la herramienta guardada (`savedTool`, `markDifferent`). Incluye el `FiducialEditor` en la sección «Fiduciales». | **Añadir, quitar o reordenar campos** de una operación (en `populate` crear el campo y en `collect` leerlo a `OperationSpec`). |
 | `FiducialEditor.h/.cpp` | Tipo, diámetro, cantidad y posiciones de los fiduciales. | — |
 | `ToolLibraryDialog.h/.cpp` | Biblioteca de herramientas (crear, editar, borrar). | Campos de cada herramienta. |
 | `GcodeExportDialog.h/.cpp` | Exportar G-code: comprobación previa, lista de archivos, vista del texto, guardar como carpeta o ZIP. | — |
@@ -324,7 +324,10 @@ Ejecutar: en Qt Creator, *Herramientas → Pruebas*, o `ctest` en la carpeta de 
 | Parámetros por defecto de una operación | `core/cam/Operations.cpp` → `defaultSpec()`. |
 | Cómo se calcula el aislamiento / vaciado / taladrado / contorno / láser | `core/cam/Operations.cpp` → la clase `…Generator` correspondiente, método `generate`. |
 | Texto del G-code (cabecera, comentarios, M3/M5, alturas) | `core/cam/GrblPost.cpp` → `postProcessGrbl()` y `PostOptions` en `GrblPost.h`. |
-| Campos del panel de una operación | `ui/OperationEditor.cpp` → `populate()` (crear) y `collect()` (leer). |
+| Campos del panel de una operación | `ui/OperationEditor.cpp` → `populate()` y `collect()` (leer); los avances y el husillo, en `loadToolFields()` / `collectToolFields()`. |
+| Color de los valores distintos a la herramienta | `ui/Theme.cpp` → `QDoubleSpinBox[valorDistinto="true"]`. |
+| Subida antes de la medición precisa (mapa de alturas) | `ui/CalibrationPage.cpp` → `hRetract_` («Subida antes de medir con precisión»); `core/calib/ProbeRoutines.cpp` → `probeHeightMap` y `Prober::setRetract`. |
+| Búsqueda de bordes: retirada del canto, distancias y subida | `ui/CalibrationPage.cpp` → controles de la pestaña Bordes (`eRetreat_`, `eRetract_`, `eInset_`…); `core/calib/ProbeRoutines.cpp` → `probeEdges`, lambda `edgePoint`. |
 | Reconocer otras extensiones o nombres de capas | `core/layers/LayerClassifier.cpp` → tabla de extensiones y `classify()`. |
 | Rejilla y referencia del mapa de alturas | `ui/CalibrationPage.cpp` (`setReferenceHere`, `setReferenceCenter`) y `core/calib/ProbeRoutines.cpp` (`probeHeightMap`). |
 | Colores de la placa simulada | `ui/SimulationView.cpp` → `cellColor()`. |

@@ -73,6 +73,9 @@ struct HeightMapParams {
     int nx = 5, ny = 4;                         ///< puntos por eje (≥ 2)
     double clearance = 2.0;                     ///< altura de desplazamiento sobre lo medido
     double searchBelow = 1.5;                   ///< se busca hasta tantos mm por debajo del punto de referencia
+    /// Subida tras el primer contacto de la búsqueda rápida, antes de la medición
+    /// precisa (mm). Menos subida = más rápido; demasiada poca no deja repetir el contacto.
+    double retract = 1.0;
     /// Con la sonda de continuidad la herramienta es la sonda: el cero Z se
     /// fija en el punto de referencia (el primero que se mide). Con la 3D, no.
     bool setZeroAtReference = true;

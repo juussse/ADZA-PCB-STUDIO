@@ -172,6 +172,7 @@ QFrame#notificacion QLabel#lineaNotificacion { color: @muted; font-size: 8pt; }
 QFrame#notificacion QLabel#detalleNotificacion { font-size: 8pt; }
 QToolButton#botonNotificaciones { border: none; padding: 0 6px; font-size: 8.5pt; }
 QToolButton#botonNotificaciones:hover { background: @selLight; border-radius: 4px; }
+QDoubleSpinBox[valorDistinto="true"] { color: #D9901A; font-weight: 700; }
 QPushButton[compacto="true"] { padding: 3px 8px; font-size: 8.5pt; min-height: 0; }
 QWidget#panelOperacion { background: @panel; border-left: 1px solid @border; }
 QLabel#valorGrande { font-size: 13pt; font-weight: 600; }

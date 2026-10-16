@@ -184,8 +184,14 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
             });
         hClear_ = spin(0.5, 10, 2.0, 2);
         hBelow_ = spin(0.2, 1.3, 1.0, 2);
+        hRetract_ = spin(0.1, 5, 1.0, 2);
+        hRetract_->setObjectName(QStringLiteral("subidaMapa"));
+        hRetract_->setToolTip(QStringLiteral(
+            "Cuánto sube la sonda tras el primer contacto antes de la medición precisa. Menos subida = "
+            "sondeo más rápido; demasiado poca puede no repetir bien el contacto."));
         f->addRow(QStringLiteral("Altura entre puntos:"), hClear_);
         f->addRow(QStringLiteral("Buscar hasta:"), hBelow_);
+        f->addRow(QStringLiteral("Subida antes de medir con precisión:"), hRetract_);
         hBelow_->setToolTip(QStringLiteral("Profundidad máxima de búsqueda por debajo del punto de referencia"));
         hView_ = new QComboBox;
         hView_->setObjectName(QStringLiteral("vistaMapa"));
@@ -348,6 +354,27 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         eCorner_->setObjectName(QStringLiteral("distanciaEsquinas"));
         eCorner_->setToolTip(QStringLiteral("No se sondea a menos de esta distancia de las esquinas (tornillos y sujeciones)"));
         f->addRow(QStringLiteral("Lejos de las esquinas:"), eCorner_);
+        eInset_ = spin(1, 30, 3.0, 1);
+        eInset_->setObjectName(QStringLiteral("entradaBordes"));
+        eInset_->setToolTip(QStringLiteral("Punto de partida de la búsqueda: cuánto dentro de la placa se empieza a bajar."));
+        eSearch_ = spin(1, 50, 12.0, 1);
+        eSearch_->setToolTip(QStringLiteral("Hasta cuánto fuera del borde previsto se busca el canto."));
+        eClear_ = spin(0.5, 10, 2.0, 1);
+        eClear_->setToolTip(QStringLiteral("Altura de desplazamiento sobre la superficie entre puntos."));
+        eRetreat_ = spin(0.1, 10, 1.0, 2);
+        eRetreat_->setObjectName(QStringLiteral("retiradaCanto"));
+        eRetreat_->setToolTip(QStringLiteral(
+            "Tras tocar el canto en Z, la sonda se aleja esta distancia antes de medir de lado. "
+            "Debe ser mayor que la desviación del borde real."));
+        eRetract_ = spin(0.1, 5, 1.0, 2);
+        eRetract_->setObjectName(QStringLiteral("subidaBordes"));
+        eRetract_->setToolTip(QStringLiteral(
+            "Cuánto sube la sonda tras el primer contacto antes de la medición precisa."));
+        f->addRow(QStringLiteral("Entrar dentro del borde:"), eInset_);
+        f->addRow(QStringLiteral("Buscar hasta fuera del borde:"), eSearch_);
+        f->addRow(QStringLiteral("Altura de desplazamiento:"), eClear_);
+        f->addRow(QStringLiteral("Retirada del canto al tocarlo:"), eRetreat_);
+        f->addRow(QStringLiteral("Subida antes de medir con precisión:"), eRetract_);
         v->addLayout(f);
         auto *bEdges = new QPushButton(QStringLiteral("Medir los bordes"));
         bEdges->setObjectName(QStringLiteral("medirBordes"));
@@ -1127,6 +1154,7 @@ bool CalibrationPage::measureHeightMap()
     p.nx = g.nx, p.ny = g.ny;
     p.clearance = hClear_->value();
     p.searchBelow = hBelow_->value();
+    p.retract = hRetract_->value();
     p.customReference = true;
     p.refX = refX_->value();
     p.refY = refY_->value();
@@ -1352,6 +1380,11 @@ bool CalibrationPage::measureEdges()
     s.pointsPerEdge = ePts_->value();
     s.step = eStep_->value();
     s.cornerClearance = eCorner_->value();
+    s.inset = eInset_->value();
+    s.maxSearch = eSearch_->value();
+    s.clearance = eClear_->value();
+    s.retreat = eRetreat_->value();
+    s.retract = eRetract_->value();
     LinkGrblIO io(link_);
     auto ctx = context();
     ctx.io = &io;

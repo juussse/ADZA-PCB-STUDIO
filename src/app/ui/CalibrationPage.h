@@ -173,7 +173,7 @@ private:
     QComboBox *side_, *probe_;
     QLabel *machineInfo_, *result_;
     // Mapa de alturas
-    QDoubleSpinBox *hx0_, *hy0_, *hx1_, *hy1_, *hClear_, *hBelow_;
+    QDoubleSpinBox *hx0_, *hy0_, *hx1_, *hy1_, *hClear_, *hBelow_, *hRetract_;
     QSpinBox *hnx_, *hny_;
     QComboBox *hView_;
     QDoubleSpinBox *hExag_;
@@ -190,6 +190,7 @@ private:
     QLabel *fInfo_;
     // Bordes
     QDoubleSpinBox *eX_, *eY_, *eW_, *eH_, *eStep_, *eCorner_;
+    QDoubleSpinBox *eInset_, *eSearch_, *eClear_, *eRetreat_, *eRetract_;
     QSpinBox *ePts_;
     QLabel *eInfo_;
 };

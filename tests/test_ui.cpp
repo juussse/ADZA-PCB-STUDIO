@@ -1947,3 +1947,58 @@ TEST_CASE("0.9.5: Dispositivo compacto, home de máquina y de trabajo, referenci
     view->setMode(SimulationView::Mode::Plan);
     w.model()->setModified(false);
 }
+
+TEST_CASE("0.9.6: parámetros de cada operación propios, marcados si difieren de la herramienta")
+{
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1366, 740);
+    w.show();
+    w.showTab(MainWindow::TabOperations);
+    QApplication::processEvents();
+    auto *m = w.model();
+    auto *ops = w.operationsPage();
+    REQUIRE(m);
+    REQUIRE(ops);
+    const int a = ops->addOperation(cam::OperationType::Isolation);
+    const int b = ops->addOperation(cam::OperationType::Isolation);
+    REQUIRE(a >= 0);
+    REQUIRE(b >= 0);
+    auto *editor = w.findChild<OperationEditor *>();
+    REQUIRE(editor);
+    editor->setOperation(a);
+    auto *feed = w.findChild<QDoubleSpinBox *>("avanceXYOperacion");
+    auto *rpm = w.findChild<QDoubleSpinBox *>("husilloOperacion");
+    REQUIRE(feed);
+    REQUIRE(rpm);
+    const std::string toolId = m->operation(a).spec.tool.id;
+    tools::Tool saved;
+    for (const auto &t : w.toolLibraryStore()->load())   // herramientas guardadas en la biblioteca
+        if (t.id == toolId)
+            saved = t;
+    REQUIRE(saved.id == toolId);
+    // Al crear la operación, sus valores son los de la herramienta: sin marcas
+    CHECK(feed->value() == doctest::Approx(saved.feedXY));
+    CHECK_FALSE(feed->property("valorDistinto").toBool());
+    // Cambiar el avance de esta operación no toca la herramienta guardada
+    feed->setValue(saved.feedXY * 0.5);
+    feed->editingFinished();
+    CHECK(m->operation(a).spec.tool.feedXY == doctest::Approx(saved.feedXY * 0.5));
+    CHECK(feed->property("valorDistinto").toBool());
+    bool stillSaved = false;
+    for (const auto &t : w.toolLibraryStore()->load())
+        stillSaved = stillSaved || (t.id == toolId && t.feedXY == doctest::Approx(saved.feedXY));
+    CHECK(stillSaved);
+    // Otra operación con la misma herramienta conserva sus valores propios
+    editor->setOperation(b);
+    CHECK(feed->value() == doctest::Approx(saved.feedXY));
+    CHECK_FALSE(feed->property("valorDistinto").toBool());
+    // Volver a la primera: el valor cambiado sigue ahí
+    editor->setOperation(a);
+    CHECK(feed->value() == doctest::Approx(saved.feedXY * 0.5));
+    // Editar otro campo (husillo) no vuelve a poner el avance de la herramienta
+    rpm->setValue(saved.spindleRpm * 0.8);
+    rpm->editingFinished();
+    CHECK(m->operation(a).spec.tool.feedXY == doctest::Approx(saved.feedXY * 0.5));
+    CHECK(m->operation(a).spec.tool.spindleRpm == doctest::Approx(saved.spindleRpm * 0.8));
+}

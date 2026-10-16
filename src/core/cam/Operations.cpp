@@ -1030,9 +1030,11 @@ OperationSpec defaultSpec(OperationType t, const std::vector<Tool> &lib, board::
                 break;
         }
         if (best) {
+            // Valores de partida: la operación los guarda y luego puede cambiarlos sin tocar la herramienta
             s.tool = *best;
             s.hasTool = true;
             s.overlap = best->overlap;
+            s.depth = best->cutDepth;
         }
         return best != nullptr;
     };
