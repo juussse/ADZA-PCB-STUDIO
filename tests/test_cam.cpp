@@ -387,7 +387,7 @@ TEST_CASE("Validaciones comunes")
     s3.side = board::MachiningSide::Bottom;
     CHECK_FALSE(generateOperation(s3, ctx).ok());
     // Todos los generadores registrados
-    CHECK(operationRegistry().size() == 7);   // incluidos los fiduciales   // cinco de fabricación + la pausa
+    CHECK(operationRegistry().size() == 8);   // incluidos los fiduciales   // cinco de fabricación + la pausa
     CHECK(isCompatible(OperationType::Contour, tools::ToolType::EndMill));
     CHECK_FALSE(isCompatible(OperationType::Contour, tools::ToolType::Laser));
 }
@@ -416,4 +416,58 @@ TEST_CASE("Secuencia de operaciones")
     // Láser y fresado en la misma cara
     auto laser = defaultSpec(OperationType::LaserExpose, lib, board::MachiningSide::Bottom);
     CHECK(warns(checkSequence({laser, iso})) == 1);
+}
+
+TEST_CASE("Corte del área de trabajo: rectángulo del material, esquinas redondeadas y por fuera")
+{
+    auto ctx = baseContext();   // material 40 × 30 en (0,0)
+    auto t = endmill(2.0);
+    t.stepDown = 0.8;
+    auto s = spec(OperationType::WorkAreaCut, t);
+    s.tabCount = 4;
+    s.breakthrough = 0.3;
+
+    // Esquinas vivas: la fresa rodea el material (centro a 1 mm del borde) sin error de «fuera del material»
+    s.cornerRadius = 0;
+    auto r = generateOperation(s, ctx);
+    REQUIRE(r.ok());
+    REQUIRE(r.toolpaths.size() == 1);
+    auto b = r.toolpaths[0].bounds();
+    CHECK(b.width() == doctest::Approx(42.0).epsilon(1e-3));
+    CHECK(b.height() == doctest::Approx(32.0).epsilon(1e-3));
+    CHECK(r.toolpaths[0].maxDepth() == doctest::Approx(1.9));
+
+    // Con radio R: la trayectoria sigue siendo rectangular por fuera, pero el camino de la
+    // esquina se aleja del vértice vivo (R + radio de fresa)
+    s.cornerRadius = 5;
+    auto rr = generateOperation(s, ctx);
+    REQUIRE(rr.ok());
+    b = rr.toolpaths[0].bounds();
+    CHECK(b.width() == doctest::Approx(42.0).epsilon(1e-3));
+    // En la esquina inferior izquierda, el punto más cercano a la diagonal x+y: con esquinas vivas
+    // el camino llega a x+y = −2·1 (la fresa rodea el vértice); con R = 5 el arco (centro (5,5),
+    // radio R + 1 = 6) llega a x+y = 10 − 6·√2 ≈ 1.515
+    double minSum = 1e9;
+    for (const auto &p : rr.toolpaths[0].chains[0].pts)
+        minSum = std::min(minSum, p.x + p.y);
+    CHECK(minSum == doctest::Approx(10 - 6 * std::sqrt(2.0)).epsilon(0.01));
+    double minSumSharp = 1e9;
+    for (const auto &p : r.toolpaths[0].chains[0].pts)
+        minSumSharp = std::min(minSumSharp, p.x + p.y);
+    CHECK(minSumSharp < -1.0);
+
+    // Radio excesivo: se limita a la mitad del lado menor con aviso
+    s.cornerRadius = 100;
+    auto big = generateOperation(s, ctx);
+    CHECK(big.ok());
+    CHECK(count(big.diagnostics, Severity::Warning) >= 1);
+
+    // Compatibilidad, nombre y secuencia
+    CHECK(isCompatible(OperationType::WorkAreaCut, tools::ToolType::EndMill));
+    CHECK_FALSE(isCompatible(OperationType::WorkAreaCut, tools::ToolType::Laser));
+    auto iso = defaultSpec(OperationType::Isolation, tools::defaultToolLibrary(), board::MachiningSide::Top);
+    auto wa = defaultSpec(OperationType::WorkAreaCut, tools::defaultToolLibrary(), board::MachiningSide::Top);
+    CHECK(wa.cornerRadius > 0);
+    CHECK(checkSequence({wa, iso}).empty());
+    CHECK_FALSE(checkSequence({iso, wa}).empty());
 }

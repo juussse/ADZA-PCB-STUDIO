@@ -93,7 +93,7 @@ private:
     QLabel *type_;
     QLineEdit *name_;
     QComboBox *side_, *tool_, *boundary_, *contourSide_, *laserMode_;
-    QDoubleSpinBox *depth_, *overlap_, *clearance_, *drillTol_, *breakthrough_, *tabWidth_, *tabHeight_, *hatch_;
+    QDoubleSpinBox *depth_, *overlap_, *clearance_, *drillTol_, *breakthrough_, *tabWidth_, *tabHeight_, *hatch_, *cornerRadius_;
     QSpinBox *passes_, *tabCount_, *rings_;
     QCheckBox *plated_, *nonPlated_, *invert_;
     class FiducialEditor *fiducials_ = nullptr;

@@ -29,6 +29,8 @@ enum class OperationType {
     Clearing,      ///< Vaciado: retira todo el cobre no deseado de una región
     Drilling,      ///< Perforación con brocas (y fresado de agujeros grandes/ranuras)
     Contour,       ///< Contorneado: separa la placa del material
+    WorkAreaCut,   ///< Corte del área de trabajo: recorta el material bruto (rectángulo
+                   ///< de la pestaña Proyecto, esquinas redondeables) de una placa mayor
     LaserExpose,   ///< Láser: retira la capa protectora (pintura/resina) donde
                    ///< el cobre debe corroerse después. No vaporiza el cobre.
     Pause,         ///< Pausa del programa (M0): cambio de herramienta, volteo,
@@ -82,6 +84,9 @@ struct OperationSpec {
     int tabCount = 4;
     double tabWidth = 3.0;          ///< ancho de cada pestaña (mm)
     double tabHeight = 0.6;         ///< material que queda en la pestaña (mm)
+
+    // Corte del área de trabajo (usa también pestañas y exceso)
+    double cornerRadius = 0.0;      ///< radio de las esquinas del área de trabajo (mm; 0 = vivas)
 
     // Láser
     LaserMode laserMode = LaserMode::Fill;

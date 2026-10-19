@@ -2002,3 +2002,36 @@ TEST_CASE("0.9.6: parámetros de cada operación propios, marcados si difieren d
     CHECK(m->operation(a).spec.tool.feedXY == doctest::Approx(saved.feedXY * 0.5));
     CHECK(m->operation(a).spec.tool.spindleRpm == doctest::Approx(saved.spindleRpm * 0.8));
 }
+
+TEST_CASE("0.9.8: corte del área de trabajo con radio de esquinas, editable y guardado")
+{
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1366, 740);
+    w.show();
+    w.showTab(MainWindow::TabOperations);
+    QApplication::processEvents();
+    auto *m = w.model();
+    auto *ops = w.operationsPage();
+    REQUIRE(m);
+    REQUIRE(ops);
+    // Aparece en el menú de «Añadir»
+    CHECK(w.findChild<QAction *>(QStringLiteral("anadirOp_%1").arg(static_cast<int>(cam::OperationType::WorkAreaCut))));
+    const int i = ops->addOperation(cam::OperationType::WorkAreaCut);
+    REQUIRE(i >= 0);
+    auto *editor = w.findChild<OperationEditor *>();
+    REQUIRE(editor);
+    editor->setOperation(i);
+    QApplication::processEvents();
+    auto *rad = w.findChild<QDoubleSpinBox *>("radioEsquinas");
+    REQUIRE(rad);
+    CHECK(rad->isVisibleTo(editor));
+    rad->setValue(4.5);
+    rad->editingFinished();
+    CHECK(m->operation(i).spec.cornerRadius == doctest::Approx(4.5));
+    // En otras operaciones no se muestra
+    const int j = ops->addOperation(cam::OperationType::Isolation);
+    editor->setOperation(j);
+    QApplication::processEvents();
+    CHECK_FALSE(rad->isVisibleTo(editor));
+}

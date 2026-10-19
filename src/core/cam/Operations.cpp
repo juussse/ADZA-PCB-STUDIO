@@ -502,26 +502,18 @@ std::vector<Point3> loopWithTabs(const Path &loop, double z, double tabTop,
     return out;
 }
 
-class ContourGenerator : public OperationGenerator {
-public:
-    OperationType type() const override { return OperationType::Contour; }
-    const char *displayName() const override { return "Contorneado"; }
-    std::vector<ToolType> compatibleTools() const override { return {ToolType::EndMill}; }
-
-    OperationResult generate(const OperationSpec &s, const CamContext &ctx) const override
-    {
-        OperationResult r;
-        if (!ctx.hasOutline) {
-            err(r, "No hay contorno de placa cerrado: asigne una capa como «Contorno de placa»");
-            return r;
-        }
+/// Corte de lazos cerrados a través de toda la placa, con pestañas (compartido por el
+/// contorneado y el corte del área de trabajo). `region` es la zona que se conserva.
+void cutRegionThrough(const OperationSpec &s, const CamContext &ctx, const Paths &region, OperationResult &r,
+                      const char *tooSmall)
+{
         const double rad = s.tool.diameter / 2;
         const double total = ctx.board.thickness + std::max(0.0, s.breakthrough);
         const double off = s.contourSide == ContourSide::Outside ? rad : -rad;
-        const Paths loops = geo::offsetRound(ctx.outlineRegion, off, ctx.arcTolerance);
+        const Paths loops = geo::offsetRound(region, off, ctx.arcTolerance);
         if (loops.empty()) {
-            err(r, "La placa es más pequeña que la herramienta");
-            return r;
+            err(r, tooSmall);
+            return;
         }
         const auto levels = depthLevels(total, s.tool.stepDown);
         const double tabTop = -(ctx.board.thickness - s.tabHeight);
@@ -569,7 +561,69 @@ public:
                         + fmt(s.tabHeight, 2) + " mm de material");
         info(r, std::to_string(levels.size()) + " pasada(s) hasta " + fmt(total) + " mm; corte "
                     + (s.contourSide == ContourSide::Outside ? "por fuera" : "por dentro") + " de la línea");
-        r.toolpaths.push_back(std::move(tp));
+    r.toolpaths.push_back(std::move(tp));
+}
+
+class ContourGenerator : public OperationGenerator {
+public:
+    OperationType type() const override { return OperationType::Contour; }
+    const char *displayName() const override { return "Contorneado"; }
+    std::vector<ToolType> compatibleTools() const override { return {ToolType::EndMill}; }
+
+    OperationResult generate(const OperationSpec &s, const CamContext &ctx) const override
+    {
+        OperationResult r;
+        if (!ctx.hasOutline) {
+            err(r, "No hay contorno de placa cerrado: asigne una capa como «Contorno de placa»");
+            return r;
+        }
+        cutRegionThrough(s, ctx, ctx.outlineRegion, r, "La placa es más pequeña que la herramienta");
+        return r;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Corte del área de trabajo: recorta el rectángulo de material bruto (pestaña
+// Proyecto) de una placa grande o irregular, con esquinas redondeadas opcionales
+// ---------------------------------------------------------------------------
+class WorkAreaGenerator : public OperationGenerator {
+public:
+    OperationType type() const override { return OperationType::WorkAreaCut; }
+    const char *displayName() const override { return "Corte del área de trabajo"; }
+    std::vector<ToolType> compatibleTools() const override { return {ToolType::EndMill}; }
+
+    OperationResult generate(const OperationSpec &s, const CamContext &ctx) const override
+    {
+        OperationResult r;
+        const auto b = ctx.board.stockRect();
+        const double w = b.maxX - b.minX, h = b.maxY - b.minY;
+        if (w <= 0 || h <= 0) {
+            err(r, "El material bruto no tiene tamaño");
+            return r;
+        }
+        const double radius = std::clamp(s.cornerRadius, 0.0, std::min(w, h) / 2);
+        if (s.cornerRadius > radius + 1e-9)
+            warn(r, "El radio de esquina se limita a " + fmt(radius, 2) + " mm (mitad del lado menor)");
+        Path rect;
+        if (radius < 1e-6) {
+            rect = {{b.minX, b.minY}, {b.maxX, b.minY}, {b.maxX, b.maxY}, {b.minX, b.maxY}};
+        } else {
+            const double k = geo::kPi / 2;
+            auto corner = [&](double cx, double cy, double a0) {
+                const Path a = geo::arcPoints({cx, cy}, radius, a0, k, ctx.arcTolerance);
+                rect.insert(rect.end(), a.begin(), a.end());
+            };
+            corner(b.maxX - radius, b.minY + radius, -k);      // inferior derecha
+            corner(b.maxX - radius, b.maxY - radius, 0);       // superior derecha
+            corner(b.minX + radius, b.maxY - radius, k);       // superior izquierda
+            corner(b.minX + radius, b.minY + radius, 2 * k);   // inferior izquierda
+        }
+        info(r, "Área de trabajo " + fmt(w, 2) + " × " + fmt(h, 2) + " mm, esquinas "
+                    + (radius < 1e-6 ? std::string("vivas") : "redondeadas de R " + fmt(radius, 2) + " mm"));
+        // La fresa va por fuera del rectángulo: el área de trabajo conserva su tamaño exacto
+        OperationSpec cs = s;
+        cs.contourSide = ContourSide::Outside;
+        cutRegionThrough(cs, ctx, {rect}, r, "Fresa inválida");
         return r;
     }
 };
@@ -818,6 +872,7 @@ const std::map<OperationType, std::unique_ptr<OperationGenerator>> &operationReg
         add(std::make_unique<ClearingGenerator>());
         add(std::make_unique<DrillingGenerator>());
         add(std::make_unique<ContourGenerator>());
+        add(std::make_unique<WorkAreaGenerator>());
         add(std::make_unique<LaserGenerator>());
         add(std::make_unique<PauseGenerator>());
         add(std::make_unique<FiducialGenerator>());
@@ -902,7 +957,7 @@ OperationResult generateOperation(const OperationSpec &s, const CamContext &ctx)
             continue;
         const bool outside = b.minX - rad < stock.minX - 1e-6 || b.minY - rad < stock.minY - 1e-6
                           || b.maxX + rad > stock.maxX + 1e-6 || b.maxY + rad > stock.maxY + 1e-6;
-        if (outside) {
+        if (outside && s.type != OperationType::WorkAreaCut) {   // el corte del área va por fuera a propósito
             Paths out = geo::subtract(sweptArea(tp, 0.01), ctx.stockRegion());
             if (std::fabs(geo::area(out)) > 1e-6) {
                 r.outOfBounds.insert(r.outOfBounds.end(), out.begin(), out.end());
@@ -951,6 +1006,12 @@ Diagnostics checkSequence(const std::vector<OperationSpec> &ops)
             }
         }
     }
+    // 1b) Corte del área de trabajo: debe ir antes de todo lo demás (recorta el material bruto).
+    for (size_t a = 1; a < act.size(); ++a)
+        if (ops[act[a]].type == OperationType::WorkAreaCut && ops[act[a - 1]].type != OperationType::WorkAreaCut)
+            d.push_back({Severity::Warning, 0,
+                         at(act[a]) + "el corte del área de trabajo va después de otras operaciones. "
+                                      "Normalmente es la primera: recorta del material bruto la zona donde se trabaja."});
     // 2) Cambios de cara: cada cambio implica voltear la placa y volver a registrarla.
     int flips = 0;
     for (size_t a = 1; a < act.size(); ++a)
@@ -1043,6 +1104,7 @@ OperationSpec defaultSpec(OperationType t, const std::vector<Tool> &lib, board::
     case OperationType::Clearing: pick({ToolType::EndMill, ToolType::VBit}, 0.8); break;
     case OperationType::Drilling: pick({ToolType::EndMill}, 0.8); break;
     case OperationType::Contour: pick({ToolType::EndMill}, 2.0); break;
+    case OperationType::WorkAreaCut: pick({ToolType::EndMill}, 2.0); s.cornerRadius = 3.0; break;
     case OperationType::LaserExpose: pick({ToolType::Laser}, 0); s.overlap = 0.3; break;
     case OperationType::Fiducials: pick({ToolType::EndMill, ToolType::Drill}, 1.0); s.breakthrough = 0.3; break;
     case OperationType::Pause:

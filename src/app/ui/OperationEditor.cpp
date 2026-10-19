@@ -104,6 +104,8 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
     tabCount_->setObjectName(QStringLiteral("pestanas"));
     tabWidth_ = spin(0.5, 20, 2, QStringLiteral(" mm"));
     tabHeight_ = spin(0.05, 5, 2, QStringLiteral(" mm"), QStringLiteral("Material que queda en la pestaña."));
+    cornerRadius_ = spin(0, 50, 2, QStringLiteral(" mm"), QStringLiteral("Radio de las esquinas del área de trabajo (0 = esquinas vivas). Útil para la electrodeposición, que acumula metal en las esquinas vivas."));
+    cornerRadius_->setObjectName(QStringLiteral("radioEsquinas"));
     laserMode_ = new QComboBox;
     laserMode_->addItem(QStringLiteral("Relleno: exponer toda la zona a corroer"), static_cast<int>(cam::LaserMode::Fill));
     laserMode_->addItem(QStringLiteral("Anillos: solo alrededor del cobre"), static_cast<int>(cam::LaserMode::Rings));
@@ -178,6 +180,7 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
     addRow(sCut, QStringLiteral("Incluir"), plated_);
     addRow(sCut, QStringLiteral("No metalizados"), nonPlated_);
     addRow(sCut, QStringLiteral("Lado del corte"), contourSide_);
+    addRow(sCut, QStringLiteral("Radio de esquinas"), cornerRadius_);
     const int sTabs = section(QStringLiteral("Pestañas de sujeción"));
     addRow(sTabs, QStringLiteral("Pestañas"), tabCount_);
     addRow(sTabs, QStringLiteral("Ancho de pestaña"), tabWidth_);
@@ -209,7 +212,7 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
         connect(c, &QCheckBox::toggled, this, changed);
     for (auto *c : {side_, tool_, boundary_, contourSide_, laserMode_})
         connect(c, &QComboBox::activated, this, changed);
-    for (auto *s : {depth_, overlap_, clearance_, drillTol_, breakthrough_, tabWidth_, tabHeight_, hatch_})
+    for (auto *s : {depth_, overlap_, clearance_, drillTol_, breakthrough_, tabWidth_, tabHeight_, hatch_, cornerRadius_})
         connect(s, &QDoubleSpinBox::valueChanged, this, changed);
     // Parámetros propios de la operación (no pasan por collect(): no tocan el resto)
     auto toolField = [this] {
@@ -322,6 +325,7 @@ void OperationEditor::populate()
     tabCount_->setValue(s.tabCount);
     tabWidth_->setValue(s.tabWidth);
     tabHeight_->setValue(s.tabHeight);
+    cornerRadius_->setValue(s.cornerRadius);
     laserMode_->setCurrentIndex(laserMode_->findData(static_cast<int>(s.laserMode)));
     rings_->setValue(s.laserRings);
     hatch_->setValue(s.hatchAngleDeg);
@@ -347,7 +351,7 @@ void OperationEditor::updateRows()
         return;
     const auto &s = model_->operation(index_).spec;
     const bool iso = s.type == OperationType::Isolation, clr = s.type == OperationType::Clearing,
-               drl = s.type == OperationType::Drilling, cnt = s.type == OperationType::Contour,
+               drl = s.type == OperationType::Drilling, cnt = s.type == OperationType::Contour, wac = s.type == OperationType::WorkAreaCut,
                las = s.type == OperationType::LaserExpose, pau = s.isPause(), fid = s.type == OperationType::Fiducials;
     const QHash<QWidget *, bool> vis = {
         {side_, !pau},
@@ -364,13 +368,14 @@ void OperationEditor::updateRows()
         {boundary_, clr},
         {drillTol_, drl || fid},
         {fiducials_, fid},
-        {breakthrough_, drl || cnt || fid},
+        {breakthrough_, drl || cnt || wac || fid},
         {plated_, drl},
         {nonPlated_, drl},
         {contourSide_, cnt},
-        {tabCount_, cnt},
-        {tabWidth_, cnt},
-        {tabHeight_, cnt},
+        {cornerRadius_, wac},
+        {tabCount_, cnt || wac},
+        {tabWidth_, cnt || wac},
+        {tabHeight_, cnt || wac},
         {laserMode_, las},
         {rings_, las && s.laserMode == cam::LaserMode::Rings},
         {hatch_, las && s.laserMode == cam::LaserMode::Fill},
@@ -512,6 +517,10 @@ void OperationEditor::updateWidthInfo()
         case OperationType::Contour:
             txt = QStringLiteral("Fresa de %1 mm; profundidad total = espesor de la placa + exceso").arg(s.tool.diameter, 0, 'f', 2);
             break;
+        case OperationType::WorkAreaCut:
+            txt = QStringLiteral("Recorta el material bruto (%1 × %2 mm) por fuera; la fresa de %3 mm no reduce el área")
+                      .arg(model_->board().stockWidth, 0, 'f', 1).arg(model_->board().stockHeight, 0, 'f', 1).arg(s.tool.diameter, 0, 'f', 2);
+            break;
         case OperationType::Drilling:
             txt = QStringLiteral("La fresa se usa para los agujeros sin broca exacta y para las ranuras");
             break;
@@ -595,6 +604,7 @@ void OperationEditor::collect()
     s.tabCount = tabCount_->value();
     s.tabWidth = tabWidth_->value();
     s.tabHeight = tabHeight_->value();
+    s.cornerRadius = cornerRadius_->value();
     s.laserMode = static_cast<cam::LaserMode>(laserMode_->currentData().toInt());
     s.laserRings = rings_->value();
     s.hatchAngleDeg = hatch_->value();

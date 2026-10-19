@@ -607,3 +607,19 @@ TEST_CASE("Máquina simulada: movimientos, sonda, papel y choques")
     CHECK(sim.tipGap() == doctest::Approx(0));
     CHECK(replies > 10);
 }
+
+TEST_CASE("0.9.8: el corte del área de trabajo se guarda con su radio de esquinas")
+{
+    QTemporaryDir tmp;
+    ProjectModel m;
+    auto s = cam::defaultSpec(cam::OperationType::WorkAreaCut, tools::defaultToolLibrary(), board::MachiningSide::Top);
+    s.cornerRadius = 7.25;
+    m.addOperation(s);
+    const QString path = tmp.path() + "/area.adza";
+    REQUIRE(saveProject(path, m, "x"));
+    auto loaded = loadProject(path);
+    REQUIRE(loaded.ok);
+    REQUIRE(loaded.operations.size() == 1);
+    CHECK(loaded.operations[0].type == cam::OperationType::WorkAreaCut);
+    CHECK(loaded.operations[0].cornerRadius == doctest::Approx(7.25));
+}

@@ -68,7 +68,7 @@ QIcon swatch(const QColor &c)
     return QIcon(pm);
 }
 
-const OperationType kTypes[] = {OperationType::Isolation, OperationType::Clearing, OperationType::Drilling,
+const OperationType kTypes[] = {OperationType::WorkAreaCut, OperationType::Isolation, OperationType::Clearing, OperationType::Drilling,
                                 OperationType::Contour, OperationType::LaserExpose,
                                 OperationType::Fiducials};   // la pausa va aparte
 
@@ -144,6 +144,7 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     const QHash<OperationType, QString> typeIcons = {
         {OperationType::Isolation, QStringLiteral("iso")},       {OperationType::Clearing, QStringLiteral("clear")},
         {OperationType::Drilling, QStringLiteral("drill")},      {OperationType::Contour, QStringLiteral("contour")},
+        {OperationType::WorkAreaCut, QStringLiteral("contour")},
         {OperationType::LaserExpose, QStringLiteral("laser")},   {OperationType::Fiducials, QStringLiteral("fiducial")},
         {OperationType::Pause, QStringLiteral("pause")}};
     for (OperationType t : kTypes)

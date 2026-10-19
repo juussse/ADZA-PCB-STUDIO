@@ -107,6 +107,7 @@ const char *opKey(cam::OperationType t)
     case cam::OperationType::Clearing: return "clearing";
     case cam::OperationType::Drilling: return "drilling";
     case cam::OperationType::Contour: return "contour";
+    case cam::OperationType::WorkAreaCut: return "workArea";
     case cam::OperationType::LaserExpose: return "laser";
     case cam::OperationType::Pause: return "pause";
     case cam::OperationType::Fiducials: return "fiducials";
@@ -138,6 +139,7 @@ QJsonObject operationToJson(const cam::OperationSpec &s)
         {"tabCount", s.tabCount},
         {"tabWidth", s.tabWidth},
         {"tabHeight", s.tabHeight},
+        {"cornerRadius", s.cornerRadius},
         {"laserMode", s.laserMode == cam::LaserMode::Rings ? "rings" : "fill"},
         {"laserRings", s.laserRings},
         {"hatchAngleDeg", s.hatchAngleDeg},
@@ -161,7 +163,7 @@ cam::OperationSpec operationFromJson(const QJsonObject &o, QString *error)
     const QString t = o.value("type").toString();
     bool known = false;
     for (auto ty : {cam::OperationType::Isolation, cam::OperationType::Clearing, cam::OperationType::Drilling,
-                    cam::OperationType::Contour, cam::OperationType::LaserExpose, cam::OperationType::Pause, cam::OperationType::Fiducials})
+                    cam::OperationType::Contour, cam::OperationType::WorkAreaCut, cam::OperationType::LaserExpose, cam::OperationType::Pause, cam::OperationType::Fiducials})
         if (t == QLatin1String(opKey(ty))) {
             s.type = ty;
             known = true;
@@ -185,6 +187,7 @@ cam::OperationSpec operationFromJson(const QJsonObject &o, QString *error)
     s.tabCount = o.value("tabCount").toInt(s.tabCount);
     s.tabWidth = o.value("tabWidth").toDouble(s.tabWidth);
     s.tabHeight = o.value("tabHeight").toDouble(s.tabHeight);
+    s.cornerRadius = o.value("cornerRadius").toDouble(0.0);
     s.laserMode = o.value("laserMode").toString() == "rings" ? cam::LaserMode::Rings : cam::LaserMode::Fill;
     s.laserRings = o.value("laserRings").toInt(s.laserRings);
     s.hatchAngleDeg = o.value("hatchAngleDeg").toDouble(0);

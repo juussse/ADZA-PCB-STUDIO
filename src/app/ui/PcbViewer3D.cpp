@@ -241,7 +241,8 @@ void PcbViewer3D::paintEvent(QPaintEvent *)
                 if (!op.graphics || !op.spec.enabled)
                     continue;
                 const bool through = op.spec.type == cam::OperationType::Drilling
-                                  || op.spec.type == cam::OperationType::Contour;
+                                  || op.spec.type == cam::OperationType::Contour
+                                  || op.spec.type == cam::OperationType::WorkAreaCut;
                 if (op.spec.side != visSide && !through)
                     continue;
                 p.save();
