@@ -98,7 +98,8 @@ int applyCalibration(cam::PostResult &r, const ProjectModel &model)
 {
     int n = 0;
     for (auto &f : r.files) {
-        const calib::Corrections c = calib::correctionsFor(model.calibration(), f.side);
+        const bool laser = f.tool.type == tools::ToolType::Laser;
+        const calib::Corrections c = calib::correctionsFor(model.calibration(), f.side, laser);
         if (!c.any())
             continue;
         const calib::CorrectedProgram cp = calib::applyCorrections(f.text, c);
@@ -117,7 +118,9 @@ int applyCalibration(cam::PostResult &r, const ProjectModel &model)
                                                             + gcode::formatNumber(cp.minDz, 3) + " a "
                                                             + gcode::formatNumber(cp.maxDz, 3) + " mm)"});
         if (c.align)
-            r.diagnostics.push_back({Severity::Info, 0, f.name + ": alineación aplicada (giro "
+            r.diagnostics.push_back({Severity::Info, 0, f.name + (laser && model.calibration().side(f.side).laserEdges.measured
+                                                                      ? ": alineación del láser aplicada (giro "
+                                                                      : ": alineación aplicada (giro ")
                                                             + gcode::formatNumber(c.rigid.angleDeg(), 3) + "°, desplazamiento X"
                                                             + gcode::formatNumber(c.rigid.tx, 3) + " Y"
                                                             + gcode::formatNumber(c.rigid.ty, 3) + ")"});

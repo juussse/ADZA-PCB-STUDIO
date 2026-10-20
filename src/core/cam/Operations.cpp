@@ -639,7 +639,7 @@ Paths rotated(const Paths &p, double deg)
 class LaserGenerator : public OperationGenerator {
 public:
     OperationType type() const override { return OperationType::LaserExpose; }
-    const char *displayName() const override { return "Láser: exponer para corrosión"; }
+    const char *displayName() const override { return "Exposición láser"; }
     std::vector<ToolType> compatibleTools() const override { return {ToolType::Laser}; }
 
     OperationResult generate(const OperationSpec &s, const CamContext &ctx) const override
@@ -652,6 +652,20 @@ public:
             err(r, "Diámetro de punto nulo");
             return r;
         }
+        const bool mask = s.laserPurpose == LaserPurpose::SolderMask;
+        Paths openings;
+        if (mask) {
+            // Máscara antisoldante: se expone lo que en la capa de máscara son aberturas (pads)
+            openings = ctx.mask(s.side);
+            if (openings.empty()) {
+                err(r, std::string("No hay capa de máscara antisoldante de la cara ")
+                           + (s.side == board::MachiningSide::Top ? "superior" : "inferior")
+                           + ": asígnela en Preparar (las aberturas de esa capa son los pads que se exponen)");
+                return r;
+            }
+            if (std::fabs(s.maskExpansion) > 1e-9)
+                openings = geo::offsetRound(openings, s.maskExpansion, ctx.arcTolerance);
+        }
         const Paths bound = geo::intersect(boundaryRegion(ctx, true, r), ctx.stockRegion());
         // Los centros del punto quedan a spot/2 dentro del límite
         const Paths centerBound = geo::offsetRound(bound, -spot / 2, ctx.arcTolerance);
@@ -660,7 +674,7 @@ public:
         tp.label = s.tool.name;
         tp.repeat = std::max(1, s.tool.laserPasses);
 
-        if (s.laserMode == LaserMode::Rings) {
+        if (s.laserMode == LaserMode::Rings && !mask) {
             if (copper.empty()) {
                 err(r, "No hay cobre en la cara seleccionada");
                 return r;
@@ -677,7 +691,10 @@ public:
             reportConflicts(r, copper, spot, "el punto del láser");
             info(r, "Anillos de exposición: " + fmt(spot + (std::max(1, s.laserRings) - 1) * step) + " mm alrededor del cobre");
         } else {
-            Paths expose = s.laserInvert ? geo::intersect(bound, copper) : geo::subtract(bound, copper);
+            const Paths target = mask              ? geo::intersect(bound, openings)
+                                 : s.laserInvert ? geo::intersect(bound, copper)
+                                                 : geo::subtract(bound, copper);
+            Paths expose = target;
             // El borde del punto no debe invadir lo que se protege
             expose = geo::offsetRound(expose, -(spot / 2 + ctx.arcTolerance), ctx.arcTolerance);
             if (expose.empty()) {
@@ -730,7 +747,7 @@ public:
             info(r, "Relleno con líneas cada " + fmt(step) + " mm (punto " + fmt(spot) + " mm, solapamiento "
                         + fmt(s.overlap * 100, 0) + " %)");
             // Restos sin exponer: zonas más estrechas que el punto
-            const Paths full = s.laserInvert ? geo::intersect(bound, copper) : geo::subtract(bound, copper);
+            const Paths &full = target;
             const Paths reach = geo::offsetRound(expose, spot / 2, ctx.arcTolerance);
             Paths missed;
             double a = 0;
@@ -743,11 +760,56 @@ public:
             }
             r.residualRegions = missed;
             if (a > 0)
-                warn(r, "Quedan " + fmt(a, 2) + " mm² sin exponer (separaciones más estrechas que el punto del "
-                        "láser): ahí el cobre no se corroerá y podría quedar unido. Se marcan en naranja.");
+                warn(r, mask ? "Quedan " + fmt(a, 2) + " mm² de pads sin exponer (aberturas o bordes más estrechos que el "
+                               "punto del láser): ahí la máscara no se retira del todo. Se marcan en naranja. Use un punto "
+                               "más fino o aumente la expansión."
+                             : "Quedan " + fmt(a, 2) + " mm² sin exponer (separaciones más estrechas que el punto del "
+                               "láser): ahí el cobre no se corroerá y podría quedar unido. Se marcan en naranja.");
         }
-        info(r, "El láser solo retira la capa protectora; el cobre se elimina después por corrosión química. "
-                "Potencia " + fmt(s.tool.laserPower, 0) + " %, " + std::to_string(tp.repeat) + " repetición(es).");
+        if (mask)
+            info(r, "Máscara antisoldante: se retira sobre " + std::to_string(geo::splitIslands(openings).size())
+                        + " abertura(s) (pads) para poder soldar. Potencia " + fmt(s.tool.laserPower, 0) + " %, "
+                        + std::to_string(tp.repeat) + " repetición(es); ajústela para quitar la máscara sin dañar el cobre.");
+        else
+            info(r, "El láser solo retira la capa protectora; el cobre se elimina después por corrosión química. "
+                    "Potencia " + fmt(s.tool.laserPower, 0) + " %, " + std::to_string(tp.repeat) + " repetición(es).");
+        r.toolpaths.push_back(std::move(tp));
+        return r;
+    }
+};
+
+// ---------------------------------------------------------------------------
+// Agujero de referencia del láser
+// ---------------------------------------------------------------------------
+class LaserRefHoleGenerator : public OperationGenerator {
+public:
+    OperationType type() const override { return OperationType::LaserRefHole; }
+    const char *displayName() const override { return "Agujero de referencia del láser"; }
+    std::vector<ToolType> compatibleTools() const override { return {ToolType::Drill, ToolType::EndMill}; }
+
+    OperationResult generate(const OperationSpec &s, const CamContext &ctx) const override
+    {
+        OperationResult r;
+        const Point p = laserRefHolePosition(s, ctx.board);
+        const geo::BBox stock = ctx.board.stockRect();
+        const double rad = s.tool.diameter / 2;
+        if (p.x - rad < stock.minX || p.y - rad < stock.minY || p.x + rad > stock.maxX || p.y + rad > stock.maxY) {
+            err(r, "El agujero queda fuera del material: indique su posición desde la esquina inferior izquierda");
+            return r;
+        }
+        if (ctx.hasOutline && geo::area(geo::intersect(ctx.outlineRegion, {geo::circle(p, rad + 0.5, ctx.arcTolerance)}))
+                                  > 1e-6)
+            warn(r, "El agujero de referencia cae dentro de la placa (o a menos de 0,5 mm): muévalo a la zona sobrante");
+        Toolpath tp;
+        tp.tool = s.tool;
+        tp.label = s.tool.name + " (referencia del láser)";
+        tp.drills.push_back({p, ctx.board.thickness + std::max(0.0, s.breakthrough)});
+        if (s.tool.diameter > 0.8)
+            warn(r, "Agujero de " + fmt(s.tool.diameter, 2) + " mm: cuanto más pequeño, más preciso el centrado del "
+                    "láser. Use la broca más fina que tenga.");
+        info(r, "Agujero pasante de " + fmt(s.tool.diameter, 2) + " mm en X " + fmt(p.x, 2) + ", Y " + fmt(p.y, 2)
+                    + " (colocado). Al montar el láser, centre el haz en él y pulse «Fijar el origen del láser aquí» "
+                      "en la pausa.");
         r.toolpaths.push_back(std::move(tp));
         return r;
     }
@@ -876,6 +938,7 @@ const std::map<OperationType, std::unique_ptr<OperationGenerator>> &operationReg
         add(std::make_unique<LaserGenerator>());
         add(std::make_unique<PauseGenerator>());
         add(std::make_unique<FiducialGenerator>());
+        add(std::make_unique<LaserRefHoleGenerator>());
         return m;
     }();
     return reg;
@@ -1024,6 +1087,16 @@ Diagnostics checkSequence(const std::vector<OperationSpec> &ops)
             }
         }
     }
+    // 1a) Agujero de referencia del láser: antes de las operaciones de láser (se usa al montarlo)
+    for (size_t a = 0; a < act.size(); ++a)
+        if (ops[act[a]].type == OperationType::LaserRefHole)
+            for (size_t b = 0; b < a; ++b)
+                if (ops[act[b]].type == OperationType::LaserExpose) {
+                    d.push_back({Severity::Warning, 0,
+                                 at(act[a]) + "el agujero de referencia del láser va después de «" + ops[act[b]].name
+                                     + "»: taládrelo antes de montar el láser"});
+                    break;
+                }
     // 1b) Corte del área de trabajo: debe ir antes de todo lo demás (recorta el material bruto).
     for (size_t a = 1; a < act.size(); ++a)
         if (ops[act[a]].type == OperationType::WorkAreaCut && ops[act[a - 1]].type != OperationType::WorkAreaCut)
@@ -1125,11 +1198,23 @@ OperationSpec defaultSpec(OperationType t, const std::vector<Tool> &lib, board::
     case OperationType::WorkAreaCut: pick({ToolType::EndMill}, 2.0); s.cornerRadius = 3.0; break;
     case OperationType::LaserExpose: pick({ToolType::Laser}, 0); s.overlap = 0.3; break;
     case OperationType::Fiducials: pick({ToolType::EndMill, ToolType::Drill}, 1.0); s.breakthrough = 0.3; break;
+    case OperationType::LaserRefHole: pick({ToolType::Drill, ToolType::EndMill}, 0.0); s.breakthrough = 0.3; break;
     case OperationType::Pause:
         s.pauseMessage = "Pausa: revise la placa y pulse «Iniciar ciclo» para continuar.";
         break;
     }
     return s;
+}
+
+const char *laserPurposeName(LaserPurpose p)
+{
+    return p == LaserPurpose::SolderMask ? "Máscara antisoldante: exponer los pads" : "Corrosión: exponer la resina";
+}
+
+geo::Point laserRefHolePosition(const OperationSpec &s, const board::BoardSetup &b)
+{
+    const geo::BBox st = b.stockRect();
+    return {st.minX + s.refHoleX, st.minY + s.refHoleY};
 }
 
 const char *pauseReasonName(PauseReason r)

@@ -111,6 +111,7 @@ const char *opKey(cam::OperationType t)
     case cam::OperationType::LaserExpose: return "laser";
     case cam::OperationType::Pause: return "pause";
     case cam::OperationType::Fiducials: return "fiducials";
+    case cam::OperationType::LaserRefHole: return "laserRefHole";
     }
     return "isolation";
 }
@@ -142,6 +143,10 @@ QJsonObject operationToJson(const cam::OperationSpec &s)
         {"tabWidth", s.tabWidth},
         {"tabHeight", s.tabHeight},
         {"cornerRadius", s.cornerRadius},
+        {"laserPurpose", s.laserPurpose == cam::LaserPurpose::SolderMask ? "solderMask" : "etch"},
+        {"maskExpansion", s.maskExpansion},
+        {"refHoleX", s.refHoleX},
+        {"refHoleY", s.refHoleY},
         {"laserMode", s.laserMode == cam::LaserMode::Rings ? "rings" : "fill"},
         {"laserRings", s.laserRings},
         {"hatchAngleDeg", s.hatchAngleDeg},
@@ -165,7 +170,8 @@ cam::OperationSpec operationFromJson(const QJsonObject &o, QString *error)
     const QString t = o.value("type").toString();
     bool known = false;
     for (auto ty : {cam::OperationType::Isolation, cam::OperationType::Clearing, cam::OperationType::Drilling,
-                    cam::OperationType::Contour, cam::OperationType::WorkAreaCut, cam::OperationType::LaserExpose, cam::OperationType::Pause, cam::OperationType::Fiducials})
+                    cam::OperationType::Contour, cam::OperationType::WorkAreaCut, cam::OperationType::LaserExpose, cam::OperationType::Pause, cam::OperationType::Fiducials,
+                    cam::OperationType::LaserRefHole})
         if (t == QLatin1String(opKey(ty))) {
             s.type = ty;
             known = true;
@@ -192,6 +198,11 @@ cam::OperationSpec operationFromJson(const QJsonObject &o, QString *error)
     s.tabWidth = o.value("tabWidth").toDouble(s.tabWidth);
     s.tabHeight = o.value("tabHeight").toDouble(s.tabHeight);
     s.cornerRadius = o.value("cornerRadius").toDouble(0.0);
+    s.laserPurpose = o.value("laserPurpose").toString() == "solderMask" ? cam::LaserPurpose::SolderMask
+                                                                         : cam::LaserPurpose::EtchResist;
+    s.maskExpansion = o.value("maskExpansion").toDouble(0.0);
+    s.refHoleX = o.value("refHoleX").toDouble(s.refHoleX);
+    s.refHoleY = o.value("refHoleY").toDouble(s.refHoleY);
     s.laserMode = o.value("laserMode").toString() == "rings" ? cam::LaserMode::Rings : cam::LaserMode::Fill;
     s.laserRings = o.value("laserRings").toInt(s.laserRings);
     s.hatchAngleDeg = o.value("hatchAngleDeg").toDouble(0);
@@ -270,6 +281,11 @@ QJsonObject calibrationToJson(const calib::ProjectCalibration &c)
                                   {"right", pointsToJson(sc.edges.right)}, {"bottom", pointsToJson(sc.edges.bottom)},
                                   {"left", pointsToJson(sc.edges.left)}}},
             {"edgeDate", QString::fromStdString(sc.edgeDate)},
+            {"laserEdges", QJsonObject{{"measured", sc.laserEdges.measured}, {"bottom", pointsToJson(sc.laserEdges.bottom)},
+                                       {"left", pointsToJson(sc.laserEdges.left)}, {"angle", sc.laserEdges.t.angleRad},
+                                       {"tx", sc.laserEdges.t.tx}, {"ty", sc.laserEdges.t.ty},
+                                       {"angleDeg", sc.laserEdges.angleDeg}}},
+            {"laserEdgeDate", QString::fromStdString(sc.laserEdgeDate)},
         });
     }
     return QJsonObject{
@@ -358,6 +374,18 @@ calib::ProjectCalibration calibrationFromJson(const QJsonObject &o, const board:
                                          pointsFromJson(eo.value("bottom")), pointsFromJson(eo.value("left")), e.width,
                                          e.height);
         sc.edgeDate = so.value("edgeDate").toString().toStdString();
+        const QJsonObject le = so.value("laserEdges").toObject();
+        if (le.value("measured").toBool()) {
+            auto &l = sc.laserEdges;
+            l.measured = true;
+            l.bottom = pointsFromJson(le.value("bottom"));
+            l.left = pointsFromJson(le.value("left"));
+            l.t.angleRad = le.value("angle").toDouble();
+            l.t.tx = le.value("tx").toDouble();
+            l.t.ty = le.value("ty").toDouble();
+            l.angleDeg = le.value("angleDeg").toDouble(l.t.angleDeg());
+        }
+        sc.laserEdgeDate = so.value("laserEdgeDate").toString().toStdString();
     }
     return c;
 }

@@ -75,7 +75,7 @@ CamInputs buildCamContext(const ProjectModel &model, const machine::MachineProfi
     const bool identity = model.placement().isIdentity();
     auto place = [&](const geo::Paths &p) { return identity ? p : T.apply(p); };
 
-    geo::Paths top, bottom, outline;
+    geo::Paths top, bottom, outline, maskTop, maskBottom;
     for (int i = 0; i < model.count(); ++i) {
         const auto &l = model.at(i);
         const auto &src = l.source;
@@ -93,6 +93,16 @@ CamInputs buildCamContext(const ProjectModel &model, const machine::MachineProfi
                 in.messages.append({Severity::Error, src.name, 0,
                                     QStringLiteral("Capa de cobre de polaridad negativa: no se puede usar para CAM "
                                                    "sin invertirla (no soportado todavía)")});
+            break;
+        }
+        case LayerFunction::TopSolderMask:
+        case LayerFunction::BottomSolderMask: {
+            // En la capa de máscara, lo dibujado son las aberturas (pads sin máscara)
+            if (!src.gerber)
+                break;
+            auto &dst = l.function == LayerFunction::TopSolderMask ? maskTop : maskBottom;
+            const auto placed = place(src.gerber->darkArea);
+            dst.insert(dst.end(), placed.begin(), placed.end());
             break;
         }
         case LayerFunction::BoardOutline: {
@@ -145,6 +155,8 @@ CamInputs buildCamContext(const ProjectModel &model, const machine::MachineProfi
     }
     c.copperTop = geo::unite(top);
     c.copperBottom = geo::unite(bottom);
+    c.maskTop = geo::unite(maskTop);
+    c.maskBottom = geo::unite(maskBottom);
     if (!outline.empty()) {
         c.outlineRegion = geo::unite(outline);
         c.hasOutline = !c.outlineRegion.empty();

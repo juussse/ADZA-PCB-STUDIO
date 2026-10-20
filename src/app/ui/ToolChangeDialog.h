@@ -5,14 +5,20 @@
 // archivo siguiente cuando el usuario lo decida.
 #pragma once
 
+#include "calib/Calibration.h"
 #include "cam/GrblPost.h"
 #include "machine/MachineProfile.h"
 
 #include <QDialog>
+#include <QPointF>
+
+#include <functional>
+#include <vector>
 
 class QButtonGroup;
 class QCheckBox;
 class QComboBox;
+class QGroupBox;
 class QDoubleSpinBox;
 class QLabel;
 class QPlainTextEdit;
@@ -44,6 +50,32 @@ public:
     bool goToReference();
     /// Ir al punto de referencia al mostrarse la ventana.
     void setAutoGoToReference(bool on) { autoRef_ = on; }
+    /// Láser: agujero de referencia (coordenadas de trabajo). Muestra el paso «Origen
+    /// del láser»: centrar el haz en el agujero y fijar X Y = las del agujero.
+    void setLaserOrigin(double x, double y);
+    bool hasLaserOrigin() const { return hasLaser_; }
+    /// Fija el origen: la posición actual pasa a ser la del agujero (G10 L20 P1 X Y).
+    bool assignLaserOrigin();
+    bool laserOriginSet() const { return laserSet_; }
+    void setLaserOriginSet(bool on);
+    /// Láser: alineación por los bordes inferior e izquierdo marcados a mano con el haz.
+    /// `width`, `height` = medidas de la placa (material); `spot` = diámetro del punto.
+    /// `onMeasured` recibe el resultado (o uno sin medir si se descarta); `previous`,
+    /// lo ya medido en esta pausa.
+    void setLaserEdges(double width, double height, double spot,
+                       std::function<void(const calib::EdgeResult &)> onMeasured,
+                       const calib::EdgeResult *previous = nullptr);
+    bool hasLaserEdges() const { return hasLaserEdges_; }
+    /// Lleva la máquina al siguiente punto sugerido (3 mm dentro del borde).
+    bool goToNextLaserEdgePoint();
+    /// Marca la posición actual como punto del borde (inferior y después izquierdo).
+    bool markLaserEdgePoint();
+    void clearLaserEdges();
+    QPointF nextLaserEdgeTarget() const;
+    bool laserEdgesDone() const { return edgesDone_; }
+    const calib::EdgeResult &laserEdgeResult() const { return edgeResult_; }
+    int laserEdgePointsPerEdge() const;
+    void setLaserEdgePointsPerEdge(int n);
     /// Casilla «Mover con el teclado» (la conecta la pestaña Dispositivo).
     QCheckBox *keyboardCheck() const { return keys_; }
 
@@ -82,6 +114,21 @@ private:
     bool stopped_ = false, later_ = false;
     bool hasRef_ = false, autoRef_ = false, shown_ = false;
     double refX_ = 0, refY_ = 0;
+    bool hasLaser_ = false, laserSet_ = false;
+    double laserX_ = 0, laserY_ = 0;
+    QGroupBox *laserBox_ = nullptr;
+    QTabWidget *laserTabs_ = nullptr;
+    QWidget *laserHoleTab_ = nullptr, *laserEdgeTab_ = nullptr;
+    QComboBox *edgeCount_ = nullptr;
+    QCheckBox *edgeSpot_ = nullptr;
+    QLabel *edgeState_ = nullptr;
+    bool hasLaserEdges_ = false, edgesDone_ = false;
+    double boardW_ = 100, boardH_ = 70, spot_ = 0;
+    std::vector<geo::Point> bottomPts_, leftPts_;
+    calib::EdgeResult edgeResult_;
+    std::function<void(const calib::EdgeResult &)> onEdges_;
+    void refreshLaserEdges();
+    QLabel *laserInfo_ = nullptr;
     bool lastOk_ = true;
     QString lastReply_;
 

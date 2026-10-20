@@ -2369,3 +2369,136 @@ TEST_CASE("0.9.9: parámetros de operación: restaurar el valor de la herramient
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }
+
+TEST_CASE("0.9.10: láser: máscara antisoldante, origen con el agujero de referencia y bordes marcados con el haz")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.show();
+    loadSimpleJob(w, tmp);
+    auto *m = w.model();
+    auto *ops = w.operationsPage();
+    auto *cnc = w.cncPage();
+    auto *cal = w.calibrationPage();
+    auto *sim = cnc->machineLink();
+    // Editor: uso del láser y agujero de referencia
+    w.showTab(MainWindow::TabOperations);
+    const int ref = ops->addOperation(cam::OperationType::LaserRefHole);
+    const int las = ops->addOperation(cam::OperationType::LaserExpose);
+    REQUIRE(ref >= 0);
+    REQUIRE(las >= 0);
+    auto *editor = w.findChild<OperationEditor *>();
+    editor->setOperation(las);
+    QApplication::processEvents();
+    auto *purpose = w.findChild<QComboBox *>("propositoLaser");
+    auto *expansion = w.findChild<QDoubleSpinBox *>("expansionMascara");
+    REQUIRE(purpose);
+    REQUIRE(expansion);
+    CHECK(purpose->isVisibleTo(editor));
+    CHECK_FALSE(expansion->isVisibleTo(editor));
+    purpose->setCurrentIndex(purpose->findData(static_cast<int>(cam::LaserPurpose::SolderMask)));
+    emit purpose->activated(purpose->currentIndex());
+    CHECK(m->operation(m->indexOfOperation(m->operation(las).spec.id)).spec.laserPurpose == cam::LaserPurpose::SolderMask);
+    CHECK(m->operation(las).spec.name == "Láser: máscara antisoldante");
+    CHECK(expansion->isVisibleTo(editor));
+    // Sin capa de máscara, la operación da un error que lo explica; se vuelve a corrosión para el envío
+    purpose->setCurrentIndex(purpose->findData(static_cast<int>(cam::LaserPurpose::EtchResist)));
+    emit purpose->activated(purpose->currentIndex());
+    CHECK(m->operation(las).spec.name == "Láser: corrosión");
+    editor->setOperation(ref);
+    QApplication::processEvents();
+    REQUIRE(w.findChild<QDoubleSpinBox *>("agujeroLaserX"));
+    CHECK(w.findChild<QDoubleSpinBox *>("agujeroLaserX")->isVisibleTo(editor));
+    {
+        QEventLoop loop;
+        QObject::connect(ops, &OperationsPage::generationFinished, &loop, &QEventLoop::quit);
+        QTimer::singleShot(30000, &loop, &QEventLoop::quit);
+        ops->generateAll();
+        loop.exec();
+    }
+    for (int i = 0; i < m->operationCount(); ++i)
+        if (!m->operation(i).spec.isPause()) {
+            INFO(m->operation(i).spec.name);
+            REQUIRE(m->operation(i).result);
+        }
+
+    w.showTab(MainWindow::TabCnc);
+    cal->selectProbe(0);
+    cnc->setSimulationSpeed(1000);
+    cnc->setSendDialogHandler([&](SendJobDialog &dlg) {
+        dlg.checkAll();
+        dlg.acceptRisk(true);
+        return dlg.canSend();
+    });
+    double hx = 0, hy = 0;
+    REQUIRE(cnc->laserRefHoleWork(board::MachiningSide::Top, hx, hy));
+    CHECK(hx == doctest::Approx(3));
+    CHECK(hy == doctest::Approx(3));
+    int laserPauses = 0;
+    calib::EdgeResult measured;
+    cnc->setToolChangeHandler([&](ToolChangeDialog &dlg) {
+        if (dlg.hasLaserEdges()) {
+            ++laserPauses;
+            REQUIRE(dlg.hasLaserOrigin());
+            // Va solo al agujero de referencia
+            CHECK(sim->workPosition().x() == doctest::Approx(hx).epsilon(1e-3));
+            CHECK(sim->workPosition().y() == doctest::Approx(hy).epsilon(1e-3));
+            // El láser está desplazado del husillo: se centra el haz en el agujero y se fija el origen
+            dlg.jog(1.3, -0.7, 0);
+            REQUIRE(dlg.assignLaserOrigin());
+            CHECK(dlg.laserOriginSet());
+            CHECK(sim->workPosition().x() == doctest::Approx(hx).epsilon(1e-3));
+            CHECK(sim->workPosition().y() == doctest::Approx(hy).epsilon(1e-3));
+            // Bordes inferior e izquierdo marcados donde el punto sale de la placa (simulada)
+            const auto &cn = sim->cnc();
+            const double half = 0.1 / 2;   // láser de 0,1 mm
+            dlg.setLaserEdgePointsPerEdge(2);
+            for (int k = 0; k < 4; ++k) {
+                REQUIRE(dlg.goToNextLaserEdgePoint());
+                const QPointF s = dlg.nextLaserEdgeTarget();
+                const bool bottom = k < 2;
+                double mx, my;
+                cn.boardToMachine(bottom ? s.x() : -half, bottom ? -half : s.y(), mx, my);
+                cal->goTo(mx - cn.wcoX(), my - cn.wcoY());
+                REQUIRE(dlg.markLaserEdgePoint());
+            }
+            REQUIRE(dlg.laserEdgesDone());
+            measured = dlg.laserEdgeResult();
+            // Verdad: dónde está de verdad un punto de la placa en coordenadas de trabajo
+            double mx, my;
+            cn.boardToMachine(20, 10, mx, my);
+            const auto p = measured.t.apply(geo::Point(20.0, 10.0));
+            CHECK(std::hypot(p.x - (mx - cn.wcoX()), p.y - (my - cn.wcoY())) < 0.02);
+            CHECK(measured.angleDeg == doctest::Approx(0.5).epsilon(0.02));
+        }
+        dlg.raiseToToolChange();
+        dlg.goToReference();
+        dlg.setJogStep(1.0);
+        while (sim->tipGap() > 4.0)
+            dlg.jog(0, 0, -dlg.jogStep());
+        CHECK(dlg.probeZ());
+        return dlg.tryContinue();
+    });
+    REQUIRE(cnc->openSendDialog());
+    auto *sender = cnc->sender();
+    REQUIRE(QTest_wait([&] { return sender->state() == JobSender::State::Finished; }, 120000));
+    CHECK(laserPauses == 1);
+    REQUIRE(m->calibration().side(board::MachiningSide::Top).laserEdges.measured);
+    // El archivo del láser lleva su alineación propia
+    bool laserCorrected = false;
+    for (int i = 0; i < sender->fileCount(); ++i)
+        if (sender->file(i).tool.type == tools::ToolType::Laser)
+            laserCorrected = sender->file(i).text.find("alineacion del laser") != std::string::npos;
+    CHECK(laserCorrected);
+    // Se guarda con el proyecto
+    const QString path = tmp.path() + "/laser.adza";
+    REQUIRE(saveProject(path, *m, "x"));
+    auto loaded = loadProject(path);
+    REQUIRE(loaded.ok);
+    CHECK(loaded.calibration.side(board::MachiningSide::Top).laserEdges.measured);
+    CHECK(loaded.calibration.side(board::MachiningSide::Top).laserEdges.t.tx
+          == doctest::Approx(m->calibration().side(board::MachiningSide::Top).laserEdges.t.tx));
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}

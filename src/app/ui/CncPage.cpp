@@ -22,6 +22,7 @@
 #include "services/ProjectModel.h"
 
 #include <QApplication>
+#include <QDateTime>
 #include <QAbstractSpinBox>
 #include <QGuiApplication>
 #include <QKeyEvent>
@@ -1402,6 +1403,25 @@ void CncPage::stopJob()
     sender_->stop();
 }
 
+bool CncPage::laserRefHoleWork(board::MachiningSide side, double &x, double &y) const
+{
+    for (const auto &op : model_->operations()) {
+        if (!op.spec.enabled || op.spec.type != cam::OperationType::LaserRefHole)
+            continue;
+        const auto &b = model_->board();
+        geo::Point p = board::machiningTransform(b, side).apply(cam::laserRefHolePosition(op.spec, b));
+        // El agujero se taladró con el G-code corregido: su posición real lleva la alineación
+        const auto &cal = model_->calibration();
+        if (cal.settings.align != calib::AlignMethod::None)
+            if (const auto *t = calib::alignmentFor(cal, side))
+                p = t->apply(p);
+        x = p.x;
+        y = p.y;
+        return true;
+    }
+    return false;
+}
+
 bool CncPage::resumePending()
 {
     if (pendingFile_ < 0 || sender_->busy())
@@ -1436,6 +1456,8 @@ void CncPage::onFileFinished(int index)
     pendingFlipDone_ = false;
     pendingFlipFresh_ = true;
     pendingZSet_ = false;
+    pendingLaserSet_ = false;
+    pendingLaserFresh_ = true;
     if (link_ == simLink_ && sender_->file(index + 1).toolChange)
         simLink_->simulateToolChange(((index + 1) % 2) ? 1.37 : -0.84);   // otra longitud de herramienta
     continuePending();
@@ -1493,6 +1515,37 @@ void CncPage::continuePending()
                                  : QStringLiteral("referencia prevista del mapa de alturas"));
         dlg.setAutoGoToReference(true);
         dlg.setZCalibrated(pendingZSet_);
+        // Láser: origen X0 Y0 con el agujero de referencia (se va primero a él)
+        double lx, ly;
+        if (nf.tool.type == tools::ToolType::Laser) {
+            if (laserRefHoleWork(nf.side, lx, ly)) {
+                dlg.setLaserOrigin(lx, ly);
+                dlg.setLaserOriginSet(pendingLaserSet_);
+                dlg.setReferencePoint(lx, ly, QStringLiteral("agujero de referencia del láser"));
+            }
+            // Bordes marcados con el haz: al empezar la pausa se olvidan los de antes (otra placa u otro montaje)
+            const auto side = nf.side;
+            if (pendingLaserFresh_ && model_->calibration().side(side).laserEdges.measured) {
+                auto sc = model_->calibration().side(side);
+                sc.laserEdges = calib::EdgeResult();
+                sc.laserEdgeDate.clear();
+                model_->setSideCalibration(side, sc);
+            }
+            pendingLaserFresh_ = false;
+            const auto &b = model_->board();
+            const calib::EdgeResult prev = model_->calibration().side(side).laserEdges;
+            dlg.setLaserEdges(b.stockWidth, b.stockHeight, nf.tool.tipDiameter,
+                              [this, side](const calib::EdgeResult &r) {
+                                  auto sc = model_->calibration().side(side);
+                                  sc.laserEdges = r;
+                                  sc.laserEdgeDate = r.measured ? QDateTime::currentDateTime()
+                                                                      .toString(QStringLiteral("yyyy-MM-dd HH:mm"))
+                                                                      .toStdString()
+                                                                : std::string();
+                                  model_->setSideCalibration(side, sc);
+                              },
+                              prev.measured ? &prev : nullptr);
+        }
     }
     bindKeyboardCheck(dlg.keyboardCheck());
     bool go;
@@ -1503,6 +1556,9 @@ void CncPage::continuePending()
         go = dlg.exec() == QDialog::Accepted;
     }
     pendingZSet_ = pendingZSet_ || dlg.zCalibrated();
+    pendingLaserSet_ = pendingLaserSet_ || dlg.laserOriginSet();
+    if (dlg.laserOriginSet() && dlg.laserEdgesDone())
+        pendingLaserSet_ = true;
     if (!go) {
         if (dlg.postponed())
             postponed();

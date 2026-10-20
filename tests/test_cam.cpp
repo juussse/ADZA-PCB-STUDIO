@@ -4,6 +4,7 @@
 
 #include "board/Placement.h"
 #include "cam/Operation.h"
+#include "machine/GrblCommands.h"
 
 #include <cmath>
 #include <set>
@@ -393,7 +394,7 @@ TEST_CASE("Validaciones comunes")
     s3.side = board::MachiningSide::Bottom;
     CHECK_FALSE(generateOperation(s3, ctx).ok());
     // Todos los generadores registrados
-    CHECK(operationRegistry().size() == 8);   // incluidos los fiduciales   // cinco de fabricación + la pausa
+    CHECK(operationRegistry().size() == 9);   // incluidos los fiduciales   // cinco de fabricación + la pausa
     CHECK(isCompatible(OperationType::Contour, tools::ToolType::EndMill));
     CHECK_FALSE(isCompatible(OperationType::Contour, tools::ToolType::Laser));
 }
@@ -524,4 +525,80 @@ TEST_CASE("0.9.9: altura de desplazamiento propia de la operación")
     s.travelZ = 0;
     auto r0 = generateOperation(s, ctx);
     CHECK(r2.stats.estimatedSeconds < r0.stats.estimatedSeconds);
+}
+
+TEST_CASE("0.9.10: láser para máscara antisoldante: expone solo las aberturas (pads)")
+{
+    auto ctx = baseContext();
+    ctx.copperTop = {geo::rectangle(Point(20., 15.), 20, 2), geo::circle(Point(10., 15.), 1.0, 0.002),
+                     geo::circle(Point(30., 15.), 1.0, 0.002)};
+    tools::Tool laser;
+    for (const auto &t : ctx.library)
+        if (t.type == tools::ToolType::Laser)
+            laser = t;
+    auto s = spec(OperationType::LaserExpose, laser);
+    s.laserPurpose = LaserPurpose::SolderMask;
+    s.overlap = 0.3;
+    // Sin capa de máscara: error que lo explica
+    auto none = generateOperation(s, ctx);
+    CHECK_FALSE(none.ok());
+    CHECK(none.diagnostics.front().message.find("máscara") != std::string::npos);
+    // Aberturas: los dos pads redondos (la pista queda cubierta por la máscara)
+    ctx.maskTop = {geo::circle(Point(10., 15.), 1.1, 0.002), geo::circle(Point(30., 15.), 1.1, 0.002)};
+    auto r = generateOperation(s, ctx);
+    INFO((r.diagnostics.empty() ? std::string() : r.diagnostics.front().message));
+    REQUIRE(r.ok());
+    const Paths swept = sweptArea(r.toolpaths[0], 0.002);
+    const double openArea = std::fabs(geo::area(ctx.maskTop));
+    // Lo expuesto queda dentro de las aberturas y las cubre casi enteras
+    CHECK(std::fabs(geo::area(geo::subtract(swept, geo::offsetRound(ctx.maskTop, 0.003, 0.002)))) < 1e-3);
+    CHECK(std::fabs(geo::area(swept)) == doctest::Approx(openArea).epsilon(0.03));
+    // Nada sobre la pista (entre los pads)
+    CHECK(std::fabs(geo::area(geo::intersect(swept, {geo::rectangle(Point(20., 15.), 14, 2)}))) < 1e-6);
+    // Expansión: aberturas más grandes
+    s.maskExpansion = 0.1;
+    auto rx = generateOperation(s, ctx);
+    REQUIRE(rx.ok());
+    CHECK(std::fabs(geo::area(sweptArea(rx.toolpaths[0], 0.002))) > std::fabs(geo::area(swept)) + 0.5);
+    // Modo anillos no aplica: sigue rellenando las aberturas
+    s.maskExpansion = 0;
+    s.laserMode = LaserMode::Rings;
+    auto rr = generateOperation(s, ctx);
+    REQUIRE(rr.ok());
+    CHECK(std::fabs(geo::area(sweptArea(rr.toolpaths[0], 0.002))) == doctest::Approx(openArea).epsilon(0.03));
+    CHECK(std::string(laserPurposeName(LaserPurpose::SolderMask)).find("pads") != std::string::npos);
+}
+
+TEST_CASE("0.9.10: agujero de referencia del láser")
+{
+    auto ctx = baseContext();   // material 40 × 30 en (0,0)
+    ctx.outlineRegion = {geo::rectangle(Point(20., 15.), 30, 20)};
+    ctx.hasOutline = true;
+    auto s = defaultSpec(OperationType::LaserRefHole, ctx.library, board::MachiningSide::Top);
+    REQUIRE(s.hasTool);
+    CHECK(s.tool.type == tools::ToolType::Drill);
+    CHECK(s.tool.diameter == doctest::Approx(0.6));   // la broca más fina
+    auto r = generateOperation(s, ctx);
+    REQUIRE(r.ok());
+    CHECK(count(r.diagnostics, Severity::Warning) == 0);
+    REQUIRE(r.toolpaths.size() == 1);
+    REQUIRE(r.toolpaths[0].drills.size() == 1);
+    const auto &h = r.toolpaths[0].drills[0];
+    CHECK(h.pos.x == doctest::Approx(3));
+    CHECK(h.pos.y == doctest::Approx(3));
+    CHECK(h.depth == doctest::Approx(1.6 + 0.3));   // pasante
+    // Dentro de la placa: aviso
+    s.refHoleX = 20, s.refHoleY = 15;
+    auto in = generateOperation(s, ctx);
+    CHECK(in.ok());
+    CHECK(count(in.diagnostics, Severity::Warning) >= 1);
+    // Fuera del material: error
+    s.refHoleX = 50;
+    CHECK_FALSE(generateOperation(s, ctx).ok());
+    // Secuencia: debe ir antes del láser
+    auto laser = defaultSpec(OperationType::LaserExpose, ctx.library, board::MachiningSide::Top);
+    auto ref = defaultSpec(OperationType::LaserRefHole, ctx.library, board::MachiningSide::Top);
+    CHECK(checkSequence({ref, laser}).empty());
+    CHECK_FALSE(checkSequence({laser, ref}).empty());
+    CHECK(machine::grbl::setXYTo(3, 4.5) == "G10 L20 P1 X3 Y4.5");
 }

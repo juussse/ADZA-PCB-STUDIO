@@ -26,7 +26,9 @@ struct Corrections {
 };
 
 /// Correcciones activas y medidas para una cara (las no medidas no se aplican).
-Corrections correctionsFor(const ProjectCalibration &pc, board::MachiningSide side);
+/// `laser`: archivo de láser; si su cara tiene la alineación propia del láser
+/// medida, se usa esa en lugar de la general.
+Corrections correctionsFor(const ProjectCalibration &pc, board::MachiningSide side, bool laser = false);
 
 struct CorrectedProgram {
     std::string text;

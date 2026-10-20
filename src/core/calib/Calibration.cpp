@@ -363,12 +363,18 @@ EdgeResult solveEdges(const std::vector<geo::Point> &top, const std::vector<geo:
         return solveEdges(top, right, width, height, error);
     EdgeResult r;
     r.top = top, r.right = right, r.bottom = bottom, r.left = left;
+    // Hace falta al menos un borde horizontal y uno vertical; cada borde medido, con 2 puntos o más
     for (const auto *e : {&top, &right, &bottom, &left})
-        if (e->size() < 2) {
+        if (!e->empty() && e->size() < 2) {
             if (error)
                 *error = "Hacen falta al menos 2 puntos en cada borde";
             return r;
         }
+    if ((top.empty() && bottom.empty()) || (right.empty() && left.empty())) {
+        if (error)
+            *error = "Hacen falta un borde horizontal y uno vertical (al menos 2 puntos en cada uno)";
+        return r;
+    }
     // Ángulo de cada borde: horizontales (cos θ, sin θ); verticales (−sin θ, cos θ)
     auto horiz = [](const std::vector<geo::Point> &pts, double &rms) {
         Line2D l = fitLine(pts);
@@ -384,17 +390,26 @@ EdgeResult solveEdges(const std::vector<geo::Point> &top, const std::vector<geo:
         rms = l.rms;
         return std::atan2(-l.dx, l.dy);
     };
-    const double at = horiz(top, r.rmsTop), ab = horiz(bottom, r.rmsBottom);
-    const double ar = vert(right, r.rmsRight), al = vert(left, r.rmsLeft);
-    for (double a : {at, ab, ar, al})
-        if (std::fabs(a) > 0.35) {
-            if (error)
-                *error = "Los bordes medidos están demasiado girados (> 20°): revise la esquina y las medidas";
-            return r;
-        }
-    const double nt = static_cast<double>(top.size()), nb = static_cast<double>(bottom.size());
-    const double nr = static_cast<double>(right.size()), nl = static_cast<double>(left.size());
-    const double a = (at * nt + ab * nb + ar * nr + al * nl) / (nt + nb + nr + nl);
+    double sumA = 0, sumN = 0, sumH = 0, nH = 0, sumV = 0, nV = 0;
+    auto addEdge = [&](const std::vector<geo::Point> &pts, bool horizontal, double &rms) -> bool {
+        if (pts.empty())
+            return true;
+        const double a = horizontal ? horiz(pts, rms) : vert(pts, rms);
+        if (std::fabs(a) > 0.35)
+            return false;
+        const double n = static_cast<double>(pts.size());
+        sumA += a * n, sumN += n;
+        (horizontal ? sumH : sumV) += a * n;
+        (horizontal ? nH : nV) += n;
+        return true;
+    };
+    if (!addEdge(top, true, r.rmsTop) || !addEdge(bottom, true, r.rmsBottom) || !addEdge(right, false, r.rmsRight)
+        || !addEdge(left, false, r.rmsLeft)) {
+        if (error)
+            *error = "Los bordes medidos están demasiado girados (> 20°): revise la esquina y las medidas";
+        return r;
+    }
+    const double a = sumA / sumN;
     const double c = std::cos(a), s = std::sin(a);
     // Posición de cada borde en los ejes de la placa (u a lo ancho, v a lo alto)
     auto meanU = [&](const std::vector<geo::Point> &pts) {
@@ -409,24 +424,38 @@ EdgeResult solveEdges(const std::vector<geo::Point> &top, const std::vector<geo:
             m += -s * p.x + c * p.y;
         return m / pts.size();
     };
-    const double uR = meanU(right), uL = meanU(left), vT = meanV(top), vB = meanV(bottom);
-    r.measuredWidth = uR - uL;
-    r.measuredHeight = vT - vB;
-    if (r.measuredWidth <= 0 || r.measuredHeight <= 0 || std::fabs(r.measuredWidth - width) > 5
-        || std::fabs(r.measuredHeight - height) > 5) {
+    double uc, vc;
+    if (!right.empty() && !left.empty()) {
+        const double uR = meanU(right), uL = meanU(left);
+        r.measuredWidth = uR - uL;
+        uc = (uR + uL) / 2;
+    } else {
+        uc = right.empty() ? meanU(left) + width / 2 : meanU(right) - width / 2;
+    }
+    if (!top.empty() && !bottom.empty()) {
+        const double vT = meanV(top), vB = meanV(bottom);
+        r.measuredHeight = vT - vB;
+        vc = (vT + vB) / 2;
+    } else {
+        vc = top.empty() ? meanV(bottom) + height / 2 : meanV(top) - height / 2;
+    }
+    const bool badW = r.measuredWidth != 0 && (r.measuredWidth <= 0 || std::fabs(r.measuredWidth - width) > 5);
+    const bool badH = r.measuredHeight != 0 && (r.measuredHeight <= 0 || std::fabs(r.measuredHeight - height) > 5);
+    if (badW || badH) {
         if (error)
             *error = "Los bordes opuestos están a " + fmt(r.measuredWidth, 2) + " × " + fmt(r.measuredHeight, 2)
                      + " mm y la placa debería medir " + fmt(width, 2) + " × " + fmt(height, 2)
                      + " mm: revise las medidas o la medición";
         return r;
     }
-    const double uc = (uR + uL) / 2, vc = (vT + vB) / 2;
-    r.angleTopDeg = at * 180 / kPi;
-    r.angleRightDeg = ar * 180 / kPi;
+    const double aH = sumH / nH, aV = sumV / nV;
+    r.angleTopDeg = (top.empty() ? aH : horiz(top, r.rmsTop)) * 180 / kPi;
+    r.angleRightDeg = (right.empty() ? aV : vert(right, r.rmsRight)) * 180 / kPi;
     r.angleDeg = a * 180 / kPi;
-    // Escuadra: media de las dos esquinas medibles (superior derecha e inferior izquierda)
-    r.squarenessDeg = ((at - ar) + (ab - al)) / 2 * 180 / kPi;
+    // Escuadra: diferencia entre los bordes horizontales y los verticales medidos
+    r.squarenessDeg = (aH - aV) * 180 / kPi;
     r.center = {c * uc - s * vc, s * uc + c * vc};
+    const double uR = uc + width / 2, vT = vc + height / 2;
     r.corner = {c * uR - s * vT, s * uR + c * vT};
     // real = centro_real + R·(p − (W/2, H/2))
     r.t.angleRad = a;

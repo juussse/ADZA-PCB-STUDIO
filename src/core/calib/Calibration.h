@@ -164,7 +164,7 @@ struct EdgeResult {
     double rmsTop = 0, rmsRight = 0, rmsBottom = 0, rmsLeft = 0;
     /// Con los cuatro bordes: tamaño real medido entre bordes opuestos (0 = sin medir).
     double measuredWidth = 0, measuredHeight = 0;
-    bool fourEdges() const { return !bottom.empty() && !left.empty(); }
+    bool fourEdges() const { return !top.empty() && !right.empty() && !bottom.empty() && !left.empty(); }
     geo::Point corner;                      ///< esquina superior derecha real
     geo::Point center;                      ///< centro real de la placa
     Rigid2D t;                              ///< nominal (placa en [0,W]×[0,H]) → real
@@ -173,9 +173,11 @@ struct EdgeResult {
 /// Calcula giro, esquina y centro a partir de los puntos de los dos bordes.
 EdgeResult solveEdges(const std::vector<geo::Point> &top, const std::vector<geo::Point> &right, double width,
                       double height, std::string *error = nullptr);
-/// Con los cuatro bordes: giro medio de las cuatro rectas y centro a medio camino
-/// entre los bordes opuestos. El diseño queda centrado en la placa real aunque
-/// esta mida algo distinto de lo indicado (en doble cara, las dos caras casan).
+/// Con los bordes que haya (al menos uno horizontal y uno vertical): giro medio de
+/// sus rectas; con dos opuestos, centro a medio camino entre ellos (el diseño queda
+/// centrado en la placa real aunque mida algo distinto de lo indicado); con uno
+/// solo, la placa se ancla a ese borde. Sirve también para el láser (inferior e
+/// izquierdo, marcados a mano).
 EdgeResult solveEdges(const std::vector<geo::Point> &top, const std::vector<geo::Point> &right,
                       const std::vector<geo::Point> &bottom, const std::vector<geo::Point> &left, double width,
                       double height, std::string *error = nullptr);
@@ -194,6 +196,11 @@ struct SideCalibration {
     EdgeSettings edgeSettings;
     EdgeResult edges;
     std::string edgeDate;
+    /// Alineación propia del láser: bordes inferior e izquierdo marcados a mano con
+    /// el haz (el láser suele estar desplazado del husillo). Si está medida, se
+    /// aplica a los archivos de láser de esta cara en lugar de la alineación general.
+    EdgeResult laserEdges;
+    std::string laserEdgeDate;
 };
 
 enum class AlignMethod { None, Fiducials, Edges };

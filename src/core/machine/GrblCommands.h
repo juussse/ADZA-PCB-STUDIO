@@ -25,6 +25,9 @@ std::string setXYZero();
 /// Cero de trabajo en los ejes indicados en la posición actual (G10 L20 P1 …0).
 std::string setAxesZero(bool x, bool y, bool z);
 
+/// Fija X Y del sistema de trabajo G54 de modo que la posición actual valga (x, y).
+std::string setXYTo(double x, double y);
+
 /// Fija Z del sistema de trabajo G54 de modo que la posición actual valga `z`.
 std::string setZ(double z);
 

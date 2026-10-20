@@ -80,6 +80,7 @@ QColor operationColor(cam::OperationType t)
     case cam::OperationType::LaserExpose: return QColor(170, 255, 90);
     case cam::OperationType::Pause: return QColor(255, 170, 40);
     case cam::OperationType::Fiducials: return QColor(255, 90, 90);
+    case cam::OperationType::LaserRefHole: return QColor(255, 140, 200);
     }
     return Qt::white;
 }
@@ -95,6 +96,7 @@ QColor operationAccent(cam::OperationType t)
     case cam::OperationType::LaserExpose: return QColor(0xD9, 0x6C, 0x9A);
     case cam::OperationType::Pause: return QColor(0x8A, 0x94, 0xA6);
     case cam::OperationType::Fiducials: return QColor(0x9C, 0x7B, 0xD6);
+    case cam::OperationType::LaserRefHole: return QColor(0xC0, 0x6C, 0xD9);
     }
     return QColor(0x8A, 0x94, 0xA6);
 }
@@ -107,9 +109,10 @@ QString operationDescription(cam::OperationType t)
     case cam::OperationType::Drilling: return QStringLiteral("Agujeros con las brocas de la biblioteca");
     case cam::OperationType::Contour: return QStringLiteral("Recorta la placa, con pestañas de sujeción");
     case cam::OperationType::WorkAreaCut: return QStringLiteral("Recorta el área de trabajo de una placa grande");
-    case cam::OperationType::LaserExpose: return QStringLiteral("Expone la resina para la corrosión");
+    case cam::OperationType::LaserExpose: return QStringLiteral("Resina para la corrosión o pads de la máscara");
     case cam::OperationType::Pause: return QStringLiteral("Detiene el programa (M0) tras la seleccionada");
     case cam::OperationType::Fiducials: return QStringLiteral("Marcas para alinear la segunda cara");
+    case cam::OperationType::LaserRefHole: return QStringLiteral("Agujero fino para fijar el origen del láser");
     }
     return {};
 }

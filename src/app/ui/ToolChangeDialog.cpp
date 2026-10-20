@@ -16,8 +16,11 @@
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QTabWidget>
 #include <QVBoxLayout>
+
+#include <cmath>
 
 namespace adza::app {
 
@@ -40,8 +43,16 @@ ToolChangeDialog::ToolChangeDialog(const cam::GcodeFile &next, const machine::Ma
 {
     setWindowTitle(QStringLiteral("Pausa: archivo %1 de %2").arg(next.index + 1).arg(next.count));
     setModal(true);
-    resize(720, 640);
-    auto *v = new QVBoxLayout(this);
+    resize(760, 720);
+    // El contenido va en una zona desplazable (con el láser hay más pasos); los botones, siempre visibles
+    auto *outer = new QVBoxLayout(this);
+    auto *scroll = new QScrollArea;
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    auto *body = new QWidget;
+    scroll->setWidget(body);
+    outer->addWidget(scroll, 1);
+    auto *v = new QVBoxLayout(body);
 
     QString what = QString::fromStdString(next.beforeRunning).toHtmlEscaped();
     if (what.isEmpty())
@@ -141,6 +152,78 @@ ToolChangeDialog::ToolChangeDialog(const cam::GcodeFile &next, const machine::Ma
     ml->addLayout(mf, 1);
     v->addWidget(gMove);
 
+    // --- Láser: alineación (agujero de referencia o bordes marcados con el haz) ------
+    laserBox_ = new QGroupBox(QStringLiteral("Alineación del láser"));
+    laserBox_->setObjectName(QStringLiteral("origenLaser"));
+    auto *ll = new QVBoxLayout(laserBox_);
+    laserTabs_ = new QTabWidget;
+    laserTabs_->setObjectName(QStringLiteral("metodosLaser"));
+    ll->addWidget(laserTabs_);
+    // Agujero de referencia
+    laserHoleTab_ = new QWidget;
+    {
+        auto *hl = new QVBoxLayout(laserHoleTab_);
+        laserInfo_ = new QLabel;
+        laserInfo_->setWordWrap(true);
+        laserInfo_->setTextFormat(Qt::RichText);
+        hl->addWidget(laserInfo_);
+        auto *bLaser = new QPushButton(QStringLiteral("Fijar el origen del láser aquí"));
+        bLaser->setObjectName(QStringLiteral("fijarOrigenLaser"));
+        bLaser->setToolTip(QStringLiteral("La posición actual pasa a ser la del agujero de referencia (G10 L20 P1 X Y): "
+                                          "el G-code del láser queda alineado con lo ya mecanizado."));
+        connect(bLaser, &QPushButton::clicked, this, &ToolChangeDialog::assignLaserOrigin);
+        machineButtons_ << bLaser;
+        hl->addWidget(bLaser);
+        hl->addStretch();
+    }
+    // Bordes inferior e izquierdo, marcados a mano con el haz
+    laserEdgeTab_ = new QWidget;
+    {
+        auto *el = new QVBoxLayout(laserEdgeTab_);
+        auto *help = new QLabel(QStringLiteral(
+            "Como la medición de bordes, pero con el láser y a mano: mueva el láser (con su puntero o a la potencia "
+            "mínima de enfoque) hacia fuera de la placa hasta que el punto <b>deje de estar sobre ella</b> y pulse "
+            "«Marcar punto». «Ir al siguiente» acerca la máquina al siguiente punto sugerido. Primero el borde "
+            "<b>inferior</b> (hacia Y−) y después el <b>izquierdo</b> (hacia X−). <b>Use gafas de protección.</b>"));
+        help->setWordWrap(true);
+        help->setTextFormat(Qt::RichText);
+        el->addWidget(help);
+        auto *row = new QHBoxLayout;
+        edgeCount_ = new QComboBox;
+        edgeCount_->setObjectName(QStringLiteral("puntosBordeLaser"));
+        for (int n : {2, 3, 4})
+            edgeCount_->addItem(QStringLiteral("%1 puntos por borde").arg(n), n);
+        connect(edgeCount_, &QComboBox::currentIndexChanged, this, [this] { clearLaserEdges(); });
+        edgeSpot_ = new QCheckBox;
+        edgeSpot_->setObjectName(QStringLiteral("compensarPuntoLaser"));
+        edgeSpot_->setChecked(true);
+        row->addWidget(edgeCount_);
+        row->addWidget(edgeSpot_, 1);
+        el->addLayout(row);
+        edgeState_ = new QLabel;
+        edgeState_->setObjectName(QStringLiteral("estadoBordesLaser"));
+        edgeState_->setWordWrap(true);
+        edgeState_->setTextFormat(Qt::RichText);
+        el->addWidget(edgeState_);
+        auto *br = new QHBoxLayout;
+        auto *bNext = new QPushButton(QStringLiteral("Ir al siguiente punto"));
+        bNext->setObjectName(QStringLiteral("irSiguienteLaser"));
+        connect(bNext, &QPushButton::clicked, this, &ToolChangeDialog::goToNextLaserEdgePoint);
+        auto *bMark = new QPushButton(QStringLiteral("Marcar punto"));
+        bMark->setObjectName(QStringLiteral("marcarPuntoLaser"));
+        connect(bMark, &QPushButton::clicked, this, &ToolChangeDialog::markLaserEdgePoint);
+        auto *bRedo = new QPushButton(QStringLiteral("Empezar de nuevo"));
+        connect(bRedo, &QPushButton::clicked, this, &ToolChangeDialog::clearLaserEdges);
+        machineButtons_ << bNext << bMark;
+        br->addWidget(bNext);
+        br->addWidget(bMark);
+        br->addWidget(bRedo);
+        el->addLayout(br);
+        el->addStretch();
+    }
+    laserBox_->setVisible(false);
+    v->addWidget(laserBox_);
+
     // --- 2. Fijar el cero Z ------------------------------------------------------
     auto *gZ = new QGroupBox(next.recalibrateZ ? QStringLiteral("2. Volver a fijar el cero Z (obligatorio: herramienta nueva)")
                                                : QStringLiteral("2. Fijar el cero Z (si hace falta)"));
@@ -228,7 +311,7 @@ ToolChangeDialog::ToolChangeDialog(const cam::GcodeFile &next, const machine::Ma
     bar->addStretch();
     bar->addWidget(later);
     bar->addWidget(cont);
-    v->addLayout(bar);
+    outer->addLayout(bar);
     connect(later, &QPushButton::clicked, this, &ToolChangeDialog::closeLater);
     connect(stop, &QPushButton::clicked, this, [this] {
         if (popup::question(this, QStringLiteral("Detener el trabajo"),
@@ -393,6 +476,210 @@ void ToolChangeDialog::reject()
     QDialog::reject();
 }
 
+void ToolChangeDialog::setLaserOrigin(double x, double y)
+{
+    hasLaser_ = true;
+    laserX_ = x;
+    laserY_ = y;
+    laserBox_->setVisible(true);
+    if (laserTabs_->indexOf(laserHoleTab_) < 0)
+        laserTabs_->insertTab(0, laserHoleTab_, QStringLiteral("Agujero de referencia"));
+    laserTabs_->setCurrentWidget(laserHoleTab_);
+    setLaserOriginSet(laserSet_);
+}
+
+void ToolChangeDialog::setLaserOriginSet(bool on)
+{
+    laserSet_ = on;
+    if (!laserInfo_)
+        return;
+    laserInfo_->setText(
+        QStringLiteral("El agujero de referencia está en <b>X %1 Y %2</b>. 1) Con el láser montado, muévalo (botones o "
+                       "teclado) hasta que el haz, a la potencia mínima de enfoque o con su puntero, pase a través del "
+                       "agujero. 2) Pulse «Fijar el origen del láser aquí»: esa posición pasa a ser la del agujero. "
+                       "<b>Use gafas de protección para su láser.</b>%3")
+            .arg(laserX_, 0, 'f', 2)
+            .arg(laserY_, 0, 'f', 2)
+            .arg(on ? QStringLiteral("<br><span style='color:#1e8449'><b>Origen del láser fijado.</b></span>")
+                    : QString()));
+}
+
+bool ToolChangeDialog::assignLaserOrigin()
+{
+    if (!hasLaser_ || !link_ || !link_->isConnected())
+        return false;
+    const QVector3D p = link_->workPosition();
+    if (!popup::question(this, QStringLiteral("Origen del láser"),
+                         QStringLiteral("¿El haz del láser atraviesa el agujero de referencia? La posición actual "
+                                        "(X %1 Y %2) pasará a ser X %3 Y %4 (desplazamiento de %5 mm).")
+                             .arg(p.x(), 0, 'f', 3)
+                             .arg(p.y(), 0, 'f', 3)
+                             .arg(laserX_, 0, 'f', 3)
+                             .arg(laserY_, 0, 'f', 3)
+                             .arg(std::hypot(p.x() - laserX_, p.y() - laserY_), 0, 'f', 2),
+                         false, true))
+        return false;
+    bool ok = false;
+    sendAll({machine::grbl::setXYTo(laserX_, laserY_)}, &ok);
+    if (!ok) {
+        popup::warning(this, QStringLiteral("Origen del láser"), lastReply_);
+        return false;
+    }
+    log(QStringLiteral("** Origen del láser fijado en el agujero de referencia (X %1 Y %2)").arg(laserX_, 0, 'f', 3).arg(laserY_, 0, 'f', 3));
+    setLaserOriginSet(true);
+    // Unos bordes marcados antes se midieron con el origen anterior: ya no valen
+    if (edgesDone_) {
+        clearLaserEdges();
+        log(QStringLiteral("** Los bordes del láser marcados antes se descartan (el origen cambió)."));
+    }
+    return true;
+}
+
+void ToolChangeDialog::setLaserEdges(double width, double height, double spot,
+                                     std::function<void(const calib::EdgeResult &)> onMeasured,
+                                     const calib::EdgeResult *previous)
+{
+    hasLaserEdges_ = true;
+    boardW_ = width;
+    boardH_ = height;
+    spot_ = std::max(0.0, spot);
+    onEdges_ = std::move(onMeasured);
+    laserBox_->setVisible(true);
+    if (laserTabs_->indexOf(laserEdgeTab_) < 0)
+        laserTabs_->addTab(laserEdgeTab_, QStringLiteral("Bordes inferior e izquierdo"));
+    if (laserTabs_->indexOf(laserHoleTab_) < 0)
+        laserTabs_->setCurrentWidget(laserEdgeTab_);
+    edgeSpot_->setText(QStringLiteral("Compensar el radio del punto (%1 mm)").arg(spot_ / 2, 0, 'f', 3));
+    bottomPts_.clear();
+    leftPts_.clear();
+    edgesDone_ = previous && previous->measured;
+    if (edgesDone_) {
+        edgeResult_ = *previous;
+        bottomPts_ = previous->bottom;
+        leftPts_ = previous->left;
+    }
+    refreshLaserEdges();
+}
+
+int ToolChangeDialog::laserEdgePointsPerEdge() const
+{
+    return edgeCount_->currentData().toInt();
+}
+
+void ToolChangeDialog::setLaserEdgePointsPerEdge(int n)
+{
+    const int i = edgeCount_->findData(n);
+    if (i >= 0)
+        edgeCount_->setCurrentIndex(i);
+}
+
+QPointF ToolChangeDialog::nextLaserEdgeTarget() const
+{
+    const int n = laserEdgePointsPerEdge();
+    // Puntos sugeridos 3 mm dentro de la placa, repartidos por el centro de cada borde
+    if (static_cast<int>(bottomPts_.size()) < n) {
+        const int k = static_cast<int>(bottomPts_.size());
+        return {boardW_ * (k + 1) / (n + 1), 3.0};
+    }
+    const int k = std::min(static_cast<int>(leftPts_.size()), n - 1);
+    return {3.0, boardH_ * (k + 1) / (n + 1)};
+}
+
+bool ToolChangeDialog::goToNextLaserEdgePoint()
+{
+    if (!hasLaserEdges_ || !link_ || !link_->isConnected() || edgesDone_)
+        return false;
+    const QPointF p = nextLaserEdgeTarget();
+    const double safe = std::max(machine_.safeZ, 3.0);
+    bool ok = true;
+    if (link_->workPosition().z() < safe - 1e-3)
+        sendAll({machine::grbl::jogToZ(safe, machine_.maxFeedZ)}, &ok);
+    if (ok)
+        sendAll({machine::grbl::jogToXY(p.x(), p.y(), machine_.maxFeedXY)}, &ok);
+    return ok;
+}
+
+bool ToolChangeDialog::markLaserEdgePoint()
+{
+    if (!hasLaserEdges_ || !link_ || !link_->isConnected() || edgesDone_)
+        return false;
+    const int n = laserEdgePointsPerEdge();
+    const QVector3D p = link_->workPosition();
+    // El punto ya no está sobre la placa: su centro queda medio punto fuera del borde
+    const double half = edgeSpot_->isChecked() ? spot_ / 2 : 0.0;
+    if (static_cast<int>(bottomPts_.size()) < n)
+        bottomPts_.push_back(geo::Point(double(p.x()), p.y() + half));
+    else if (static_cast<int>(leftPts_.size()) < n)
+        leftPts_.push_back(geo::Point(p.x() + half, double(p.y())));
+    else
+        return false;
+    log(QStringLiteral("** Borde del láser: punto X %1 Y %2").arg(p.x(), 0, 'f', 3).arg(p.y(), 0, 'f', 3));
+    if (static_cast<int>(bottomPts_.size()) == n && static_cast<int>(leftPts_.size()) == n) {
+        std::string err;
+        const calib::EdgeResult r = calib::solveEdges({}, {}, bottomPts_, leftPts_, boardW_, boardH_, &err);
+        if (!r.measured) {
+            popup::warning(this, QStringLiteral("Bordes del láser"),
+                           QString::fromStdString(err) + QStringLiteral("\n\nSe borran los puntos: vuelva a marcarlos."));
+            clearLaserEdges();
+            return false;
+        }
+        edgeResult_ = r;
+        edgesDone_ = true;
+        if (onEdges_)
+            onEdges_(r);
+        log(QStringLiteral("** Alineación del láser: giro %1°, desplazamiento X %2 Y %3")
+                .arg(r.t.angleDeg(), 0, 'f', 3)
+                .arg(r.t.tx, 0, 'f', 3)
+                .arg(r.t.ty, 0, 'f', 3));
+    }
+    refreshLaserEdges();
+    return true;
+}
+
+void ToolChangeDialog::clearLaserEdges()
+{
+    const bool was = edgesDone_;
+    bottomPts_.clear();
+    leftPts_.clear();
+    edgesDone_ = false;
+    edgeResult_ = calib::EdgeResult();
+    if (was && onEdges_)
+        onEdges_(edgeResult_);   // la alineación del láser deja de aplicarse
+    refreshLaserEdges();
+}
+
+void ToolChangeDialog::refreshLaserEdges()
+{
+    if (!edgeState_)
+        return;
+    const int n = laserEdgePointsPerEdge();
+    QString txt;
+    if (edgesDone_) {
+        const auto &r = edgeResult_;
+        txt = QStringLiteral("<span style='color:#1e8449'><b>Alineación del láser medida:</b> giro %1°, desplazamiento "
+                             "X %2 Y %3 mm.</span> Se aplica a los archivos de láser de esta cara.")
+                  .arg(r.t.angleDeg(), 0, 'f', 3)
+                  .arg(r.t.tx, 0, 'f', 3)
+                  .arg(r.t.ty, 0, 'f', 3);
+        if (std::fabs(r.squarenessDeg) > 0.3)
+            txt += QStringLiteral(" <span style='color:#d35400'>Los dos bordes forman %1°: revise los puntos.</span>")
+                       .arg(90 + r.squarenessDeg, 0, 'f', 2);
+    } else {
+        const bool bottom = static_cast<int>(bottomPts_.size()) < n;
+        const int k = bottom ? static_cast<int>(bottomPts_.size()) : static_cast<int>(leftPts_.size());
+        const QPointF s = nextLaserEdgeTarget();
+        txt = QStringLiteral("Siguiente: borde <b>%1</b>, punto %2 de %3 (sugerido X %4 Y %5; muévase hacia %6 hasta "
+                             "que el punto salga de la placa).")
+                  .arg(bottom ? QStringLiteral("inferior") : QStringLiteral("izquierdo"))
+                  .arg(k + 1)
+                  .arg(n)
+                  .arg(s.x(), 0, 'f', 1)
+                  .arg(s.y(), 0, 'f', 1)
+                  .arg(bottom ? QStringLiteral("Y−") : QStringLiteral("X−"));
+    }
+    edgeState_->setText(txt);
+}
+
 void ToolChangeDialog::setZCalibrated(bool on)
 {
     zSet_ = on;
@@ -440,6 +727,13 @@ void ToolChangeDialog::showEvent(QShowEvent *e)
 
 bool ToolChangeDialog::tryContinue()
 {
+    if ((hasLaser_ || hasLaserEdges_) && !laserSet_ && !edgesDone_
+        && !popup::question(this, QStringLiteral("Origen del láser"),
+                            QStringLiteral("No ha alineado el láser (agujero de referencia o bordes). Si el láser "
+                                           "está desplazado respecto al husillo, la exposición saldrá corrida. "
+                                           "¿Continuar igualmente?"),
+                            false, false))
+        return false;
     if (next_.recalibrateZ && !zSet_) {
         const QString how = link_ && link_->isConnected()
                                 ? QStringLiteral("No ha vuelto a fijar el cero Z con la herramienta nueva.")

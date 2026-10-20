@@ -12,7 +12,7 @@ namespace adza::calib {
 
 using gcode::formatNumber;
 
-Corrections correctionsFor(const ProjectCalibration &pc, board::MachiningSide side)
+Corrections correctionsFor(const ProjectCalibration &pc, board::MachiningSide side, bool laser)
 {
     Corrections c;
     const SideCalibration &s = pc.side(side);
@@ -25,6 +25,17 @@ Corrections correctionsFor(const ProjectCalibration &pc, board::MachiningSide si
              + formatNumber(s.heightMap.refX, 2) + " Y" + formatNumber(s.heightMap.refY, 2);
     }
     bool shared = false;
+    if (laser && s.laserEdges.measured) {
+        // Láser con su propia alineación (bordes marcados con el haz)
+        const Rigid2D &l = s.laserEdges.t;
+        c.align = true;
+        c.rigid = l;
+        d += std::string(d.empty() ? "" : "; ") + "alineacion del laser (bordes inferior e izquierdo): giro "
+             + formatNumber(l.angleDeg(), 4) + " grados, desplazamiento X" + formatNumber(l.tx, 3) + " Y"
+             + formatNumber(l.ty, 3);
+        c.description = d;
+        return c;
+    }
     const Rigid2D *t = alignmentFor(pc, side, &shared);
     if (t) {
         c.align = true;

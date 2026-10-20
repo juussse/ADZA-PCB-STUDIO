@@ -70,7 +70,7 @@ QIcon swatch(const QColor &c)
 
 const OperationType kTypes[] = {OperationType::WorkAreaCut, OperationType::Isolation, OperationType::Clearing, OperationType::Drilling,
                                 OperationType::Contour, OperationType::LaserExpose,
-                                OperationType::Fiducials};   // la pausa va aparte
+                                OperationType::Fiducials, OperationType::LaserRefHole};   // la pausa va aparte
 
 } // namespace
 
@@ -146,6 +146,7 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
         {OperationType::Drilling, QStringLiteral("drill")},      {OperationType::Contour, QStringLiteral("contour")},
         {OperationType::WorkAreaCut, QStringLiteral("contour")},
         {OperationType::LaserExpose, QStringLiteral("laser")},   {OperationType::Fiducials, QStringLiteral("fiducial")},
+        {OperationType::LaserRefHole, QStringLiteral("target")},
         {OperationType::Pause, QStringLiteral("pause")}};
     for (OperationType t : kTypes)
         addEntry(t, typeIcons.value(t), QString::fromUtf8(cam::operationTypeName(t)),

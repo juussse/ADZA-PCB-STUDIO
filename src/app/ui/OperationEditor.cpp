@@ -120,6 +120,23 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
     tabHeight_ = spin(0.05, 5, 2, QStringLiteral(" mm"), QStringLiteral("Material que queda en la pestaña."));
     cornerRadius_ = spin(0, 50, 2, QStringLiteral(" mm"), QStringLiteral("Radio de las esquinas del área de trabajo (0 = esquinas vivas). Útil para la electrodeposición, que acumula metal en las esquinas vivas."));
     cornerRadius_->setObjectName(QStringLiteral("radioEsquinas"));
+    laserPurpose_ = new QComboBox;
+    laserPurpose_->setObjectName(QStringLiteral("propositoLaser"));
+    laserPurpose_->addItem(QStringLiteral("Corrosión: exponer la resina"), static_cast<int>(cam::LaserPurpose::EtchResist));
+    laserPurpose_->addItem(QStringLiteral("Máscara antisoldante: exponer los pads"),
+                           static_cast<int>(cam::LaserPurpose::SolderMask));
+    laserPurpose_->setToolTip(QStringLiteral(
+        "Corrosión: retira la pintura o resina donde el cobre se corroerá.\n"
+        "Máscara antisoldante: con la máscara ya aplicada y curada, la retira sobre los pads (las aberturas de la\n"
+        "capa de máscara del diseño) para poder soldar."));
+    maskExpansion_ = spin(-1, 1, 3, QStringLiteral(" mm"),
+                          QStringLiteral("Agranda (+) o reduce (−) las aberturas de la máscara del diseño. 0 = tal cual."));
+    maskExpansion_->setSingleStep(0.01);
+    maskExpansion_->setObjectName(QStringLiteral("expansionMascara"));
+    refHoleX_ = spin(0, 1000, 2, QStringLiteral(" mm"), QStringLiteral("Distancia desde el borde izquierdo del material."));
+    refHoleY_ = spin(0, 1000, 2, QStringLiteral(" mm"), QStringLiteral("Distancia desde el borde inferior del material."));
+    refHoleX_->setObjectName(QStringLiteral("agujeroLaserX"));
+    refHoleY_->setObjectName(QStringLiteral("agujeroLaserY"));
     laserMode_ = new QComboBox;
     laserMode_->addItem(QStringLiteral("Relleno: exponer toda la zona a corroer"), static_cast<int>(cam::LaserMode::Fill));
     laserMode_->addItem(QStringLiteral("Anillos: solo alrededor del cobre"), static_cast<int>(cam::LaserMode::Rings));
@@ -199,10 +216,15 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
     addRow(sTabs, QStringLiteral("Pestañas"), tabCount_);
     addRow(sTabs, QStringLiteral("Ancho de pestaña"), tabWidth_);
     addRow(sTabs, QStringLiteral("Alto de pestaña"), tabHeight_);
+    const int sRef = section(QStringLiteral("Agujero de referencia"));
+    addRow(sRef, QStringLiteral("X desde el borde izquierdo"), refHoleX_);
+    addRow(sRef, QStringLiteral("Y desde el borde inferior"), refHoleY_);
     const int sMoves = section(QStringLiteral("Desplazamientos"));
     addRow(sMoves, QStringLiteral("Altura de desplazamiento"), travelZ_);
     addRow(sMoves, QStringLiteral("Enlazar tramos"), linkPaths_);
     const int sLaser = section(QStringLiteral("Láser"));
+    addRow(sLaser, QStringLiteral("Uso"), laserPurpose_);
+    addRow(sLaser, QStringLiteral("Expansión de las aberturas"), maskExpansion_);
     addRow(sLaser, QStringLiteral("Modo"), laserMode_);
     addRow(sLaser, QStringLiteral("Anillos"), rings_);
     addRow(sLaser, QStringLiteral("Ángulo de relleno"), hatch_);
@@ -227,7 +249,7 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
     connect(pauseMsg_, &QLineEdit::editingFinished, this, changed);
     for (auto *c : {automatic_, recal_})
         connect(c, &QCheckBox::toggled, this, changed);
-    for (auto *c : {side_, tool_, boundary_, contourSide_, laserMode_})
+    for (auto *c : {side_, tool_, boundary_, contourSide_, laserMode_, laserPurpose_})
         connect(c, &QComboBox::activated, this, changed);
     for (auto *s : {depth_, overlap_, clearance_, drillTol_, breakthrough_, tabWidth_, tabHeight_, hatch_, cornerRadius_})
         connect(s, &QDoubleSpinBox::valueChanged, this, changed);
@@ -243,6 +265,8 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
     for (auto *c : {plated_, nonPlated_, invert_, linkPaths_})
         connect(c, &QCheckBox::toggled, this, changed);
     connect(travelZ_, &QDoubleSpinBox::valueChanged, this, changed);
+    for (auto *s : {maskExpansion_, refHoleX_, refHoleY_})
+        connect(s, &QDoubleSpinBox::valueChanged, this, changed);
     connect(model_, &ProjectModel::operationsChanged, this, [this] {
         const int i = model_->indexOfOperation(id_);
         if (i < 0)
@@ -347,6 +371,10 @@ void OperationEditor::populate()
     travelZ_->setValue(s.travelZ);
     linkPaths_->setChecked(s.linkPaths);
     laserMode_->setCurrentIndex(laserMode_->findData(static_cast<int>(s.laserMode)));
+    laserPurpose_->setCurrentIndex(laserPurpose_->findData(static_cast<int>(s.laserPurpose)));
+    maskExpansion_->setValue(s.maskExpansion);
+    refHoleX_->setValue(s.refHoleX);
+    refHoleY_->setValue(s.refHoleY);
     rings_->setValue(s.laserRings);
     hatch_->setValue(s.hatchAngleDeg);
     invert_->setChecked(s.laserInvert);
@@ -372,7 +400,8 @@ void OperationEditor::updateRows()
     const auto &s = model_->operation(index_).spec;
     const bool iso = s.type == OperationType::Isolation, clr = s.type == OperationType::Clearing,
                drl = s.type == OperationType::Drilling, cnt = s.type == OperationType::Contour, wac = s.type == OperationType::WorkAreaCut,
-               las = s.type == OperationType::LaserExpose, pau = s.isPause(), fid = s.type == OperationType::Fiducials;
+               las = s.type == OperationType::LaserExpose, pau = s.isPause(), fid = s.type == OperationType::Fiducials,
+               ref = s.type == OperationType::LaserRefHole, mask = las && s.laserPurpose == cam::LaserPurpose::SolderMask;
     const QHash<QWidget *, bool> vis = {
         {side_, !pau},
         {tool_, !pau},
@@ -388,7 +417,7 @@ void OperationEditor::updateRows()
         {boundary_, clr},
         {drillTol_, drl || fid},
         {fiducials_, fid},
-        {breakthrough_, drl || cnt || wac || fid},
+        {breakthrough_, drl || cnt || wac || fid || ref},
         {plated_, drl},
         {nonPlated_, drl},
         {contourSide_, cnt},
@@ -396,10 +425,14 @@ void OperationEditor::updateRows()
         {tabCount_, cnt || wac},
         {tabWidth_, cnt || wac},
         {tabHeight_, cnt || wac},
-        {laserMode_, las},
-        {rings_, las && s.laserMode == cam::LaserMode::Rings},
-        {hatch_, las && s.laserMode == cam::LaserMode::Fill},
-        {invert_, las && s.laserMode == cam::LaserMode::Fill},
+        {laserPurpose_, las},
+        {maskExpansion_, las && mask},
+        {laserMode_, las && !mask},
+        {rings_, las && !mask && s.laserMode == cam::LaserMode::Rings},
+        {hatch_, las && (mask || s.laserMode == cam::LaserMode::Fill)},
+        {invert_, las && !mask && s.laserMode == cam::LaserMode::Fill},
+        {refHoleX_, ref},
+        {refHoleY_, ref},
         {travelZ_, !pau && !las && s.hasTool},
         {linkPaths_, iso || clr},
         {feedXY_, !pau && s.hasTool},
@@ -578,12 +611,24 @@ void OperationEditor::updateWidthInfo()
             txt = QStringLiteral("La fresa se usa para los agujeros sin broca exacta y para las ranuras");
             break;
         case OperationType::LaserExpose:
-            txt = QStringLiteral("Punto de %1 mm, potencia %2 %, %3 repetición(es). Solo retira la capa protectora: "
-                                 "el cobre se elimina después por corrosión.")
+            txt = QStringLiteral("Punto de %1 mm, potencia %2 %, %3 repetición(es). %4")
                       .arg(s.tool.tipDiameter, 0, 'f', 3)
                       .arg(s.tool.laserPower, 0, 'f', 0)
-                      .arg(s.tool.laserPasses);
+                      .arg(s.tool.laserPasses)
+                      .arg(s.laserPurpose == cam::LaserPurpose::SolderMask
+                               ? QStringLiteral("Retira la máscara antisoldante sobre los pads (aberturas de la capa de "
+                                                "máscara). Ajuste la potencia para no dañar el cobre.")
+                               : QStringLiteral("Solo retira la capa protectora: el cobre se elimina después por corrosión."));
             break;
+        case OperationType::LaserRefHole: {
+            const auto p = cam::laserRefHolePosition(s, model_->board());
+            txt = QStringLiteral("Agujero pasante de %1 mm en X %2, Y %3. Al montar el láser, céntrelo en el agujero y "
+                                 "fije el origen en la pausa.")
+                      .arg(s.tool.diameter, 0, 'f', 2)
+                      .arg(p.x, 0, 'f', 2)
+                      .arg(p.y, 0, 'f', 2);
+            break;
+        }
         case OperationType::Fiducials: {
             const auto &f = model_->calibration().fiducials;
             txt = QStringLiteral("%1 fiducial(es) %2 de Ø %3 mm (se definen en la sección «Fiduciales»)")
@@ -661,6 +706,21 @@ void OperationEditor::collect()
     s.travelZ = travelZ_->value();
     s.linkPaths = linkPaths_->isChecked();
     s.laserMode = static_cast<cam::LaserMode>(laserMode_->currentData().toInt());
+    {
+        const auto purpose = static_cast<cam::LaserPurpose>(laserPurpose_->currentData().toInt());
+        if (s.type == OperationType::LaserExpose && purpose != s.laserPurpose) {
+            // Nombre automático según el uso (si no lo cambió el usuario)
+            static const QStringList autoNames = {QStringLiteral("Exposición láser"), QStringLiteral("Láser: corrosión"),
+                                                  QStringLiteral("Láser: máscara antisoldante"),
+                                                  QStringLiteral("Láser: exponer para corrosión")};
+            if (autoNames.contains(QString::fromStdString(s.name)))
+                s.name = purpose == cam::LaserPurpose::SolderMask ? "Láser: máscara antisoldante" : "Láser: corrosión";
+        }
+        s.laserPurpose = purpose;
+    }
+    s.maskExpansion = maskExpansion_->value();
+    s.refHoleX = refHoleX_->value();
+    s.refHoleY = refHoleY_->value();
     s.laserRings = rings_->value();
     s.hatchAngleDeg = hatch_->value();
     s.laserInvert = invert_->isChecked();

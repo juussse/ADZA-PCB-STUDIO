@@ -42,6 +42,11 @@ std::string jogToZ(double z, double feed)
     return "$J=G90 G21 Z" + num(z) + " F" + num(std::max(1.0, feed));
 }
 
+std::string setXYTo(double x, double y)
+{
+    return "G10 L20 P1 X" + num(x) + " Y" + num(y);
+}
+
 std::string jogToXY(double x, double y, double feed)
 {
     return "$J=G90 G21 X" + num(x) + " Y" + num(y) + " F" + num(std::max(1.0, feed));

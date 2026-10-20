@@ -133,6 +133,9 @@ public:
     int pendingFile() const { return pendingFile_; }
     /// Vuelve a la ventana de la pausa entre archivos, donde se dejó.
     bool resumePending();
+    /// Láser: posición (trabajo) del agujero de referencia para la cara `side`, con la
+    /// alineación activa. False si el proyecto no tiene esa operación.
+    bool laserRefHoleWork(board::MachiningSide side, double &x, double &y) const;
     /// Factor de velocidad del ensayo con la máquina simulada.
     void setSimulationSpeed(double f);
     /// Cero de trabajo en los ejes indicados (no mientras se envía un programa).
@@ -227,6 +230,8 @@ private:
     bool pendingFlipDone_ = false;    ///< el volteo de esa pausa ya se completó
     bool pendingFlipFresh_ = true;    ///< la ventana de volteo aún no se abrió en esa pausa
     bool pendingZSet_ = false;        ///< el cero Z ya se fijó en la ventana de cambio
+    bool pendingLaserSet_ = false;    ///< el origen del láser ya se fijó en esa pausa
+    bool pendingLaserFresh_ = true;   ///< la pausa del láser aún no se abrió (se olvidan bordes viejos)
     // Estado y control
     QLabel *state_, *work_, *machinePos_;
     QLabel *tile_[3];

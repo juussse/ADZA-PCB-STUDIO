@@ -101,6 +101,8 @@ private:
     QLineEdit *name_;
     QComboBox *side_, *tool_, *boundary_, *contourSide_, *laserMode_;
     QDoubleSpinBox *travelZ_;
+    QComboBox *laserPurpose_;
+    QDoubleSpinBox *maskExpansion_, *refHoleX_, *refHoleY_;
     QCheckBox *linkPaths_;
     QDoubleSpinBox *depth_, *overlap_, *clearance_, *drillTol_, *breakthrough_, *tabWidth_, *tabHeight_, *hatch_, *cornerRadius_;
     QSpinBox *passes_, *tabCount_, *rings_;

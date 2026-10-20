@@ -647,3 +647,37 @@ TEST_CASE("0.9.9: bordes en las cuatro caras: la placa se centra aunque mida dis
     CHECK_FALSE(bad.measured);
     CHECK(err.find("bordes opuestos") != std::string::npos);
 }
+
+TEST_CASE("0.9.10: alineación del láser con los bordes inferior e izquierdo")
+{
+    // Placa de 60 × 40 girada 0,5° con la esquina inferior izquierda en (1,2; −0,8)
+    calib::Rigid2D real;
+    real.angleRad = 0.5 * kPi / 180;
+    real.tx = 1.2;
+    real.ty = -0.8;
+    const std::vector<geo::Point> bottom = {real.apply({10, 0}), real.apply({30, 0}), real.apply({50, 0})};
+    const std::vector<geo::Point> left = {real.apply({0, 10}), real.apply({0, 30})};
+    std::string err;
+    const auto r = calib::solveEdges({}, {}, bottom, left, 60, 40, &err);
+    INFO(err);
+    REQUIRE(r.measured);
+    CHECK(r.angleDeg == doctest::Approx(0.5).epsilon(1e-6));
+    for (const auto &p : {geo::Point(0, 0), geo::Point(60, 40), geo::Point(25, 13)}) {
+        const auto a = r.t.apply(p), b = real.apply(p);
+        CHECK(std::hypot(a.x - b.x, a.y - b.y) < 1e-6);
+    }
+    CHECK(std::fabs(r.squarenessDeg) < 1e-6);
+    CHECK_FALSE(r.fourEdges());
+    // Un solo borde: no basta
+    CHECK_FALSE(calib::solveEdges({}, {}, bottom, {}, 60, 40, &err).measured);
+    // Se aplica solo a los archivos de láser de esa cara, en lugar de la alineación general
+    calib::ProjectCalibration pc;
+    pc.settings.align = calib::AlignMethod::Edges;
+    pc.side(board::MachiningSide::Top).laserEdges = r;
+    const auto cl = calib::correctionsFor(pc, board::MachiningSide::Top, true);
+    CHECK(cl.align);
+    CHECK(cl.rigid.tx == doctest::Approx(1.2));
+    CHECK(cl.description.find("laser") != std::string::npos);
+    CHECK_FALSE(calib::correctionsFor(pc, board::MachiningSide::Top, false).align);   // la general no está medida
+    CHECK_FALSE(calib::correctionsFor(pc, board::MachiningSide::Bottom, true).align);
+}

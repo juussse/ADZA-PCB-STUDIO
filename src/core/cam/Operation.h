@@ -37,6 +37,8 @@ enum class OperationType {
                    ///< inspección… No produce trayectorias.
     Fiducials,     ///< Agujeros fiduciales (3 o 4) para alinear la placa real
                    ///< (Calibración). Pasantes: sirven para las dos caras.
+    LaserRefHole,  ///< Agujero pasante muy pequeño para fijar el origen X0 Y0 del
+                   ///< láser: se centra el haz en él y se asigna su coordenada.
 };
 
 /// Motivo de una pausa.
@@ -51,6 +53,12 @@ enum class ClearBoundary { Outline, Stock };
 enum class LaserMode {
     Fill,          ///< Expone toda la zona a corroer (relleno por líneas)
     Rings,         ///< Expone solo anillos alrededor del cobre (más rápido)
+};
+/// Para qué se usa el láser (en los dos casos solo retira una capa, no el cobre).
+enum class LaserPurpose {
+    EtchResist,    ///< Retira la capa protectora (pintura/resina) donde el cobre se corroerá
+    SolderMask,    ///< Retira la máscara antisoldante ya curada sobre los pads (aberturas
+                   ///< de la capa de máscara del diseño) para poder soldar
 };
 
 struct OperationSpec {
@@ -95,10 +103,17 @@ struct OperationSpec {
     double cornerRadius = 0.0;      ///< radio de las esquinas del área de trabajo (mm; 0 = vivas)
 
     // Láser
+    LaserPurpose laserPurpose = LaserPurpose::EtchResist;
+    /// Máscara antisoldante: crecimiento (+) o reducción (−) de las aberturas del diseño (mm).
+    double maskExpansion = 0.0;
     LaserMode laserMode = LaserMode::Fill;
     int laserRings = 3;
     double hatchAngleDeg = 0;
     bool laserInvert = false;       ///< exponer el cobre en lugar de lo que se corroe
+
+    // Agujero de referencia del láser: posición desde la esquina inferior izquierda
+    // del material (mm). Lo taladra la herramienta de la operación (broca fina).
+    double refHoleX = 3.0, refHoleY = 3.0;
 
     // Pausa
     std::string pauseMessage;       ///< texto para el operador
@@ -140,11 +155,16 @@ struct CamContext {
     std::vector<Slot> slotList;
     std::vector<tools::Tool> library;
     board::FiducialSet fiducials;   ///< agujeros de referencia (colocado)
+    geo::Paths maskTop, maskBottom; ///< aberturas de la máscara antisoldante (colocado; vacío = sin capa)
     double arcTolerance = 0.005;
 
     const geo::Paths &copper(board::MachiningSide s) const
     {
         return s == board::MachiningSide::Top ? copperTop : copperBottom;
+    }
+    const geo::Paths &mask(board::MachiningSide s) const
+    {
+        return s == board::MachiningSide::Top ? maskTop : maskBottom;
     }
     geo::Paths stockRegion() const;
 };
@@ -189,6 +209,9 @@ Diagnostics checkSequence(const std::vector<OperationSpec> &ops);
 const char *operationTypeName(OperationType t);
 bool isCompatible(OperationType op, tools::ToolType tool);
 const char *pauseReasonName(PauseReason r);
+const char *laserPurposeName(LaserPurpose p);
+/// Posición del agujero de referencia del láser (coordenadas «colocado»).
+geo::Point laserRefHolePosition(const OperationSpec &s, const board::BoardSetup &b);
 
 // ---------------------------------------------------------------------------
 // Pausas automáticas
