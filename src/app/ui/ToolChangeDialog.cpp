@@ -156,6 +156,16 @@ ToolChangeDialog::ToolChangeDialog(const cam::GcodeFile &next, const machine::Ma
     laserBox_ = new QGroupBox(QStringLiteral("Alineación del láser"));
     laserBox_->setObjectName(QStringLiteral("origenLaser"));
     auto *ll = new QVBoxLayout(laserBox_);
+    pointerBtn_ = new QPushButton(QStringLiteral("Puntero láser"));
+    pointerBtn_->setObjectName(QStringLiteral("punteroLaserCambio"));
+    pointerBtn_->setCheckable(true);
+    pointerBtn_->setVisible(false);
+    connect(pointerBtn_, &QPushButton::clicked, this, [this](bool on) {
+        if (!setPointer(on))
+            pointerBtn_->setChecked(pointerOn_);
+    });
+    machineButtons_ << pointerBtn_;
+    ll->addWidget(pointerBtn_, 0, Qt::AlignLeft);
     laserTabs_ = new QTabWidget;
     laserTabs_->setObjectName(QStringLiteral("metodosLaser"));
     ll->addWidget(laserTabs_);
@@ -533,6 +543,36 @@ bool ToolChangeDialog::assignLaserOrigin()
         log(QStringLiteral("** Los bordes del láser marcados antes se descartan (el origen cambió)."));
     }
     return true;
+}
+
+void ToolChangeDialog::setLaserPointer(double s)
+{
+    pointerS_ = s;
+    pointerBtn_->setVisible(true);
+    pointerBtn_->setToolTip(QStringLiteral("Enciende el láser a S %1 (potencia mínima visible) para centrarlo en el agujero "
+                                           "o marcar los bordes. Se apaga al soltarlo y al cerrar la ventana. Use gafas.")
+                                .arg(s, 0, 'f', 0));
+    laserBox_->setVisible(true);
+}
+
+bool ToolChangeDialog::setPointer(bool on)
+{
+    if (!link_ || !link_->isConnected())
+        return false;
+    bool ok = false;
+    sendAll({on ? "M3 S" + std::to_string(static_cast<long>(std::lround(pointerS_))) : std::string("M5")}, &ok);
+    if (ok || !on)
+        pointerOn_ = on && ok;
+    pointerBtn_->setChecked(pointerOn_);
+    pointerBtn_->setText(pointerOn_ ? QStringLiteral("Apagar el puntero") : QStringLiteral("Puntero láser"));
+    return ok;
+}
+
+void ToolChangeDialog::done(int r)
+{
+    if (pointerOn_)
+        setPointer(false);   // nunca se queda encendido al cerrar
+    QDialog::done(r);
 }
 
 void ToolChangeDialog::setLaserEdges(double width, double height, double spot,

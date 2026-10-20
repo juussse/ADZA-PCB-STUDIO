@@ -431,6 +431,13 @@ TEST_CASE("Perfil de máquina: los campos nuevos se guardan y se validan")
     p.accelXY = 321;
     p.laserMaxS = 255;
     p.spindleSpinup = 4.5;
+    CHECK(p.laserSharesSpindleMax);   // por defecto, la escala del husillo
+    CHECK(p.laserPointerS == doctest::Approx(45));
+    CHECK(p.effectiveLaserMaxS() == doctest::Approx(p.spindleMaxRpm));
+    p.laserSharesSpindleMax = false;
+    p.laserPointerS = 30;
+    p.autoLaserMode = false;
+    CHECK(p.effectiveLaserMaxS() == doctest::Approx(255));
     REQUIRE(store.save(p));
     machine::MachineProfile q;
     REQUIRE(store.load(p.name.c_str(), q));
@@ -438,6 +445,12 @@ TEST_CASE("Perfil de máquina: los campos nuevos se guardan y se validan")
     CHECK(q.accelXY == doctest::Approx(321));
     CHECK(q.laserMaxS == doctest::Approx(255));
     CHECK(q.spindleSpinup == doctest::Approx(4.5));
+    CHECK_FALSE(q.laserSharesSpindleMax);
+    CHECK(q.laserPointerS == doctest::Approx(30));
+    CHECK_FALSE(q.autoLaserMode);
+    q.laserPointerS = 300;   // por encima del máximo del láser
+    CHECK(hasErrors(machine::validate(q)));
+    q.laserPointerS = 30;
     q.toolChangeZ = q.safeZ - 1;
     CHECK(hasErrors(machine::validate(q)));
 }

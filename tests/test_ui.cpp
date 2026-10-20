@@ -1348,6 +1348,17 @@ TEST_CASE("Etapa G: conexión con GRBL (emulador) en Dispositivo: mover, ceros, 
     REQUIRE(QTest_wait([&] { return grbl->isIdle(); }));
     CHECK_FALSE(grbl->inAlarm());
 
+    // Modo láser en GRBL (emulador): $32 se escribe y se lee de los ajustes
+    // (tras detener a mitad, el husillo puede seguir encendido hasta el M5: con él encendido no se cambia)
+    QString r5;
+    grbl->sendSync("M5", &r5);
+    REQUIRE(QTest_wait([&] { return !grbl->spindleRunning() && grbl->isIdle(); }));
+    REQUIRE(cnc->setLaserMode(true, false));
+    CHECK(grbl->settings().at(32) == doctest::Approx(1));
+    CHECK(cnc->laserMode());
+    REQUIRE(cnc->setLaserMode(false, false));
+    CHECK(grbl->settings().at(32) == doctest::Approx(0));
+
     // Volver a la máquina simulada (desconecta)
     cnc->useSimulatedMachine();
     CHECK(cnc->activeLink() == cnc->machineLink());
@@ -2500,5 +2511,68 @@ TEST_CASE("0.9.10: láser: máscara antisoldante, origen con el agujero de refer
     CHECK(loaded.calibration.side(board::MachiningSide::Top).laserEdges.t.tx
           == doctest::Approx(m->calibration().side(board::MachiningSide::Top).laserEdges.t.tx));
     m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("0.9.11: modo láser: interfaz adaptada, puntero y cambio automático por archivo")
+{
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.show();
+    w.showTab(MainWindow::TabCnc);
+    QApplication::processEvents();
+    auto *cnc = w.cncPage();
+    auto *sim = cnc->machineLink();
+    auto *label = cnc->findChild<QLabel *>("etiquetaHusillo");
+    auto *value = cnc->findChild<QSpinBox *>("rpmHusillo");
+    auto *pointer = cnc->findChild<QPushButton *>("punteroLaser");
+    auto *mode = cnc->findChild<QPushButton *>("modoLaser");
+    REQUIRE(label);
+    REQUIRE(value);
+    REQUIRE(pointer);
+    REQUIRE(mode);
+    // Fresa: RPM, sin puntero
+    CHECK_FALSE(cnc->laserMode());
+    CHECK(label->text() == "Husillo:");
+    CHECK(value->suffix() == " RPM");
+    CHECK_FALSE(pointer->isVisibleTo(cnc));
+    CHECK_FALSE(cnc->setLaserPointer(true));   // sin modo láser, M3 haría girar el husillo
+    // Modo láser: potencia en %, puntero visible
+    REQUIRE(cnc->setLaserMode(true));
+    CHECK(cnc->laserMode());
+    CHECK(mode->isChecked());
+    CHECK(label->text() == "Láser:");
+    CHECK(value->suffix() == " %");
+    CHECK(value->maximum() == 100);
+    CHECK(pointer->isVisibleTo(cnc));
+    REQUIRE(cnc->setLaserPointer(true));
+    CHECK(cnc->laserPointerOn());
+    CHECK(sim->spindleRunning());
+    CHECK(cnc->consoleText().contains("M3 S45"));
+    REQUIRE(cnc->setLaserPointer(false));
+    CHECK_FALSE(sim->spindleRunning());
+    // Encender a mano en modo láser: S = % de la S máxima (la del husillo), nunca RPM
+    value->setValue(10);
+    cnc->toggleSpindle();
+    CHECK(sim->spindleRunning());
+    const auto m = machine::genmitsu3020ProMaxV2();
+    CHECK(cnc->consoleText().contains(QStringLiteral("M3 S%1").arg(std::lround(0.1 * m.spindleMaxRpm))));
+    cnc->toggleSpindle();
+    CHECK_FALSE(sim->spindleRunning());
+    // Cambio automático según el archivo
+    cam::GcodeFile mill, laser;
+    mill.text = "G21 G90\nM3 S10000\nG1 X1 F100\nM5\n";
+    laser.text = "G21 G90\nM4 S0\nG1 X1 S800 F300\nM5\n";
+    laser.tool.type = tools::ToolType::Laser;
+    REQUIRE(cnc->ensureModeFor(mill));
+    CHECK_FALSE(cnc->laserMode());
+    CHECK(label->text() == "Husillo:");
+    REQUIRE(cnc->ensureModeFor(laser));
+    CHECK(cnc->laserMode());
+    CHECK(cnc->consoleText().contains("Modo láser activado"));
+    // Desde la consola ($32=0) la interfaz también se adapta
+    cnc->sendConsole("$32=0");
+    CHECK_FALSE(cnc->laserMode());
+    CHECK(label->text() == "Husillo:");
     popup::setAutomaticAnswers(false);
 }

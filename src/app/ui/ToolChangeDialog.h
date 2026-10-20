@@ -66,6 +66,11 @@ public:
                        std::function<void(const calib::EdgeResult &)> onMeasured,
                        const calib::EdgeResult *previous = nullptr);
     bool hasLaserEdges() const { return hasLaserEdges_; }
+    /// Botón «Puntero láser» (M3 S`s` / M5); la máquina debe estar en modo láser.
+    void setLaserPointer(double s);
+    bool setPointer(bool on);
+    bool pointerOn() const { return pointerOn_; }
+    void done(int r) override;
     /// Lleva la máquina al siguiente punto sugerido (3 mm dentro del borde).
     bool goToNextLaserEdgePoint();
     /// Marca la posición actual como punto del borde (inferior y después izquierdo).
@@ -122,7 +127,9 @@ private:
     QComboBox *edgeCount_ = nullptr;
     QCheckBox *edgeSpot_ = nullptr;
     QLabel *edgeState_ = nullptr;
-    bool hasLaserEdges_ = false, edgesDone_ = false;
+    bool hasLaserEdges_ = false, edgesDone_ = false, pointerOn_ = false;
+    double pointerS_ = 0;
+    QPushButton *pointerBtn_ = nullptr;
     double boardW_ = 100, boardH_ = 70, spot_ = 0;
     std::vector<geo::Point> bottomPts_, leftPts_;
     calib::EdgeResult edgeResult_;

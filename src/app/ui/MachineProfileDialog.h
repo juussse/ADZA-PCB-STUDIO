@@ -60,7 +60,8 @@ private:
     QDoubleSpinBox *travelX_, *travelY_, *travelZ_;
     QCheckBox *homing_;
     QDoubleSpinBox *feedXY_, *feedZ_, *rpmMin_, *rpmMax_, *safeZ_;
-    QDoubleSpinBox *accelXY_, *accelZ_, *junction_, *toolChangeZ_, *spinup_, *laserMaxS_;
+    QDoubleSpinBox *accelXY_, *accelZ_, *junction_, *toolChangeZ_, *spinup_, *laserMaxS_, *laserPointerS_;
+    QCheckBox *laserShares_ = nullptr, *autoLaser_ = nullptr;
 
     QListWidget *probes_;
     QComboBox *activeProbe_;

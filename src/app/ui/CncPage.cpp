@@ -471,13 +471,42 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         spindleBtn_->setToolTip(QStringLiteral("Encender (M3) o apagar (M5) el husillo"));
         man->addWidget(new QLabel(QStringLiteral("Avance manual:")), 0, 0);
         man->addWidget(manualFeed_, 0, 1);
-        man->addWidget(new QLabel(QStringLiteral("Husillo:")), 1, 0);
+        spindleLabel_ = new QLabel(QStringLiteral("Husillo:"));
+        spindleLabel_->setObjectName(QStringLiteral("etiquetaHusillo"));
+        man->addWidget(spindleLabel_, 1, 0);
         man->addWidget(spindleRpm_, 1, 1);
         man->addWidget(spindleBtn_, 1, 2);
+        // Modo láser de GRBL ($32) y puntero (potencia mínima visible)
+        laserModeBtn_ = new QPushButton(icons::icon(QStringLiteral("laser")), QStringLiteral("Modo láser"));
+        laserModeBtn_->setObjectName(QStringLiteral("modoLaser"));
+        laserModeBtn_->setCheckable(true);
+        laserModeBtn_->setProperty("compacto", true);
+        laserModeBtn_->setToolTip(QStringLiteral("Activar o desactivar el modo láser de GRBL ($32). En modo láser, el "
+                                                 "encendido manual es la potencia del láser en %."));
+        pointerBtn_ = new QPushButton(icons::icon(QStringLiteral("target")), QStringLiteral("Puntero"));
+        pointerBtn_->setObjectName(QStringLiteral("punteroLaser"));
+        pointerBtn_->setCheckable(true);
+        pointerBtn_->setProperty("compacto", true);
+        man->addWidget(laserModeBtn_, 2, 1);
+        man->addWidget(pointerBtn_, 2, 2);
         man->setColumnStretch(1, 1);
         v->addLayout(man);
         connect(manualFeed_, &QSpinBox::valueChanged, this, [this](int f) { calib_->setManualFeed(f); });
         connect(spindleBtn_, &QPushButton::clicked, this, &CncPage::toggleSpindle);
+        connect(laserModeBtn_, &QPushButton::clicked, this, [this](bool on) {
+            if (!setLaserMode(on, true))
+                refreshSpindleUi();
+        });
+        connect(pointerBtn_, &QPushButton::clicked, this, [this](bool on) {
+            if (!setLaserPointer(on))
+                refreshSpindleUi();
+        });
+        connect(spindleRpm_, &QSpinBox::valueChanged, this, [this](int v) {
+            if (laserMode())
+                laserPercent_ = v;
+            else
+                spindleValue_ = v;
+        });
         refreshManualLimits();
         right->addWidget(g);
     }
@@ -706,6 +735,18 @@ void CncPage::sendConsole(const QString &line)
 {
     if (sender_->busy() && line != QLatin1String("?") && !line.startsWith(QLatin1Char('$'))) {
         appendConsole(QStringLiteral("** El programa se está enviando: pause o detenga antes de mandar órdenes de movimiento."));
+        return;
+    }
+    const QString up = line.trimmed().toUpper();
+    if (up.startsWith(QLatin1String("$32=")) || up.startsWith(QLatin1String("$30="))) {
+        // Cambio de modo a mano: se espera la respuesta y se adapta la interfaz
+        QString reply;
+        const bool ok = link_->sendSync(line, &reply);
+        if (ok && up.startsWith(QLatin1String("$32=")) && (link_ != grbl_ || link_->isSimulated()))
+            simLaserMode_ = up.mid(4).toDouble() > 0.5;
+        if (ok && grbl_ && link_ == grbl_)
+            grbl_->readSettings();
+        refreshSpindleUi();
         return;
     }
     link_->send(line);   // la respuesta se escribe en la consola al llegar
@@ -1093,8 +1134,10 @@ void CncPage::setActiveLink(MachineLink *link)
     });
     connect(link_, &MachineLink::message, this, [this](const QString &m) { appendConsole(QStringLiteral("<< %1").arg(m)); });
     // El jog se hace sobre la máquina activa (CalibrationPage) y el visualizador sigue su posición
+    pointerOn_ = false;
     updateLive();
     updateState();
+    refreshSpindleUi();
 }
 
 void CncPage::refreshMachines()
@@ -1320,6 +1363,10 @@ bool CncPage::beginFile(int index)
         popup::warning(this, QStringLiteral("Enviar"), QStringLiteral("La máquina no está conectada."));
         return false;
     }
+    if (pointerOn_)
+        setLaserPointer(false);
+    if (!ensureModeFor(sender_->file(index)))
+        return false;
     pendingFile_ = -1;
     calib_->setSide(sender_->file(index).side);   // la calibración sigue a la cara que se mecaniza
     appendConsole(QStringLiteral("** Enviando %1").arg(QString::fromStdString(sender_->file(index).name)));
@@ -1505,6 +1552,13 @@ void CncPage::continuePending()
         appendConsole(QStringLiteral("** Volteo: %1.").arg(flip.summary()));
     }
     calib_->setSide(nf.side);
+    // La máquina, en el modo del archivo siguiente (láser: el puntero ya funciona en la pausa)
+    if (!ensureModeFor(nf)) {
+        appendConsole(QStringLiteral("** El modo de la máquina no coincide con el archivo %1: cámbielo y pulse «Reanudar».")
+                          .arg(next + 1));
+        updateState();
+        return;
+    }
     ToolChangeDialog dlg(nf, machineFn_(), link_, this);
     {
         // Punto de referencia: donde se fija el cero Z de la herramienta nueva (el del mapa de alturas)
@@ -1518,6 +1572,8 @@ void CncPage::continuePending()
         // Láser: origen X0 Y0 con el agujero de referencia (se va primero a él)
         double lx, ly;
         if (nf.tool.type == tools::ToolType::Laser) {
+            if (laserMode())
+                dlg.setLaserPointer(machineFn_().laserPointerS);
             if (laserRefHoleWork(nf.side, lx, ly)) {
                 dlg.setLaserOrigin(lx, ly);
                 dlg.setLaserOriginSet(pendingLaserSet_);
@@ -1555,6 +1611,8 @@ void CncPage::continuePending()
     } else {
         go = dlg.exec() == QDialog::Accepted;
     }
+    if (dlg.pointerOn())
+        dlg.setPointer(false);   // pruebas: sin exec() no pasa por done()
     pendingZSet_ = pendingZSet_ || dlg.zCalibrated();
     pendingLaserSet_ = pendingLaserSet_ || dlg.laserOriginSet();
     if (dlg.laserOriginSet() && dlg.laserEdgesDone())
@@ -1663,25 +1721,166 @@ void CncPage::refreshManualLimits()
     if (!spindleRpm_)
         return;
     const auto m = machineFn_();
-    const int maxRpm = std::max(100, static_cast<int>(m.spindleMaxRpm));
-    const bool first = spindleRpm_->maximum() < 100;
-    spindleRpm_->setRange(100, maxRpm);
-    if (first)
-        spindleRpm_->setValue(std::min(10000, maxRpm));
     manualFeed_->setMaximum(std::max(10, static_cast<int>(m.maxFeedXY)));
     calib_->setManualFeed(manualFeed_->value());
-    refreshSpindleButton();
+    refreshSpindleUi();
 }
 
 void CncPage::refreshSpindleButton()
 {
     if (!spindleBtn_)
         return;
-    const bool on = link_ && link_->spindleRunning();
+    const bool on = link_ && link_->spindleRunning() && !pointerOn_;
     if (spindleBtn_->isChecked() != on)
         spindleBtn_->setChecked(on);
     spindleBtn_->setText(on ? QStringLiteral("Apagar") : QStringLiteral("Encender"));
-    spindleBtn_->setEnabled(link_ && link_->isConnected() && !sender_->busy());
+    const bool ready = link_ && link_->isConnected() && !sender_->busy();
+    spindleBtn_->setEnabled(ready && !pointerOn_);
+    if (laserModeBtn_) {
+        laserModeBtn_->setEnabled(ready && !(link_ && link_->spindleRunning()));
+        pointerBtn_->setEnabled(ready && (pointerOn_ || !(link_ && link_->spindleRunning())));
+        if (pointerOn_ && link_ && !link_->spindleRunning())
+            pointerOn_ = false;   // la máquina lo apagó (M5 de un programa, reinicio…)
+        if (pointerBtn_->isChecked() != pointerOn_)
+            pointerBtn_->setChecked(pointerOn_);
+    }
+}
+
+bool CncPage::laserMode() const
+{
+    if (!link_ || link_->isSimulated() || link_ != grbl_)
+        return simLaserMode_;
+    const auto &s = grbl_->settings();
+    const auto it = s.find(32);
+    return it != s.end() && it->second > 0.5;
+}
+
+void CncPage::refreshSpindleUi()
+{
+    if (!spindleRpm_)
+        return;
+    const auto m = machineFn_();
+    const bool laser = laserMode();
+    {
+        const QSignalBlocker b(spindleRpm_);
+        if (laser) {
+            spindleRpm_->setRange(1, 100);
+            spindleRpm_->setSingleStep(1);
+            spindleRpm_->setSuffix(QStringLiteral(" %"));
+            spindleRpm_->setValue(std::clamp(laserPercent_, 1, 100));
+            spindleRpm_->setToolTip(QStringLiteral("Potencia del láser al encenderlo a mano (%% de S %1, la máxima del "
+                                                   "láser). Para centrar o enfocar use «Puntero».")
+                                        .arg(m.effectiveLaserMaxS(), 0, 'f', 0));
+        } else {
+            const int maxRpm = std::max(100, static_cast<int>(m.spindleMaxRpm));
+            spindleRpm_->setRange(100, maxRpm);
+            spindleRpm_->setSingleStep(500);
+            spindleRpm_->setSuffix(QStringLiteral(" RPM"));
+            spindleRpm_->setValue(std::clamp(spindleValue_, 100, maxRpm));
+            spindleRpm_->setToolTip(QStringLiteral("Velocidad del husillo al encenderlo a mano (como mucho, la máxima de la máquina)"));
+        }
+    }
+    spindleLabel_->setText(laser ? QStringLiteral("Láser:") : QStringLiteral("Husillo:"));
+    spindleBtn_->setIcon(icons::icon(laser ? QStringLiteral("laser") : QStringLiteral("bolt")));
+    spindleBtn_->setToolTip(laser ? QStringLiteral("Encender (M3) o apagar (M5) el láser a la potencia indicada")
+                                  : QStringLiteral("Encender (M3) o apagar (M5) el husillo"));
+    if (laserModeBtn_) {
+        if (laserModeBtn_->isChecked() != laser)
+            laserModeBtn_->setChecked(laser);
+        laserModeBtn_->setText(laser ? QStringLiteral("Modo láser ($32=1)") : QStringLiteral("Modo láser"));
+        pointerBtn_->setVisible(laser);
+        pointerBtn_->setToolTip(QStringLiteral("Puntero: enciende el láser a S %1 (potencia mínima visible) para centrarlo "
+                                               "o enfocar. Use gafas de protección.")
+                                    .arg(m.laserPointerS, 0, 'f', 0));
+    }
+    refreshSpindleButton();
+}
+
+bool CncPage::setLaserMode(bool on, bool ask)
+{
+    if (!link_ || sender_->busy())
+        return false;
+    if (laserMode() == on) {
+        refreshSpindleUi();
+        return true;
+    }
+    if (link_->spindleRunning()) {
+        popup::warning(this, QStringLiteral("Modo láser"), QStringLiteral("Apague antes el husillo o el láser (M5)."));
+        return false;
+    }
+    const auto m = machineFn_();
+    if (ask && !popup::question(this, QStringLiteral("Modo láser"),
+                                on ? QStringLiteral("¿Activar el modo láser de GRBL ($32=1)?%1\n\nCon el modo láser, "
+                                                    "«Encender» enciende el láser (potencia en %) en lugar del husillo. "
+                                                    "Use gafas de protección.")
+                                         .arg(m.laserSharesSpindleMax ? QString()
+                                                                      : QStringLiteral(" También $30 = %1.")
+                                                                            .arg(m.laserMaxS, 0, 'f', 0))
+                                   : QStringLiteral("¿Desactivar el modo láser de GRBL ($32=0) para volver a fresar?%1")
+                                         .arg(m.laserSharesSpindleMax ? QString()
+                                                                      : QStringLiteral(" También $30 = %1.")
+                                                                            .arg(m.spindleMaxRpm, 0, 'f', 0)),
+                                false, true))
+        return false;
+    if (link_ == grbl_ && grbl_ && !link_->isSimulated()) {
+        QString error;
+        if (!grbl_->writeSetting(32, on ? 1 : 0, &error)
+            || (!m.laserSharesSpindleMax && !grbl_->writeSetting(30, on ? m.laserMaxS : m.spindleMaxRpm, &error))) {
+            popup::warning(this, QStringLiteral("Modo láser"), QStringLiteral("GRBL no aceptó el cambio: %1").arg(error));
+            refreshSpindleUi();
+            return false;
+        }
+    } else {
+        simLaserMode_ = on;
+    }
+    appendConsole(on ? QStringLiteral("** Modo láser activado ($32=1).") : QStringLiteral("** Modo láser desactivado ($32=0)."));
+    refreshSpindleUi();
+    return true;
+}
+
+bool CncPage::ensureModeFor(const cam::GcodeFile &f)
+{
+    const auto m = machineFn_();
+    if (!m.autoLaserMode || !link_ || !link_->isConnected())
+        return true;
+    const bool need = fileUsesLaser(f);
+    if (laserMode() == need)
+        return true;
+    if (pointerOn_)
+        setLaserPointer(false);
+    // La primera vez en la sesión se pregunta; después se cambia solo (queda en la consola)
+    const bool ask = !laserAsked_;
+    if (!setLaserMode(need, ask))
+        return false;
+    laserAsked_ = true;
+    return true;
+}
+
+bool CncPage::setLaserPointer(bool on)
+{
+    if (!link_ || sender_->busy() || !link_->isConnected())
+        return false;
+    QString reply;
+    if (!on) {
+        pointerOn_ = false;
+        const bool ok = link_->sendSync(QStringLiteral("M5"), &reply);
+        refreshSpindleUi();
+        return ok;
+    }
+    if (!laserMode()) {
+        popup::warning(this, QStringLiteral("Puntero láser"),
+                       QStringLiteral("El puntero solo funciona en modo láser ($32=1): con el husillo, M3 lo haría girar."));
+        return false;
+    }
+    const double s = machineFn_().laserPointerS;
+    if (!link_->sendSync(QStringLiteral("M3 S%1").arg(s, 0, 'f', 0), &reply)) {
+        popup::warning(this, QStringLiteral("Puntero láser"), reply);
+        return false;
+    }
+    pointerOn_ = true;
+    appendConsole(QStringLiteral("** Puntero láser encendido (S %1). Use gafas de protección.").arg(s, 0, 'f', 0));
+    refreshSpindleUi();
+    return true;
 }
 
 void CncPage::toggleSpindle()
@@ -1691,6 +1890,25 @@ void CncPage::toggleSpindle()
         return;
     }
     QString reply;
+    if (!link_->spindleRunning() && laserMode()) {
+        // Modo láser: potencia en %, convertida a la S del láser (nunca RPM)
+        const int pct = spindleRpm_->value();
+        const double s = std::round(pct / 100.0 * machineFn_().effectiveLaserMaxS());
+        if (!popup::question(this, QStringLiteral("Encender el láser"),
+                             QStringLiteral("El láser se encenderá al %1 % (S %2) y quemará lo que tenga debajo.\n\n"
+                                            "• Lleva puestas las gafas para la longitud de onda del láser.\n"
+                                            "• No hay nada inflamable bajo el haz.\n\n¿Encenderlo?")
+                                 .arg(pct)
+                                 .arg(s, 0, 'f', 0),
+                             true)) {
+            refreshSpindleButton();
+            return;
+        }
+        if (!link_->sendSync(QStringLiteral("M3 S%1").arg(s, 0, 'f', 0), &reply))
+            popup::warning(this, QStringLiteral("Encender el láser"), reply);
+        refreshSpindleButton();
+        return;
+    }
     if (!link_->spindleRunning()) {
         const int rpm = spindleRpm_->value();
         if (!popup::question(this, QStringLiteral("Encender el husillo"),

@@ -46,6 +46,8 @@ Diagnostics validate(const MachineProfile &p)
         err("Espera de arranque del husillo no válida (0–60 s)");
     if (!positive(p.laserMaxS))
         err("El valor S máximo del láser debe ser mayor que cero");
+    if (!std::isfinite(p.laserPointerS) || p.laserPointerS < 0 || p.laserPointerS > p.effectiveLaserMaxS())
+        err("El S del puntero láser debe estar entre 0 y el S máximo del láser");
 
     if (p.activeProbe >= static_cast<int>(p.probes.size()))
         err("La sonda activa no existe");

@@ -94,6 +94,17 @@ struct MachineProfile {
     /// Valor de S que corresponde a la potencia máxima del láser ($30 con el
     /// módulo láser y $32=1).
     double laserMaxS = 1000.0;
+    /// El láser usa la misma escala de S que el husillo ($30 compartido): su
+    /// potencia máxima es la S del husillo máximo y no se toca $30 al cambiar de modo.
+    bool laserSharesSpindleMax = true;
+    /// S fijo del puntero láser (potencia mínima visible para centrar y enfocar).
+    double laserPointerS = 45.0;
+    /// Activar el modo láser de GRBL ($32=1) antes de los archivos de láser y
+    /// desactivarlo ($32=0) antes de los de fresa, automáticamente.
+    bool autoLaserMode = true;
+
+    /// S que corresponde al 100 % del láser.
+    double effectiveLaserMaxS() const { return laserSharesSpindleMax ? spindleMaxRpm : laserMaxS; }
 
     // --- Sondas ----------------------------------------------------------
     std::vector<ProbeConfig> probes;

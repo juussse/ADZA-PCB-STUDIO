@@ -590,7 +590,7 @@ TEST_CASE("Postprocesador: láser seguro aunque falte el modo láser")
     CHECK(txt.find("M3") == std::string::npos);
     auto p = gcode::parseProgram(txt, limitsOf(f.machine));
     REQUIRE(p.ok());
-    const double sPow = 0.8 * f.machine.laserMaxS;
+    const double sPow = 0.8 * f.machine.effectiveLaserMaxS();
     int cuts = 0;
     for (const auto &m : p.moves) {
         if (m.kind == gcode::MoveKind::Rapid && std::hypot(m.to.x - m.from.x, m.to.y - m.from.y) > 1e-9)

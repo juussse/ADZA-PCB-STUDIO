@@ -101,8 +101,19 @@ public:
     void openJogKeysDialog();
     /// Home de la máquina ($H, finales de carrera), con confirmación.
     void homeMachine();
-    /// Encender (M3, con confirmación) o apagar (M5) el husillo a mano.
+    /// Encender (M3, con confirmación) o apagar (M5) el husillo a mano. En modo
+    /// láser, el láser a la potencia indicada (%).
     void toggleSpindle();
+    /// Modo láser de GRBL ($32): el de la máquina conectada (o el de la simulada).
+    bool laserMode() const;
+    /// Cambia el modo láser ($32=1/0; y $30 si el láser no comparte la escala del
+    /// husillo). Con `ask`, pide confirmación. Adapta la interfaz.
+    bool setLaserMode(bool on, bool ask = true);
+    /// Pone la máquina en el modo que necesita el archivo (si el perfil lo permite).
+    bool ensureModeFor(const cam::GcodeFile &f);
+    /// Puntero láser: M3 con la S del puntero del perfil / M5.
+    bool setLaserPointer(bool on);
+    bool laserPointerOn() const { return pointerOn_; }
     JogController *jogController() const { return jog_; }
     /// Velocidad del emulador (pruebas y ensayos).
     void setEmulatorTimeScale(double f) { emulatorScale_ = f; }
@@ -241,6 +252,14 @@ private:
     bool userSplit_ = false;   ///< el usuario movió un divisor: se respeta su reparto
     QSpinBox *manualFeed_ = nullptr, *spindleRpm_ = nullptr;
     QPushButton *spindleBtn_ = nullptr;
+    QPushButton *laserModeBtn_ = nullptr, *pointerBtn_ = nullptr;
+    QLabel *spindleLabel_ = nullptr;
+    bool simLaserMode_ = false;       ///< modo láser de la máquina simulada
+    bool pointerOn_ = false;
+    bool laserAsked_ = false;         ///< ya se confirmó el cambio automático de modo en esta sesión
+    int laserPercent_ = 10;           ///< potencia del láser al encenderlo a mano (%)
+    int spindleValue_ = 10000;        ///< RPM al encenderlo a mano
+    void refreshSpindleUi();
     // Consola
     QPlainTextEdit *console_;
     QLineEdit *consoleIn_;

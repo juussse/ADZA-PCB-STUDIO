@@ -144,7 +144,31 @@ MachineProfileDialog::MachineProfileDialog(MachineProfileStore *store, QWidget *
                                      "La potencia de cada herramienta láser (%) se convierte a S con este valor."));
     fm->addRow(QStringLiteral("Altura de cambio de herramienta:"), toolChangeZ_);
     fm->addRow(QStringLiteral("Espera de arranque del husillo:"), spinup_);
+    laserShares_ = new QCheckBox(QStringLiteral("El láser usa la misma escala que el husillo ($30 compartido)"));
+    laserShares_->setObjectName(QStringLiteral("laserComparteHusillo"));
+    laserShares_->setToolTip(QStringLiteral("La potencia máxima del láser es la S del husillo máximo y $30 no se cambia "
+                                            "al pasar de fresa a láser."));
+    laserPointerS_ = spin(0, 100000, 0, QString(),
+                          QStringLiteral("Valor S del puntero láser: potencia mínima visible para centrar el láser y\n"
+                                         "marcar bordes (M3 S…)."));
+    laserPointerS_->setObjectName(QStringLiteral("sPunteroLaser"));
+    autoLaser_ = new QCheckBox(QStringLiteral("Cambiar el modo láser de GRBL ($32) automáticamente"));
+    autoLaser_->setObjectName(QStringLiteral("modoLaserAutomatico"));
+    autoLaser_->setToolTip(QStringLiteral("Dispositivo envía $32=1 antes de los archivos de láser y $32=0 antes de los "
+                                          "de fresa."));
+    fm->addRow(QString(), laserShares_);
     fm->addRow(QStringLiteral("S máximo del láser:"), laserMaxS_);
+    fm->addRow(QStringLiteral("S del puntero láser:"), laserPointerS_);
+    fm->addRow(QString(), autoLaser_);
+    connect(laserShares_, &QCheckBox::toggled, this, [this](bool on) {
+        laserMaxS_->setEnabled(!on);
+        if (on)
+            laserMaxS_->setValue(rpmMax_->value());
+    });
+    connect(rpmMax_, &QDoubleSpinBox::valueChanged, this, [this](double v) {
+        if (laserShares_->isChecked())
+            laserMaxS_->setValue(v);
+    });
     el->addWidget(gMove);
 
     auto *gDyn = new QGroupBox(QStringLiteral("Dinámica (para estimar el tiempo de mecanizado)"));
@@ -299,8 +323,10 @@ MachineProfileDialog::MachineProfileDialog(MachineProfileStore *store, QWidget *
     for (auto *le : {name_, model_, firmware_})
         connect(le, &QLineEdit::textEdited, this, [this] { setDirty(); });
     for (auto *sp : {travelX_, travelY_, travelZ_, feedXY_, feedZ_, rpmMin_, rpmMax_, safeZ_, accelXY_, accelZ_,
-                     junction_, toolChangeZ_, spinup_, laserMaxS_})
+                     junction_, toolChangeZ_, spinup_, laserMaxS_, laserPointerS_})
         connect(sp, &QDoubleSpinBox::valueChanged, this, [this] { setDirty(); });
+    for (auto *c : {laserShares_, autoLaser_})
+        connect(c, &QCheckBox::toggled, this, [this] { setDirty(); });
     connect(homing_, &QCheckBox::toggled, this, [this] { setDirty(); });
     connect(baud_, &QComboBox::currentTextChanged, this, [this] { setDirty(); });
     connect(activeProbe_, &QComboBox::currentIndexChanged, this, [this] { setDirty(); });
@@ -457,6 +483,12 @@ void MachineProfileDialog::populate()
     toolChangeZ_->setValue(current_.toolChangeZ);
     spinup_->setValue(current_.spindleSpinup);
     laserMaxS_->setValue(current_.laserMaxS);
+    laserShares_->setChecked(current_.laserSharesSpindleMax);
+    laserMaxS_->setEnabled(!current_.laserSharesSpindleMax);
+    if (current_.laserSharesSpindleMax)
+        laserMaxS_->setValue(current_.spindleMaxRpm);
+    laserPointerS_->setValue(current_.laserPointerS);
+    autoLaser_->setChecked(current_.autoLaserMode);
     probeIndex_ = current_.probes.empty() ? -1 : std::max(0, current_.activeProbe);
     loading_ = false;
     refreshProbeList();
@@ -486,6 +518,9 @@ void MachineProfileDialog::collect()
     current_.toolChangeZ = toolChangeZ_->value();
     current_.spindleSpinup = spinup_->value();
     current_.laserMaxS = laserMaxS_->value();
+    current_.laserSharesSpindleMax = laserShares_->isChecked();
+    current_.laserPointerS = laserPointerS_->value();
+    current_.autoLaserMode = autoLaser_->isChecked();
     current_.activeProbe = activeProbe_->currentIndex();
     collectProbe();
 }

@@ -421,7 +421,7 @@ PostResult postProcessGrbl(const std::vector<PostStep> &steps, const board::Boar
 
             if (tool.type == tools::ToolType::Laser) {
                 anyLaser = true;
-                const double sPow = std::clamp(tool.laserPower, 0.0, 100.0) / 100.0 * machine.laserMaxS;
+                const double sPow = std::clamp(tool.laserPower, 0.0, 100.0) / 100.0 * machine.effectiveLaserMaxS();
                 if (sPow <= 0)
                     warn(stepTag(it->step) + "potencia del láser 0 %: no expondrá nada");
                 w.comment("Laser: potencia " + formatNumber(tool.laserPower, 0) + "% = S" + formatNumber(sPow, 0) + ", F"
@@ -629,8 +629,11 @@ PostResult postProcessGrbl(const std::vector<PostStep> &steps, const board::Boar
     for (const auto &it : items)
         laserAny |= !it.isPause && it.tp->tool.type == tools::ToolType::Laser;
     if (laserAny)
-        warn("El programa usa el láser: active $32=1 (modo láser) y ajuste $30 a " + formatNumber(machine.laserMaxS, 0)
-             + " antes de ejecutarlo; vuelva a $32=0 para fresar.");
+        warn(std::string("El programa usa el láser: necesita el modo láser de GRBL ($32=1")
+             + (machine.laserSharesSpindleMax ? "" : ", $30 = " + formatNumber(machine.laserMaxS, 0)) + ") y $32=0 para fresar. "
+             + (machine.autoLaserMode ? "Dispositivo lo cambia solo antes de cada archivo; con otro programa de envío, "
+                                        "cámbielo a mano."
+                                      : "Cámbielo a mano antes de cada archivo."));
     if (res.files.size() > 1)
         info(std::to_string(res.files.size()) + " archivos: entre uno y otro se cambia de herramienta o se hace la pausa");
     return res;

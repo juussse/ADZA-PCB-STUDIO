@@ -1,4 +1,4 @@
-# Mapa del código — Adza PCB Studio (v0.9.10)
+# Mapa del código — Adza PCB Studio (v0.9.11)
 
 Este documento dice **dónde está cada archivo, qué hace y dónde tocar** para cambiar
 algo. Está pensado para adaptar el programa a tu gusto sin tener que leerlo entero.
@@ -337,6 +337,7 @@ Ejecutar: en Qt Creator, *Herramientas → Pruebas*, o `ctest` en la carpeta de 
 | Altura de desplazamiento entre tramos y enlace sin subir | `core/cam/Operation.h` (`travelZ`, `linkPaths`), `core/cam/Operations.cpp` → `generateOperation()` (llama a `linkChains`), `core/cam/GrblPost.cpp` (usa `travelZ`), `ui/OperationEditor.cpp` (sección «Desplazamientos»). |
 | Láser: uso (corrosión / máscara antisoldante) y aberturas | `core/cam/Operation.h` (`LaserPurpose`, `maskExpansion`), `core/cam/Operations.cpp` → `LaserGenerator`, `services/CamContextBuilder.cpp` (capas de máscara → `maskTop`/`maskBottom`), `ui/OperationEditor.cpp` (`laserPurpose_`, `maskExpansion_`). |
 | Origen del láser (agujero de referencia y bordes marcados) | `core/cam/Operations.cpp` → `LaserRefHoleGenerator`; `ui/ToolChangeDialog.cpp` → grupo «Alineación del láser» (`assignLaserOrigin`, `markLaserEdgePoint`, `goToNextLaserEdgePoint`); `ui/CncPage.cpp` → `continuePending()` y `laserRefHoleWork()`; `core/calib/Calibration.cpp` → `solveEdges` (bordes que haya); `core/calib/GcodeCorrector.cpp` → `correctionsFor(…, laser)` usa `SideCalibration::laserEdges` en los archivos de láser. |
+| Modo láser de GRBL, puntero y husillo en % | `core/machine/MachineProfile.h` (`laserSharesSpindleMax`, `laserPointerS`, `autoLaserMode`, `effectiveLaserMaxS()`), `ui/MachineProfileDialog.cpp`, `ui/CncPage.cpp` → `laserMode()`, `setLaserMode()`, `ensureModeFor()` (lo llaman `beginFile` y `continuePending`), `setLaserPointer()`, `refreshSpindleUi()`, `toggleSpindle()`; `ui/ToolChangeDialog.cpp` → `setLaserPointer`/`setPointer` (se apaga en `done`). |
 | Botón para volver al valor de la herramienta | `ui/OperationEditor.cpp` → `withReset()` y `markDifferent()` (propiedad `valorGuardado`). |
 | Colores de la placa simulada | `ui/SimulationView.cpp` → `cellColor()`. |
 | Tamaño/transparencia del cubo 3D | `ui/ViewCube.cpp` (opacidad) y `SimulationView::cubeArea()` (tamaño). |
