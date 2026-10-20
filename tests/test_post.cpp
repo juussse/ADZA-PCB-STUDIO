@@ -770,3 +770,28 @@ TEST_CASE("Órdenes de GRBL para mover y fijar Z entre archivos")
     CHECK(paper[1] == "G10 L20 P1 Z0.1");
     CHECK(paper[2] == "G0 Z5.1");
 }
+
+TEST_CASE("Corte del área de trabajo: el G-code puede salir del material solo por el radio de su fresa")
+{
+    CamContext ctx;
+    ctx.board.stockWidth = 40;
+    ctx.board.stockHeight = 30;
+    ctx.board.stockDefined = true;
+    ctx.board.thickness = 1.6;
+    ctx.machine = machine::genmitsu3020ProMaxV2();
+    ctx.library = tools::defaultToolLibrary();
+    auto wa = defaultSpec(OperationType::WorkAreaCut, ctx.library, board::MachiningSide::Top);
+    auto res = generateOperation(wa, ctx);
+    REQUIRE(res.ok());
+    std::vector<PostStep> steps = {{&wa, &res, 1}};
+    auto r = postProcessGrbl(steps, ctx.board, ctx.machine, {});
+    CHECK(r.ok());
+    // El contorneado normal sigue exportando bien
+    auto contour = defaultSpec(OperationType::Contour, ctx.library, board::MachiningSide::Top);
+    ctx.outlineRegion = {geo::rectangle(Point(20., 15.), 30, 20)};
+    ctx.hasOutline = true;
+    auto rc = generateOperation(contour, ctx);
+    REQUIRE(rc.ok());
+    std::vector<PostStep> s2 = {{&contour, &rc, 1}};
+    CHECK(postProcessGrbl(s2, ctx.board, ctx.machine, {}).ok());
+}

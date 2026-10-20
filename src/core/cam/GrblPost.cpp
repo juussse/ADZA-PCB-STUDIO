@@ -523,7 +523,12 @@ PostResult postProcessGrbl(const std::vector<PostStep> &steps, const board::Boar
                 err("Error interno del postprocesador (línea " + std::to_string(d.line) + "): " + d.message);
         // Comprobación final de la envolvente de los movimientos
         if (prog.hasBounds) {
-            const double e = 1e-3;
+            // El corte del área de trabajo va por fuera del material (por la parte que se desecha): se permite
+            // salir tanto como el radio de su fresa.
+            double e = 1e-3;
+            for (const auto &st : steps)
+                if (st.spec && st.spec->enabled && st.spec->type == OperationType::WorkAreaCut)
+                    e = std::max(e, st.spec->tool.diameter / 2 + 1e-3);
             if (prog.minX < -e || prog.minY < -e || prog.maxX > board.stockWidth + e || prog.maxY > board.stockHeight + e)
                 err("Hay movimientos fuera del material (X " + formatNumber(prog.minX, 3) + " a " + formatNumber(prog.maxX, 3)
                     + ", Y " + formatNumber(prog.minY, 3) + " a " + formatNumber(prog.maxY, 3) + ")");
