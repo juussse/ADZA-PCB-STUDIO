@@ -128,6 +128,11 @@ public:
     void setSendDialogHandler(std::function<bool(SendJobDialog &)> h) { sendDialogHandler_ = std::move(h); }
     void pauseOrResume();
     void stopJob();
+    /// Pausa entre archivos con la ventana de cambio de herramienta (o de volteo)
+    /// cerrada sin continuar: el archivo pendiente (-1 = ninguno).
+    int pendingFile() const { return pendingFile_; }
+    /// Vuelve a la ventana de la pausa entre archivos, donde se dejó.
+    bool resumePending();
     /// Factor de velocidad del ensayo con la máquina simulada.
     void setSimulationSpeed(double f);
     /// Cero de trabajo en los ejes indicados (no mientras se envía un programa).
@@ -175,6 +180,10 @@ private:
     void updateState();
     void pushJobToView();
     void onFileFinished(int index);
+    /// Ventanas de la pausa entre archivos (volteo y cambio de herramienta) para pendingFile_.
+    void continuePending();
+    /// Conecta la casilla «Mover con el teclado» de una ventana con la de Dispositivo.
+    void bindKeyboardCheck(class QCheckBox *c);
     bool confirmFile(int index);
     void appendConsole(const QString &t);
     bool beginFile(int index);
@@ -214,6 +223,10 @@ private:
     QLabel *programInfo_, *progress_, *remaining_;
     QProgressBar *bar_;
     QPushButton *btnSend_, *btnPause_, *btnStop_;
+    int pendingFile_ = -1;            ///< archivo que espera tras la pausa entre archivos
+    bool pendingFlipDone_ = false;    ///< el volteo de esa pausa ya se completó
+    bool pendingFlipFresh_ = true;    ///< la ventana de volteo aún no se abrió en esa pausa
+    bool pendingZSet_ = false;        ///< el cero Z ya se fijó en la ventana de cambio
     // Estado y control
     QLabel *state_, *work_, *machinePos_;
     QLabel *tile_[3];

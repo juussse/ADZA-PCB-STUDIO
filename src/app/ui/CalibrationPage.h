@@ -61,15 +61,35 @@ public:
     /// Exageración del relieve (0 = automática: el desnivel se ve de unos 3 mm).
     void setReliefExaggeration(double k);
     double reliefExaggeration() const;
-    /// Ajusta la zona del mapa a la placa completa (su posición real si ya se
-    /// alineó), 1 mm dentro del borde, con la misma separación entre puntos.
+    /// Ajusta la zona del mapa al área de trabajo (el material de Proyecto, en su
+    /// posición real si ya se alineó) más el desfase indicado (negativo = hacia
+    /// dentro; por defecto 1 mm dentro del borde), con la misma separación entre puntos.
     void fitHeightMapToBoard();
+    void fitHeightMapToWorkArea(double offset);
+    /// Desfase del ajuste al área de trabajo (mm; > 0 = fuera del área: material en bruto).
+    void setWorkAreaOffset(double mm);
+    double workAreaOffset() const;
+    /// «Ajustar a espacio PCB»: la zona cubre el G-code mayor de la placa, el del
+    /// contorneado final (o el contorno si aún no se generó), sin fiduciales ni el
+    /// corte del área de trabajo. Devuelve false si no hay contorno ni contorneado.
+    bool fitHeightMapToPcb();
+    /// Ventana para cambiar la zona del mapa (desde el volteo o un cambio de herramienta).
+    void editHeightMapArea(QWidget *parent);
+    /// Punto de referencia que se usará (el del mapa medido de la cara o el previsto).
+    QPointF referencePoint(board::MachiningSide s) const;
+    /// Recupera un mapa del historial para su cara (el actual queda en el historial).
+    void recoverHeightMap(const calib::HeightGrid &grid, board::MachiningSide side, const QString &date,
+                          const QString &probe);
     calib::GridSpec heightMapGrid() const;
     void setHeightMapGrid(const calib::GridSpec &g);
     /// Puntos de la rejilla que caen sobre un taladro o fiducial (índices j·nx + i).
     std::vector<int> heightMapHoleConflicts() const;
+    /// Cara que se calibra. No se elige: es la primera de la secuencia (con la que
+    /// se empieza) o la del archivo que se está enviando (tras el volteo, la inferior).
     board::MachiningSide side() const;
     void setSide(board::MachiningSide s);
+    /// Vuelve a seguir la secuencia (primera cara) en lugar de la fijada con setSide().
+    void followSequence();
     /// Índice de la sonda del perfil que se usa (-1 = ninguna).
     void selectProbe(int index);
     /// Avance de los movimientos manuales (botones de Mover), mm/min.
@@ -148,7 +168,7 @@ private:
     double probeClearance() const;
     const calib::Rigid2D *currentFit() const;
     /// Zona útil de la placa para el mapa (1 mm dentro del borde, en su posición real si se alineó).
-    geo::BBox boardArea() const;
+    geo::BBox boardArea(double offset = -1.0) const;
     void updatePlan();
     bool send(const std::string &line);
 
@@ -170,10 +190,16 @@ private:
     StepIndicator *steps_ = nullptr;
     QTabWidget *methods_ = nullptr;
     bool zZero_ = false;          ///< se fijó el cero Z con la sonda en esta sesión
-    QComboBox *side_, *probe_;
+    QComboBox *probe_;
+    QLabel *sideLabel_ = nullptr;
+    board::MachiningSide sideValue_ = board::MachiningSide::Top;
+    bool autoSide_ = true;
+    board::MachiningSide sequenceSide() const;
+    void updateSideLabel();
     QLabel *machineInfo_, *result_;
     // Mapa de alturas
-    QDoubleSpinBox *hx0_, *hy0_, *hx1_, *hy1_, *hClear_, *hBelow_, *hRetract_;
+    QDoubleSpinBox *hcx_, *hcy_, *hw_, *hh_, *hClear_, *hBelow_, *hRetract_, *hOffset_;
+    QLabel *hOffsetWarn_ = nullptr;
     QSpinBox *hnx_, *hny_;
     QComboBox *hView_;
     QDoubleSpinBox *hExag_;
@@ -192,6 +218,7 @@ private:
     QDoubleSpinBox *eX_, *eY_, *eW_, *eH_, *eStep_, *eCorner_;
     QDoubleSpinBox *eInset_, *eSearch_, *eClear_, *eRetreat_, *eRetract_;
     QSpinBox *ePts_;
+    QCheckBox *eAll_ = nullptr;
     QLabel *eInfo_;
 };
 

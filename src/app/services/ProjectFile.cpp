@@ -128,6 +128,8 @@ QJsonObject operationToJson(const cam::OperationSpec &s)
         {"hasTool", s.hasTool},
         {"depth", s.depth},
         {"overlap", s.overlap},
+        {"travelZ", s.travelZ},
+        {"linkPaths", s.linkPaths},
         {"passes", s.passes},
         {"clearance", s.clearance},
         {"boundary", s.boundary == cam::ClearBoundary::Stock ? "stock" : "outline"},
@@ -176,6 +178,8 @@ cam::OperationSpec operationFromJson(const QJsonObject &o, QString *error)
     s.hasTool = o.value("hasTool").toBool(true);
     s.depth = o.value("depth").toDouble(s.depth);
     s.overlap = o.value("overlap").toDouble(s.overlap);
+    s.travelZ = o.value("travelZ").toDouble(0.0);
+    s.linkPaths = o.value("linkPaths").toBool(true);
     s.passes = o.value("passes").toInt(s.passes);
     s.clearance = o.value("clearance").toDouble(s.clearance);
     s.boundary = o.value("boundary").toString() == "stock" ? cam::ClearBoundary::Stock : cam::ClearBoundary::Outline;
@@ -251,6 +255,7 @@ QJsonObject calibrationToJson(const calib::ProjectCalibration &c)
                                       {"z", z}, {"valid", valid}, {"refX", h.refX}, {"refY", h.refY}}},
             {"heightMapDate", QString::fromStdString(sc.heightMapDate)},
             {"heightMapProbe", QString::fromStdString(sc.heightMapProbe)},
+            {"heightMapRecovered", sc.heightMapRecovered},
             {"fiducials", fid},
             {"fiducialFit", QJsonObject{{"ok", sc.fiducialFit.ok}, {"angle", sc.fiducialFit.t.angleRad},
                                         {"tx", sc.fiducialFit.t.tx}, {"ty", sc.fiducialFit.t.ty}, {"residuals", res},
@@ -260,9 +265,10 @@ QJsonObject calibrationToJson(const calib::ProjectCalibration &c)
                                          {"height", es.height}, {"points", es.pointsPerEdge}, {"step", es.step},
                                          {"inset", es.inset}, {"maxSearch", es.maxSearch}, {"clearance", es.clearance},
                                          {"cornerClearance", es.cornerClearance}, {"retreat", es.retreat},
-                                         {"retract", es.retract}}},
+                                         {"retract", es.retract}, {"allEdges", es.allEdges}}},
             {"edges", QJsonObject{{"measured", sc.edges.measured}, {"top", pointsToJson(sc.edges.top)},
-                                  {"right", pointsToJson(sc.edges.right)}}},
+                                  {"right", pointsToJson(sc.edges.right)}, {"bottom", pointsToJson(sc.edges.bottom)},
+                                  {"left", pointsToJson(sc.edges.left)}}},
             {"edgeDate", QString::fromStdString(sc.edgeDate)},
         });
     }
@@ -319,6 +325,7 @@ calib::ProjectCalibration calibrationFromJson(const QJsonObject &o, const board:
             g = calib::HeightGrid{};
         sc.heightMapDate = so.value("heightMapDate").toString().toStdString();
         sc.heightMapProbe = so.value("heightMapProbe").toString().toStdString();
+        sc.heightMapRecovered = so.value("heightMapRecovered").toBool(false);
         for (const auto &v : so.value("fiducials").toArray()) {
             const QJsonObject m = v.toObject();
             sc.fiducials.push_back({m.value("measured").toBool(), m.value("x").toDouble(), m.value("y").toDouble(),
@@ -344,9 +351,12 @@ calib::ProjectCalibration calibrationFromJson(const QJsonObject &o, const board:
         e.cornerClearance = es.value("cornerClearance").toDouble(15.0);
         e.retreat = es.value("retreat").toDouble(1.0);
         e.retract = es.value("retract").toDouble(1.0);
+        e.allEdges = es.value("allEdges").toBool(false);
         const QJsonObject eo = so.value("edges").toObject();
         if (eo.value("measured").toBool())
-            sc.edges = calib::solveEdges(pointsFromJson(eo.value("top")), pointsFromJson(eo.value("right")), e.width, e.height);
+            sc.edges = calib::solveEdges(pointsFromJson(eo.value("top")), pointsFromJson(eo.value("right")),
+                                         pointsFromJson(eo.value("bottom")), pointsFromJson(eo.value("left")), e.width,
+                                         e.height);
         sc.edgeDate = so.value("edgeDate").toString().toStdString();
     }
     return c;

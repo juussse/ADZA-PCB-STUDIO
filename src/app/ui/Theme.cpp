@@ -114,6 +114,9 @@ QPushButton[rol="barra"] { background: @topButton; color: @topText; border: 1px 
 QPushButton[rol="barra"]:hover { background: @topHover; border-color: @tabLine; }
 QPushButton[rol="barra"]:checked { background: @topText; color: @top; border-color: @topText; }
 QPushButton[rol="barra"]:disabled { color: @topMuted; background: @top; }
+QToolButton#recuperarMapas { background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 4px; }
+QToolButton#recuperarMapas:hover { background: @topHover; border-color: @topBorder; }
+QToolButton#recuperarMapas::menu-indicator { image: none; width: 0; }
 
 QPushButton { background: @panel; border: 1px solid @border2; border-radius: 6px; padding: 6px 14px; color: @text; }
 QPushButton:hover { border-color: @sel; }
@@ -208,6 +211,7 @@ QToolBar { background: @panel; border: none; border-bottom: 1px solid @border; s
 QToolButton { border: 1px solid transparent; border-radius: 5px; padding: 4px 10px; color: @text; background: transparent; }
 QToolButton:hover { background: @selLight; }
 QToolButton:checked { background: @selLight; border-color: @sel; color: @primaryText; font-weight: 600; }
+QToolButton[restaurar="true"] { padding: 2px; border-radius: 4px; }
 QToolButton[rol="primario"] { background: @primary; border: 1px solid @primary; color: #FFFFFF; font-weight: 600; padding: 5px 12px; }
 QToolButton[rol="primario"]:hover { background: @primaryHover; border-color: @primaryHover; }
 QStatusBar { background: @panel; border-top: 1px solid @border; color: @muted; }

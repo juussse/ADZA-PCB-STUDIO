@@ -14,6 +14,7 @@ add_library(adza_app_services STATIC
     services/JobSender.h            services/JobSender.cpp
     services/GrblLink.h             services/GrblLink.cpp
     services/JogController.h        services/JogController.cpp
+    services/HeightMapHistory.h     services/HeightMapHistory.cpp
 )
 target_include_directories(adza_app_services PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(adza_app_services PUBLIC adza_core miniz Qt6::Core Qt6::Gui)

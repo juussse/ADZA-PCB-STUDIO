@@ -20,6 +20,7 @@
 #include "Icons.h"
 #include "Controls.h"
 #include "services/GcodeExport.h"
+#include "services/HeightMapHistory.h"
 #include "ToolLibraryDialog.h"
 #include "services/ProjectFile.h"
 #include "services/ToolLibraryStore.h"
@@ -284,6 +285,22 @@ QWidget *MainWindow::buildTopBar()
     projectLabel_->setObjectName(QStringLiteral("nombreProyecto"));
     h->addWidget(projectLabel_);
 
+    // Recuperación de mapas de alturas (pequeño: solo un icono con su menú)
+    {
+        auto *rec = new QToolButton;
+        rec->setObjectName(QStringLiteral("recuperarMapas"));
+        rec->setIcon(icons::icon(QStringLiteral("history"), Qt::white));
+        rec->setIconSize(QSize(18, 18));
+        rec->setToolTip(QStringLiteral("Recuperación de mapas de alturas: los mapas medidos se guardan y se pueden volver a "
+                                       "usar si se borraron o se midió otro encima por error"));
+        rec->setPopupMode(QToolButton::InstantPopup);
+        auto *menu = new QMenu(rec);
+        menu->setObjectName(QStringLiteral("menuRecuperarMapas"));
+        rec->setMenu(menu);
+        connect(menu, &QMenu::aboutToShow, this, [this, menu] { fillHeightMapRecovery(menu); });
+        h->addWidget(rec);
+        h->addSpacing(4);
+    }
     btnSimple_ = new QPushButton(QStringLiteral("Simple"));
     btnExpert_ = new QPushButton(QStringLiteral("Experto"));
     btnSimple_->setObjectName(QStringLiteral("modoSimple"));
@@ -1281,6 +1298,57 @@ bool MainWindow::saveAs()
         f += QStringLiteral(".adza");
     s.setValue(QStringLiteral("rutas/proyectos"), QFileInfo(f).absolutePath());
     return saveProjectAs(f);
+}
+
+
+void MainWindow::fillHeightMapRecovery(QMenu *menu)
+{
+    menu->clear();
+    auto *title = menu->addAction(QStringLiteral("Recuperación de mapas de alturas"));
+    title->setEnabled(false);
+    menu->addSeparator();
+    const auto records = HeightMapHistory::list();
+    if (records.isEmpty()) {
+        menu->addAction(QStringLiteral("No hay mapas guardados"))->setEnabled(false);
+        return;
+    }
+    int n = 0;
+    for (const auto &r : records) {
+        if (++n > 15)
+            break;
+        auto *a = menu->addAction(r.label());
+        a->setToolTip(QStringLiteral("Sonda: %1").arg(r.probe));
+        const QString id = r.id;
+        connect(a, &QAction::triggered, this, [this, id] { recoverHeightMap(id); });
+    }
+}
+
+bool MainWindow::recoverHeightMap(const QString &id)
+{
+    HeightMapRecord r;
+    if (!HeightMapHistory::load(id, r)) {
+        popup::warning(this, QStringLiteral("Recuperar mapa de alturas"), QStringLiteral("No se pudo leer el mapa guardado."));
+        return false;
+    }
+    const QString cara = r.side == board::MachiningSide::Top ? QStringLiteral("superior") : QStringLiteral("inferior");
+    const bool replaces = model_->calibration().side(r.side).heightMap.measured();
+    if (!popup::question(this, QStringLiteral("Recuperar mapa de alturas"),
+                         QStringLiteral("¿Usar el mapa de alturas del %1 (%2 × %3 puntos) para la cara %4?%5\n\nSolo "
+                                        "vale si la placa no se ha movido desde que se midió y el cero Z se fija en su "
+                                        "punto de referencia (X %6, Y %7).")
+                             .arg(r.when.toString(QStringLiteral("dd/MM/yyyy HH:mm")))
+                             .arg(r.grid.nx)
+                             .arg(r.grid.ny)
+                             .arg(cara)
+                             .arg(replaces ? QStringLiteral(" El mapa actual de esa cara se sustituye (queda en el historial).")
+                                           : QString())
+                             .arg(r.grid.refX, 0, 'f', 2)
+                             .arg(r.grid.refY, 0, 'f', 2),
+                         false, true))
+        return false;
+    calibrationPage()->recoverHeightMap(r.grid, r.side, r.when.toString(QStringLiteral("yyyy-MM-dd HH:mm")), r.probe);
+    statusBar()->showMessage(QStringLiteral("Mapa de alturas recuperado (cara %1).").arg(cara), 8000);
+    return true;
 }
 
 } // namespace adza::app

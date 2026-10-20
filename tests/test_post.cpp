@@ -795,3 +795,41 @@ TEST_CASE("Corte del área de trabajo: el G-code puede salir del material solo p
     std::vector<PostStep> s2 = {{&contour, &rc, 1}};
     CHECK(postProcessGrbl(s2, ctx.board, ctx.machine, {}).ok());
 }
+
+TEST_CASE("0.9.9: el G-code sube entre tramos a la altura de desplazamiento de la operación")
+{
+    CamContext ctx;
+    ctx.board.stockWidth = 40;
+    ctx.board.stockHeight = 30;
+    ctx.board.stockDefined = true;
+    ctx.board.thickness = 1.6;
+    ctx.machine = machine::genmitsu3020ProMaxV2();
+    ctx.library = tools::defaultToolLibrary();
+    ctx.copperTop = {geo::rectangle(Point(10., 15.), 4, 4), geo::rectangle(Point(30., 15.), 4, 4)};
+    auto iso = defaultSpec(OperationType::Isolation, ctx.library, board::MachiningSide::Top);
+    iso.passes = 1;
+    iso.travelZ = 1.5;
+    auto res = generateOperation(iso, ctx);
+    REQUIRE(res.ok());
+    std::vector<PostStep> steps = {{&iso, &res, 1}};
+    auto r = postProcessGrbl(steps, ctx.board, ctx.machine, {});
+    REQUIRE(r.ok());
+    auto p = gcode::parseProgram(r.files[0].text, {});
+    int atTravel = 0, aboveTravel = 0;
+    bool cutting = false;
+    for (const auto &m : p.moves) {
+        if (m.kind != gcode::MoveKind::Rapid) {
+            cutting = cutting || m.to.z < 0;
+            continue;
+        }
+        // Entre tramos (tras haber cortado y antes del final), las subidas van a Z1.5
+        if (cutting && std::fabs(m.to.z - m.from.z) > 1e-9 && m.to.z > m.from.z) {
+            if (std::fabs(m.to.z - 1.5) < 1e-6)
+                ++atTravel;
+            else
+                ++aboveTravel;
+        }
+    }
+    CHECK(atTravel >= 1);
+    CHECK(aboveTravel <= 2);   // solo la subida final (altura segura y de cambio)
+}

@@ -600,3 +600,50 @@ TEST_CASE("0.9.6: mapa de alturas con la subida antes de la medición precisa aj
     for (size_t i = 0; i < normal.grid.z.size(); ++i)
         CHECK(std::fabs(normal.grid.z[i] - fast.grid.z[i]) < 0.01);
 }
+
+TEST_CASE("0.9.9: bordes en las cuatro caras: la placa se centra aunque mida distinto de lo indicado")
+{
+    // Placa real 0,4 mm más ancha y 0,2 mm más alta que la indicada (100 × 70)
+    auto world = realBoard();
+    world.width = 100.4;
+    world.height = 70.2;
+    sim::VirtualCnc m(world);
+    m.setWorkOffset(11.5, 8.4, -50.05);
+    m.setMachinePosition(30, 30, -20);
+    m.setTool(sim::VirtualProbe::Ball3D, 1.0, 12.3 + 0.37);
+    calib::VirtualCncIO io(m);
+    auto probe = machine::default3DProbe();
+    probe.zOffset = 12.3;
+    auto ctx = context(io, probe);
+    calib::EdgeSettings s;
+    s.width = 100, s.height = 70;
+    s.pointsPerEdge = 3;
+    const auto two = calib::probeEdges(ctx, s);
+    REQUIRE(two.ok);
+    s.allEdges = true;
+    const auto four = calib::probeEdges(ctx, s);
+    INFO(firstMessage(four.diagnostics));
+    REQUIRE(four.ok);
+    REQUIRE(four.edges.fourEdges());
+    CHECK(four.edges.bottom.size() == 3);
+    CHECK(four.edges.left.size() == 3);
+    CHECK(four.edges.measuredWidth == doctest::Approx(100.4).epsilon(1e-3));
+    CHECK(four.edges.measuredHeight == doctest::Approx(70.2).epsilon(1e-3));
+    CHECK(four.edges.angleDeg == doctest::Approx(0.6).epsilon(0.01));
+    // Centro real de la placa
+    const geo::Point c = truth(geo::Point(50.2, 35.1));
+    CHECK(std::hypot(four.edges.center.x - c.x, four.edges.center.y - c.y) < 0.01);
+    // El centro nominal (50, 35) va al centro real: el diseño queda centrado
+    const geo::Point mapped = four.edges.t.apply(geo::Point(50, 35));
+    CHECK(std::hypot(mapped.x - c.x, mapped.y - c.y) < 0.01);
+    // Con solo dos bordes, el diseño se ancla a la esquina superior derecha: se desplaza
+    // la mitad de la diferencia de tamaño
+    const geo::Point m2 = two.edges.t.apply(geo::Point(50, 35));
+    CHECK(std::hypot(m2.x - c.x, m2.y - c.y) == doctest::Approx(std::hypot(0.2, 0.1)).epsilon(0.05));
+
+    // Resolución directa: tamaños que no casan → error
+    std::string err;
+    const auto bad = calib::solveEdges(four.edges.top, four.edges.right, four.edges.bottom, four.edges.left, 90, 70, &err);
+    CHECK_FALSE(bad.measured);
+    CHECK(err.find("bordes opuestos") != std::string::npos);
+}

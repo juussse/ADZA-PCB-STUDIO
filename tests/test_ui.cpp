@@ -69,6 +69,8 @@
 #include <QSpinBox>
 #include <QVBoxLayout>
 #include "services/UndoHistory.h"
+#include "services/HeightMapHistory.h"
+#include "services/ProjectFile.h"
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QToolButton>
@@ -1565,7 +1567,7 @@ TEST_CASE("Etapa H: doble cara con volteo guiado, fiduciales desde abajo y cara 
     CHECK(std::abs(flipResult.fit.t.angleDeg()) == doctest::Approx(0.5).epsilon(0.2));   // la placa simulada está girada
     CHECK(flipResult.fit.maxResidual < 0.05);
     CHECK(m->calibration().settings.align == calib::AlignMethod::Fiducials);
-    CHECK(cnc->consoleText().contains("Cara inferior regenerada"));
+    CHECK(cnc->consoleText().contains("regenerados con las correcciones actuales"));
     // Los archivos de la cara inferior se enviaron con la alineación medida tras el volteo
     bool bottomCorrected = true;
     for (int i = 0; i < sender->fileCount(); ++i) {
@@ -1638,8 +1640,40 @@ TEST_CASE("Etapa H: doble cara con volteo guiado, fiduciales desde abajo y cara 
         return s;
     }());
     REQUIRE(cnc->openSendDialog());
-    REQUIRE(QTest_wait([&] { return cnc->consoleText().contains("detenido en el volteo"); }, 120000));
+    REQUIRE(QTest_wait([&] { return cnc->consoleText().contains("Trabajo detenido antes del archivo"); }, 120000));
     CHECK(sender->state() == JobSender::State::FileDone);
+    CHECK(cnc->pendingFile() == -1);
+
+    // Volteo cerrado a medias (Esc): al reanudar no se empieza de cero, lo medido sigue ahí
+    int flipOpens = 0;
+    cnc->setFlipHandler([&](FlipDialog &dlg) {
+        ++flipOpens;
+        const auto &cn = sim->cnc();
+        const auto &holes = cn.world().holes;
+        if (flipOpens == 1) {
+            CHECK(dlg.findChild<QPushButton *>("zonaMapaVolteo"));
+            CHECK(dlg.keyboardCheck());
+            dlg.raiseToChangeHeight();
+            double mx, my;
+            cn.boardToMachine(holes[0].u, holes[0].v, mx, my);
+            cal->goTo(mx - cn.wcoX(), my - cn.wcoY());
+            dlg.selectFiducial(0);
+            REQUIRE(dlg.assignSelected());
+            dlg.closeLater();
+            return false;
+        }
+        REQUIRE_FALSE(m->calibration().side(board::MachiningSide::Bottom).fiducials.empty());
+        CHECK(m->calibration().side(board::MachiningSide::Bottom).fiducials[0].measured);
+        dlg.setOrientationConfirmed(true);
+        return dlg.tryContinue();
+    });
+    REQUIRE(cnc->openSendDialog());
+    REQUIRE(QTest_wait([&] { return cnc->pendingFile() > 0; }, 120000));
+    CHECK(flipOpens == 1);
+    CHECK(cnc->consoleText().contains("ventana cerrada sin perder lo hecho"));
+    REQUIRE(cnc->resumePending());
+    REQUIRE(QTest_wait([&] { return sender->state() == JobSender::State::Finished; }, 120000));
+    CHECK(flipOpens == 2);
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }
@@ -2034,4 +2068,304 @@ TEST_CASE("0.9.8: corte del área de trabajo con radio de esquinas, editable y g
     editor->setOperation(j);
     QApplication::processEvents();
     CHECK_FALSE(rad->isVisibleTo(editor));
+}
+
+namespace {
+/// Diseño sencillo de una cara (cobre, contorno y dos taladros) con la secuencia rápida.
+void loadSimpleJob(MainWindow &w, QTemporaryDir &tmp)
+{
+    auto write = [](const QString &f, const char *c) {
+        QFile o(f);
+        REQUIRE(o.open(QIODevice::WriteOnly));
+        o.write(c);
+    };
+    const QString top = tmp.path() + "/s-F_Cu.gbr", edge = tmp.path() + "/s-Edge_Cuts.gbr", drl = tmp.path() + "/s.drl";
+    write(top, "%TF.FileFunction,Copper,L1,Top*%\n%FSLAX26Y26*%\n%MOMM*%\n%ADD10C,2*%\n%ADD11C,0.4*%\nD10*\n"
+               "X8000000Y10000000D03*\nX22000000Y10000000D03*\nD11*\nX8000000Y10000000D02*\nX15000000Y16000000D01*\n"
+               "X22000000Y10000000D01*\nM02*\n");
+    write(edge, "%TF.FileFunction,Profile,NP*%\n%FSLAX26Y26*%\n%MOMM*%\n%ADD10C,0.1*%\nD10*\nG01*\nX0Y0D02*\n"
+                "X30000000Y0D01*\nX30000000Y20000000D01*\nX0Y20000000D01*\nX0Y0D01*\nM02*\n");
+    write(drl, "M48\nMETRIC\nT1C0.8\n%\nT1\nX8.0Y10.0\nX22.0Y10.0\nM30\n");
+    {
+        QEventLoop loop;
+        QObject::connect(&w, &MainWindow::importFinished, &loop, &QEventLoop::quit);
+        QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+        w.importPaths({top, edge, drl});
+        loop.exec();
+    }
+    auto *m = w.model();
+    auto b = m->board();
+    geo::BBox d;
+    d.extend(geo::Point(m->designBounds().left(), m->designBounds().top()));
+    d.extend(geo::Point(m->designBounds().right(), m->designBounds().bottom()));
+    b.margin = 8;
+    b.fitStockTo(d);
+    b.sides = board::Sides::Single;
+    b.singleSidedCopper = board::CopperSide::Top;
+    m->setBoard(b);
+    auto *page = w.operationsPage();
+    QEventLoop loop;
+    QObject::connect(page, &OperationsPage::generationFinished, &loop, &QEventLoop::quit);
+    QTimer::singleShot(30000, &loop, &QEventLoop::quit);
+    REQUIRE(page->createQuickSequence(OperationsPage::QuickPlan::SingleSide, 1) >= 3);
+    loop.exec();
+}
+} // namespace
+
+TEST_CASE("0.9.9: pausa entre archivos: punto de referencia, teclado, cerrar y reanudar sin perder lo hecho")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.show();
+    loadSimpleJob(w, tmp);
+    auto *m = w.model();
+    auto *cnc = w.cncPage();
+    auto *cal = w.calibrationPage();
+    auto *sim = cnc->machineLink();
+    w.showTab(MainWindow::TabCnc);
+    cal->selectProbe(0);
+    cnc->setSimulationSpeed(1000);
+    cnc->setSendDialogHandler([&](SendJobDialog &dlg) {
+        dlg.checkAll();
+        dlg.acceptRisk(true);
+        return dlg.canSend();
+    });
+    const QPointF ref = cal->referencePoint(board::MachiningSide::Top);
+    CHECK(ref.x() == doctest::Approx(m->board().stockWidth / 2));
+    int calls = 0;
+    bool keyboardMoved = false;
+    cnc->setToolChangeHandler([&](ToolChangeDialog &dlg) {
+        ++calls;
+        if (calls == 1) {
+            // Al abrirse, la herramienta va sola al punto de referencia
+            CHECK(dlg.hasReferencePoint());
+            CHECK(sim->workPosition().x() == doctest::Approx(ref.x()).epsilon(1e-3));
+            CHECK(sim->workPosition().y() == doctest::Approx(ref.y()).epsilon(1e-3));
+            CHECK(dlg.findChild<QPushButton *>("volverReferencia")->isEnabled());
+            // Teclado: la casilla refleja Dispositivo y las teclas mueven con la ventana activa
+            REQUIRE(dlg.keyboardCheck());
+            dlg.keyboardCheck()->setChecked(true);
+            CHECK(cnc->keyboardJog());
+            dlg.show();
+            dlg.activateWindow();
+            QTest_wait([&] { return QApplication::activeWindow() == &dlg; }, 2000);
+            if (QApplication::activeWindow() == &dlg) {
+                const float x0 = sim->workPosition().x();
+                QKeyEvent press(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+                QApplication::sendEvent(&dlg, &press);
+                QTest_wait([] { return false; }, 300);
+                QKeyEvent release(QEvent::KeyRelease, Qt::Key_Right, Qt::NoModifier);
+                QApplication::sendEvent(&dlg, &release);
+                keyboardMoved = sim->workPosition().x() > x0 + 0.5f;
+            }
+            dlg.hide();
+            // Se cierra sin continuar (Esc / «Cerrar y seguir después»)
+            dlg.closeLater();
+            return false;
+        }
+        if (calls == 2) {
+            // Movido de lado por error: «Volver al punto de referencia»
+            dlg.jog(7, 3, 0);
+            CHECK(sim->workPosition().x() != doctest::Approx(ref.x()));
+            REQUIRE(dlg.goToReference());
+            CHECK(sim->workPosition().x() == doctest::Approx(ref.x()).epsilon(1e-3));
+            CHECK(sim->workPosition().y() == doctest::Approx(ref.y()).epsilon(1e-3));
+            dlg.setJogStep(1.0);
+            while (sim->tipGap() > 4.0)
+                dlg.jog(0, 0, -dlg.jogStep());
+            CHECK(dlg.probeZ());
+            dlg.closeLater();   // otra vez: el cero Z fijado no se pierde
+            return false;
+        }
+        if (calls == 3) {
+            CHECK(dlg.zCalibrated());
+            return dlg.tryContinue();
+        }
+        // Resto de cambios: normal
+        dlg.raiseToToolChange();
+        dlg.goToReference();
+        dlg.setJogStep(1.0);
+        while (sim->tipGap() > 4.0)
+            dlg.jog(0, 0, -dlg.jogStep());
+        CHECK(dlg.probeZ());
+        return dlg.tryContinue();
+    });
+    REQUIRE(cnc->openSendDialog());
+    auto *sender = cnc->sender();
+    REQUIRE(QTest_wait([&] { return cnc->pendingFile() == 1; }, 120000));
+    CHECK(calls == 1);
+    CHECK(keyboardMoved);
+    cnc->setKeyboardJog(false);
+    CHECK(sender->state() == JobSender::State::FileDone);
+    CHECK(cnc->findChild<QPushButton *>("enviarPrograma")->text().contains("Reanudar"));
+    CHECK(cnc->consoleText().contains("ventana cerrada sin perder lo hecho"));
+    // «Reanudar»: vuelve a la ventana (no empieza de cero)
+    REQUIRE(cnc->openSendDialog());
+    CHECK(calls == 2);
+    CHECK(cnc->pendingFile() == 1);
+    REQUIRE(cnc->resumePending());
+    CHECK(calls >= 3);
+    REQUIRE(QTest_wait([&] { return sender->state() == JobSender::State::Finished; }, 120000));
+    CHECK(cnc->pendingFile() == -1);
+    CHECK(cnc->findChild<QPushButton *>("enviarPrograma")->text() == "Enviar…");
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("0.9.9: mapa de alturas: cara automática, zona por centro y tamaño, ajustes y recuperación")
+{
+    QTemporaryDir tmp, hist;
+    HeightMapHistory::setDirectory(hist.path());
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.show();
+    loadSimpleJob(w, tmp);
+    auto *m = w.model();
+    auto *cal = w.calibrationPage();
+    w.showTab(MainWindow::TabCnc);
+    // Sin selector de cara: la primera de la secuencia
+    auto *sideLabel = cal->findChild<QLabel *>("caraCalibracion");
+    REQUIRE(sideLabel);
+    CHECK(sideLabel->text().contains("superior"));
+    CHECK(cal->side() == board::MachiningSide::Top);
+    CHECK_FALSE(cal->findChild<QComboBox *>("caraCalibracion"));
+    // Zona por centro y tamaño: reducir el ancho deja el mapa centrado
+    auto *cx = cal->findChild<QDoubleSpinBox *>("mapaCentroX");
+    auto *wd = cal->findChild<QDoubleSpinBox *>("mapaAncho");
+    REQUIRE(cx);
+    REQUIRE(wd);
+    cal->fitHeightMapToWorkArea(-1);
+    const auto g0 = cal->heightMapGrid();
+    CHECK(g0.x0 == doctest::Approx(1));
+    CHECK(g0.x1 == doctest::Approx(m->board().stockWidth - 1));
+    wd->setValue(wd->value() - 10);
+    const auto g1 = cal->heightMapGrid();
+    CHECK(g1.x0 == doctest::Approx(g0.x0 + 5));
+    CHECK(g1.x1 == doctest::Approx(g0.x1 - 5));
+    CHECK((g1.x0 + g1.x1) / 2 == doctest::Approx(cx->value()));
+    // Desfase positivo: por fuera del área de trabajo, con aviso
+    auto *warn = cal->findChild<QLabel *>("avisoDesfaseMapa");
+    REQUIRE(warn);
+    cal->fitHeightMapToWorkArea(3);
+    CHECK(cal->workAreaOffset() == doctest::Approx(3));
+    CHECK(cal->heightMapGrid().x0 == doctest::Approx(-3));
+    CHECK(cal->heightMapGrid().x1 == doctest::Approx(m->board().stockWidth + 3));
+    CHECK(warn->isVisibleTo(cal));
+    CHECK(cal->lastResult().contains("Sale del área de trabajo"));
+    cal->fitHeightMapToWorkArea(-1);
+    CHECK_FALSE(warn->isVisibleTo(cal));
+    // «Ajustar a espacio PCB»: cubre el contorneado (la placa de 30 × 20 más la fresa), no el material
+    REQUIRE(cal->fitHeightMapToPcb());
+    const auto gp = cal->heightMapGrid();
+    CHECK(gp.x1 - gp.x0 == doctest::Approx(30 + 2.0).epsilon(0.02));   // contorneado: fresa de 2 mm por fuera
+    CHECK(gp.y1 - gp.y0 == doctest::Approx(20 + 2.0).epsilon(0.02));
+    CHECK(gp.x0 > 1);
+    // La ventana de la zona (volteo) no se queda abierta en las pruebas
+    cal->editHeightMapArea(&w);
+
+    // Medir: se guarda en el historial; borrar y recuperar
+    cal->selectProbe(0);
+    REQUIRE(cal->measureHeightMap());
+    const auto measured = m->calibration().side(board::MachiningSide::Top).heightMap;
+    REQUIRE(measured.measured());
+    auto recs = HeightMapHistory::list();
+    REQUIRE(recs.size() == 1);
+    CHECK(recs[0].side == board::MachiningSide::Top);
+    cal->clearHeightMap();
+    CHECK_FALSE(m->calibration().side(board::MachiningSide::Top).heightMap.measured());
+    CHECK(HeightMapHistory::list().size() == 1);   // ya estaba guardado: no se repite
+    // Barra superior: botón pequeño con el menú de recuperación
+    auto *rec = w.findChild<QToolButton *>("recuperarMapas");
+    REQUIRE(rec);
+    auto *menu = rec->menu();
+    REQUIRE(menu);
+    emit menu->aboutToShow();
+    bool listed = false;
+    for (auto *a : menu->actions())
+        listed = listed || a->text().contains("cara superior");
+    CHECK(listed);
+    REQUIRE(w.recoverHeightMap(recs[0].id));
+    const auto &sc = m->calibration().side(board::MachiningSide::Top);
+    REQUIRE(sc.heightMap.measured());
+    CHECK(sc.heightMapRecovered);
+    CHECK(sc.heightMap.z == measured.z);
+    CHECK(cal->findChild<QLabel *>("infoMapa")->text().contains("Archivo recuperado"));
+    // Se guarda con el proyecto
+    const QString path = tmp.path() + "/rec.adza";
+    REQUIRE(saveProject(path, *m, "x"));
+    auto loaded = loadProject(path);
+    REQUIRE(loaded.ok);
+    CHECK(loaded.calibration.side(board::MachiningSide::Top).heightMapRecovered);
+    // Medir de nuevo quita la marca
+    REQUIRE(cal->measureHeightMap());
+    CHECK_FALSE(m->calibration().side(board::MachiningSide::Top).heightMapRecovered);
+    CHECK_FALSE(cal->findChild<QLabel *>("infoMapa")->text().contains("Archivo recuperado"));
+    // Bordes: casilla de los cuatro bordes
+    CHECK(cal->findChild<QCheckBox *>("cuatroBordes"));
+    HeightMapHistory::setDirectory(QString());
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("0.9.9: parámetros de operación: restaurar el valor de la herramienta y altura de desplazamiento")
+{
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1366, 740);
+    w.show();
+    w.showTab(MainWindow::TabOperations);
+    QApplication::processEvents();
+    auto *m = w.model();
+    auto *ops = w.operationsPage();
+    const int a = ops->addOperation(cam::OperationType::Clearing);
+    REQUIRE(a >= 0);
+    auto *editor = w.findChild<OperationEditor *>();
+    REQUIRE(editor);
+    editor->setOperation(a);
+    QApplication::processEvents();
+    auto *feed = w.findChild<QDoubleSpinBox *>("avanceXYOperacion");
+    auto *reset = w.findChild<QToolButton *>("restaurar_avanceXYOperacion");
+    REQUIRE(feed);
+    REQUIRE(reset);
+    const double saved = feed->value();
+    CHECK_FALSE(reset->isVisibleTo(editor));
+    feed->setValue(saved + 50);
+    CHECK(feed->property("valorDistinto").toBool());
+    CHECK(reset->isVisibleTo(editor));
+    reset->click();
+    CHECK(feed->value() == doctest::Approx(saved));
+    CHECK(m->operation(a).spec.tool.feedXY == doctest::Approx(saved));
+    CHECK_FALSE(feed->property("valorDistinto").toBool());
+    CHECK_FALSE(reset->isVisibleTo(editor));
+    // También la profundidad y el solapamiento
+    auto *ov = w.findChild<QDoubleSpinBox *>("solapamientoOperacion");
+    auto *ovReset = w.findChild<QToolButton *>("restaurar_solapamientoOperacion");
+    REQUIRE(ov);
+    REQUIRE(ovReset);
+    const double ov0 = ov->value();
+    ov->setValue(ov0 + 10);
+    CHECK(ovReset->isVisibleTo(editor));
+    ovReset->click();
+    CHECK(ov->value() == doctest::Approx(ov0));
+    CHECK(m->operation(a).spec.overlap == doctest::Approx(ov0 / 100));
+    // Altura de desplazamiento y enlace de tramos (vaciado)
+    auto *travel = w.findChild<QDoubleSpinBox *>("alturaDesplazamiento");
+    auto *link = w.findChild<QCheckBox *>("enlazarTramos");
+    REQUIRE(travel);
+    REQUIRE(link);
+    CHECK(travel->isVisibleTo(editor));
+    CHECK(link->isVisibleTo(editor));
+    CHECK(link->isChecked());
+    travel->setValue(2.0);
+    CHECK(m->operation(a).spec.travelZ == doctest::Approx(2.0));
+    link->setChecked(false);
+    CHECK_FALSE(m->operation(a).spec.linkPaths);
+    // En una perforación no hay enlace de tramos (pero sí altura)
+    const int d = ops->addOperation(cam::OperationType::Drilling);
+    editor->setOperation(d);
+    QApplication::processEvents();
+    CHECK_FALSE(link->isVisibleTo(editor));
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
 }

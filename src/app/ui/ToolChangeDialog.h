@@ -11,6 +11,7 @@
 #include <QDialog>
 
 class QButtonGroup;
+class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
@@ -31,6 +32,29 @@ public:
                      QWidget *parent = nullptr);
 
     bool zCalibrated() const { return zSet_; }
+    /// Al volver a abrir la ventana tras cerrarla: el cero Z ya se fijó.
+    void setZCalibrated(bool on);
+
+    /// Punto de referencia (trabajo): donde se fija el cero Z de la herramienta nueva
+    /// (el del mapa de alturas: allí su corrección vale 0). `what` lo describe.
+    void setReferencePoint(double x, double y, const QString &what);
+    bool hasReferencePoint() const { return hasRef_; }
+    /// Va al punto de referencia: sube a la altura segura si está más abajo y se
+    /// desplaza en X Y. Devuelve false si no hay conexión o la máquina se detuvo.
+    bool goToReference();
+    /// Ir al punto de referencia al mostrarse la ventana.
+    void setAutoGoToReference(bool on) { autoRef_ = on; }
+    /// Casilla «Mover con el teclado» (la conecta la pestaña Dispositivo).
+    QCheckBox *keyboardCheck() const { return keys_; }
+
+    /// La ventana se cerró sin continuar ni detener: el trabajo queda en pausa
+    /// entre archivos y se puede volver a ella sin perder lo hecho.
+    bool postponed() const { return later_; }
+    /// «Cerrar y seguir después» (también Esc o cerrar la ventana).
+    void closeLater();
+    /// Se pulsó «Detener el trabajo».
+    bool stopped() const { return stopped_; }
+    void reject() override;
 
     // Acciones (también para las pruebas)
     void jog(double dx, double dy, double dz);
@@ -43,6 +67,9 @@ public:
     /// Intenta continuar (pregunta si falta fijar Z). Devuelve true si acepta.
     bool tryContinue();
 
+protected:
+    void showEvent(QShowEvent *e) override;
+
 private:
     void sendAll(const std::vector<std::string> &lines, bool *ok = nullptr);
     void refreshPosition();
@@ -52,10 +79,15 @@ private:
     machine::MachineProfile machine_;
     MachineLink *link_;
     bool zSet_ = false;
+    bool stopped_ = false, later_ = false;
+    bool hasRef_ = false, autoRef_ = false, shown_ = false;
+    double refX_ = 0, refY_ = 0;
     bool lastOk_ = true;
     QString lastReply_;
 
-    QLabel *pos_, *simInfo_, *status_;
+    QLabel *pos_, *simInfo_, *status_, *refInfo_;
+    QPushButton *refBtn_;
+    QCheckBox *keys_;
     QComboBox *step_;
     QDoubleSpinBox *feed_, *paper_;
     QTabWidget *zTabs_;

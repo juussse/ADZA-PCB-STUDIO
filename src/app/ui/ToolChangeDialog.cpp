@@ -5,7 +5,9 @@
 #include "machine/GrblCommands.h"
 #include "services/MachineLink.h"
 
+#include <QCheckBox>
 #include <QComboBox>
+#include <QTimer>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QGridLayout>
@@ -108,6 +110,28 @@ ToolChangeDialog::ToolChangeDialog(const cam::GcodeFile &next, const machine::Ma
     connect(up, &QPushButton::clicked, this, &ToolChangeDialog::raiseToToolChange);
     machineButtons_ << up;
     mf->addRow(up);
+    // Punto de referencia: allí se fija el cero Z (el del mapa de alturas)
+    refBtn_ = new QPushButton(QStringLiteral("Volver al punto de referencia"));
+    refBtn_->setObjectName(QStringLiteral("volverReferencia"));
+    refBtn_->setToolTip(QStringLiteral("Si se movió la herramienta hacia los lados, vuelve al punto donde se fija el cero Z "
+                                       "(sube antes a la altura segura si está más abajo)."));
+    refBtn_->setEnabled(false);
+    connect(refBtn_, &QPushButton::clicked, this, [this] {
+        if (!goToReference() && link_ && link_->isConnected() && !lastOk_)
+            popup::warning(this, QStringLiteral("Punto de referencia"), lastReply_);
+    });
+    machineButtons_ << refBtn_;
+    mf->addRow(refBtn_);
+    refInfo_ = new QLabel;
+    refInfo_->setObjectName(QStringLiteral("infoReferencia"));
+    refInfo_->setWordWrap(true);
+    refInfo_->setTextFormat(Qt::RichText);
+    mf->addRow(refInfo_);
+    keys_ = new QCheckBox(QStringLiteral("Mover con el teclado"));
+    keys_->setObjectName(QStringLiteral("tecladoCambio"));
+    keys_->setToolTip(QStringLiteral("Mantener pulsada una tecla de movimiento mueve la máquina; al soltarla se detiene "
+                                     "(las teclas se configuran en Dispositivo)."));
+    mf->addRow(keys_);
     pos_ = new QLabel;
     pos_->setObjectName(QStringLiteral("posicionCambio"));
     mf->addRow(QStringLiteral("Posición (trabajo):"), pos_);
@@ -193,25 +217,36 @@ ToolChangeDialog::ToolChangeDialog(const cam::GcodeFile &next, const machine::Ma
 
     auto *bar = new QHBoxLayout;
     auto *stop = new QPushButton(QStringLiteral("Detener el trabajo"));
+    auto *later = new QPushButton(QStringLiteral("Cerrar y seguir después"));
+    later->setObjectName(QStringLiteral("cerrarSeguirDespues"));
+    later->setToolTip(QStringLiteral("Cierra la ventana sin perder lo hecho (también con Esc): el trabajo queda en pausa "
+                                     "entre archivos. Para volver, pulse «Reanudar» en Dispositivo."));
     auto *cont = new QPushButton(QStringLiteral("Continuar con el siguiente archivo"));
     cont->setObjectName(QStringLiteral("continuarSiguiente"));
     cont->setDefault(true);
     bar->addWidget(stop);
     bar->addStretch();
+    bar->addWidget(later);
     bar->addWidget(cont);
     v->addLayout(bar);
+    connect(later, &QPushButton::clicked, this, &ToolChangeDialog::closeLater);
     connect(stop, &QPushButton::clicked, this, [this] {
         if (popup::question(this, QStringLiteral("Detener el trabajo"),
-                            QStringLiteral("¿Detener el trabajo? Los archivos restantes no se ejecutarán."), false, true))
+                            QStringLiteral("¿Detener el trabajo? Los archivos restantes no se ejecutarán."), false, true)) {
+            stopped_ = true;
             reject();
+        }
     });
     connect(cont, &QPushButton::clicked, this, [this] {
         if (tryContinue())
             accept();
     });
 
+    setProperty("tecladoMovimiento", true);   // la pestaña Dispositivo atiende las teclas aquí
+    refInfo_->setText(QStringLiteral("<span style='color:gray'>Sin punto de referencia.</span>"));
     for (auto *b : machineButtons_)
         b->setEnabled(connected && b->isEnabled());
+    refBtn_->setProperty("conectado", connected);
     step_->setEnabled(connected);
     feed_->setEnabled(connected);
     if (link_)
@@ -343,6 +378,64 @@ void ToolChangeDialog::setZWithPaper()
                                         "papel antes de continuar.</span>"));
         popup::info(this, QStringLiteral("Cero Z fijado"), QStringLiteral("Retire el papel antes de continuar."));
     }
+}
+
+void ToolChangeDialog::closeLater()
+{
+    later_ = true;
+    QDialog::reject();
+}
+
+void ToolChangeDialog::reject()
+{
+    if (!stopped_)
+        later_ = true;   // Esc o cerrar la ventana: no se pierde lo hecho
+    QDialog::reject();
+}
+
+void ToolChangeDialog::setZCalibrated(bool on)
+{
+    zSet_ = on;
+    if (on)
+        status_->setText(QStringLiteral("<span style='color:#1e8449'><b>Cero Z ya fijado</b> antes de cerrar la ventana.</span>"));
+}
+
+void ToolChangeDialog::setReferencePoint(double x, double y, const QString &what)
+{
+    hasRef_ = true;
+    refX_ = x;
+    refY_ = y;
+    refInfo_->setText(QStringLiteral("Punto de referencia: <b>X %1 Y %2</b> (%3). Fije el cero Z ahí.")
+                          .arg(x, 0, 'f', 2)
+                          .arg(y, 0, 'f', 2)
+                          .arg(what.toHtmlEscaped()));
+    refBtn_->setEnabled(refBtn_->property("conectado").toBool());
+}
+
+bool ToolChangeDialog::goToReference()
+{
+    if (!hasRef_ || !link_ || !link_->isConnected())
+        return false;
+    // Nunca de lado cerca de la placa: primero a la altura segura (o se queda más arriba)
+    const double safe = std::max(machine_.safeZ, 3.0);
+    bool ok = true;
+    if (link_->workPosition().z() < safe - 1e-3)
+        sendAll({machine::grbl::jogToZ(safe, machine_.maxFeedZ)}, &ok);
+    if (ok)
+        sendAll({machine::grbl::jogToXY(refX_, refY_, machine_.maxFeedXY)}, &ok);
+    if (ok)
+        log(QStringLiteral("** En el punto de referencia X %1 Y %2").arg(refX_, 0, 'f', 2).arg(refY_, 0, 'f', 2));
+    return ok;
+}
+
+void ToolChangeDialog::showEvent(QShowEvent *e)
+{
+    QDialog::showEvent(e);
+    if (shown_)
+        return;
+    shown_ = true;
+    if (autoRef_ && hasRef_ && link_ && link_->isConnected())
+        QTimer::singleShot(0, this, [this] { goToReference(); });
 }
 
 bool ToolChangeDialog::tryContinue()

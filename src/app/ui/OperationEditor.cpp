@@ -9,6 +9,7 @@
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QStandardItemModel>
@@ -84,6 +85,19 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
     depth_->setSingleStep(0.01);
     depth_->setObjectName(QStringLiteral("profundidadOperacion"));
     overlap_ = spin(0, 90, 0, QStringLiteral(" %"), QStringLiteral("Solapamiento entre pasadas contiguas."));
+    overlap_->setObjectName(QStringLiteral("solapamientoOperacion"));
+    travelZ_ = spin(0, 50, 2, QStringLiteral(" mm"),
+                    QStringLiteral("Altura sobre la superficie a la que sube la herramienta para ir de un tramo a otro.\n"
+                                   "«De la máquina» = la altura segura del perfil de máquina. Menos altura = menos tiempo,\n"
+                                   "pero tenga en cuenta las sujeciones y el alabeo de la placa."));
+    travelZ_->setSpecialValueText(QStringLiteral("De la máquina"));
+    travelZ_->setSingleStep(0.5);
+    travelZ_->setObjectName(QStringLiteral("alturaDesplazamiento"));
+    linkPaths_ = new QCheckBox(QStringLiteral("Enlazar tramos sin subir"));
+    linkPaths_->setObjectName(QStringLiteral("enlazarTramos"));
+    linkPaths_->setToolTip(QStringLiteral(
+        "Va de un tramo al siguiente sin subir cuando el camino pasa por material que esta operación retira de\n"
+        "todos modos (nunca por el cobre que queda) y es más rápido que subir, desplazarse y bajar."));
     passes_ = new QSpinBox;
     passes_->setRange(1, 20);
     passes_->setToolTip(QStringLiteral("Número de pasadas concéntricas alrededor del cobre (más pasadas = aislamiento más ancho)."));
@@ -170,8 +184,8 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
     addRow(sTool, QStringLiteral("Herramienta"), tool_);
     addRow(sTool, QString(), widthInfo_);
     const int sCut = section(QStringLiteral("Corte"));
-    addRow(sCut, QStringLiteral("Profundidad"), depth_);
-    addRow(sCut, QStringLiteral("Solapamiento"), overlap_);
+    addRow(sCut, QStringLiteral("Profundidad"), withReset(depth_), depth_);
+    addRow(sCut, QStringLiteral("Solapamiento"), withReset(overlap_), overlap_);
     addRow(sCut, QStringLiteral("Pasadas"), passes_);
     addRow(sCut, QStringLiteral("Distancia al cobre"), clearance_);
     addRow(sCut, QStringLiteral("Límite"), boundary_);
@@ -185,16 +199,19 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
     addRow(sTabs, QStringLiteral("Pestañas"), tabCount_);
     addRow(sTabs, QStringLiteral("Ancho de pestaña"), tabWidth_);
     addRow(sTabs, QStringLiteral("Alto de pestaña"), tabHeight_);
+    const int sMoves = section(QStringLiteral("Desplazamientos"));
+    addRow(sMoves, QStringLiteral("Altura de desplazamiento"), travelZ_);
+    addRow(sMoves, QStringLiteral("Enlazar tramos"), linkPaths_);
     const int sLaser = section(QStringLiteral("Láser"));
     addRow(sLaser, QStringLiteral("Modo"), laserMode_);
     addRow(sLaser, QStringLiteral("Anillos"), rings_);
     addRow(sLaser, QStringLiteral("Ángulo de relleno"), hatch_);
     addRow(sLaser, QStringLiteral("Polaridad inversa"), invert_);
     const int sFeed = section(QStringLiteral("Avances"), true);
-    addRow(sFeed, QStringLiteral("Avance XY"), feedXY_);
-    addRow(sFeed, QStringLiteral("Avance Z"), feedZ_);
-    addRow(sFeed, QStringLiteral("Por pasada"), stepDown_);
-    addRow(sFeed, QStringLiteral("Husillo"), spindle_);
+    addRow(sFeed, QStringLiteral("Avance XY"), withReset(feedXY_), feedXY_);
+    addRow(sFeed, QStringLiteral("Avance Z"), withReset(feedZ_), feedZ_);
+    addRow(sFeed, QStringLiteral("Por pasada"), withReset(stepDown_), stepDown_);
+    addRow(sFeed, QStringLiteral("Husillo"), withReset(spindle_), spindle_);
     addRow(sFeed, QString(), feedNote);
     const int sPause = section(QStringLiteral("Pausa"));
     addRow(sPause, QStringLiteral("Mensaje"), pauseMsg_);
@@ -223,8 +240,9 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
         connect(s, &QDoubleSpinBox::valueChanged, this, toolField);
     for (auto *s : {passes_, tabCount_, rings_})
         connect(s, &QSpinBox::valueChanged, this, changed);
-    for (auto *c : {plated_, nonPlated_, invert_})
+    for (auto *c : {plated_, nonPlated_, invert_, linkPaths_})
         connect(c, &QCheckBox::toggled, this, changed);
+    connect(travelZ_, &QDoubleSpinBox::valueChanged, this, changed);
     connect(model_, &ProjectModel::operationsChanged, this, [this] {
         const int i = model_->indexOfOperation(id_);
         if (i < 0)
@@ -326,6 +344,8 @@ void OperationEditor::populate()
     tabWidth_->setValue(s.tabWidth);
     tabHeight_->setValue(s.tabHeight);
     cornerRadius_->setValue(s.cornerRadius);
+    travelZ_->setValue(s.travelZ);
+    linkPaths_->setChecked(s.linkPaths);
     laserMode_->setCurrentIndex(laserMode_->findData(static_cast<int>(s.laserMode)));
     rings_->setValue(s.laserRings);
     hatch_->setValue(s.hatchAngleDeg);
@@ -380,14 +400,16 @@ void OperationEditor::updateRows()
         {rings_, las && s.laserMode == cam::LaserMode::Rings},
         {hatch_, las && s.laserMode == cam::LaserMode::Fill},
         {invert_, las && s.laserMode == cam::LaserMode::Fill},
+        {travelZ_, !pau && !las && s.hasTool},
+        {linkPaths_, iso || clr},
         {feedXY_, !pau && s.hasTool},
         {feedZ_, !pau && s.hasTool && !las},
         {stepDown_, !pau && s.hasTool && !las},
         {spindle_, !pau && s.hasTool},
     };
     for (auto &r : rows_) {
-        if (vis.contains(r.field))
-            r.typeVisible = vis.value(r.field);
+        if (vis.contains(r.key))
+            r.typeVisible = vis.value(r.key);
         else if (sections_[r.sec].title == QLatin1String("Avances"))
             r.typeVisible = !pau && s.hasTool;   // la nota acompaña a los avances
     }
@@ -427,13 +449,44 @@ int OperationEditor::section(const QString &title, bool expanded)
     return static_cast<int>(sections_.size()) - 1;
 }
 
-void OperationEditor::addRow(int sec, const QString &label, QWidget *field)
+void OperationEditor::addRow(int sec, const QString &label, QWidget *field, QWidget *key)
 {
     if (label.isEmpty())
         sections_[sec].form->addRow(field);
     else
         sections_[sec].form->addRow(label + QLatin1Char(':'), field);
-    rows_.append({sec, label, field});
+    Row r{sec, label, field};
+    r.key = key ? key : field;
+    rows_.append(r);
+}
+
+QWidget *OperationEditor::withReset(QDoubleSpinBox *b)
+{
+    auto *box = new QWidget;
+    auto *h = new QHBoxLayout(box);
+    h->setContentsMargins(0, 0, 0, 0);
+    h->setSpacing(4);
+    h->addWidget(b, 1);
+    auto *r = new QToolButton;
+    r->setIcon(icons::icon(QStringLiteral("reset")));
+    r->setObjectName(QStringLiteral("restaurar_") + b->objectName());
+    r->setProperty("restaurar", true);
+    r->setIconSize(QSize(16, 16));
+    r->setAutoRaise(true);
+    r->setFixedSize(24, 24);
+    r->setCursor(Qt::PointingHandCursor);
+    QSizePolicy sp = r->sizePolicy();
+    sp.setRetainSizeWhenHidden(true);   // sin saltos en la fila al aparecer
+    r->setSizePolicy(sp);
+    r->hide();
+    h->addWidget(r);
+    connect(r, &QToolButton::clicked, this, [b] {
+        // Vuelve al valor de la herramienta: la casilla avisa del cambio como si se escribiera
+        b->setValue(b->property("valorGuardado").toDouble());
+        emit b->editingFinished();
+    });
+    resetButtons_.insert(b, r);
+    return box;
 }
 
 void OperationEditor::addSection(const QString &title, QWidget *content, bool expanded)
@@ -605,6 +658,8 @@ void OperationEditor::collect()
     s.tabWidth = tabWidth_->value();
     s.tabHeight = tabHeight_->value();
     s.cornerRadius = cornerRadius_->value();
+    s.travelZ = travelZ_->value();
+    s.linkPaths = linkPaths_->isChecked();
     s.laserMode = static_cast<cam::LaserMode>(laserMode_->currentData().toInt());
     s.laserRings = rings_->value();
     s.hatchAngleDeg = hatch_->value();
@@ -633,9 +688,14 @@ std::optional<tools::Tool> OperationEditor::savedTool(const cam::OperationSpec &
     return std::nullopt;
 }
 
-void OperationEditor::markDifferent(QDoubleSpinBox *b, bool differs, const QString &savedText)
+void OperationEditor::markDifferent(QDoubleSpinBox *b, bool differs, const QString &savedText, double savedValue)
 {
     b->setProperty("valorDistinto", differs);
+    b->setProperty("valorGuardado", savedValue);
+    if (auto *r = resetButtons_.value(b)) {
+        r->setVisible(differs);
+        r->setToolTip(QStringLiteral("Volver al valor guardado en la herramienta (%1)").arg(savedText));
+    }
     const QString help = b->property("ayuda").toString();
     b->setToolTip(differs ? QStringLiteral("%1\nDistinto del valor guardado en la herramienta (%2).").arg(help, savedText)
                           : help);
@@ -674,20 +734,20 @@ void OperationEditor::loadToolFields(const cam::OperationSpec &s)
     const tools::Tool ref = saved.value_or(t);
     const bool has = saved.has_value();
     markDifferent(depth_, has && s.depth > 0 && std::abs(s.depth - ref.cutDepth) > kEps,
-                  QString::number(ref.cutDepth, 'f', 3) + QStringLiteral(" mm"));
+                  QString::number(ref.cutDepth, 'f', 3) + QStringLiteral(" mm"), ref.cutDepth);
     markDifferent(overlap_, has && std::abs(s.overlap - ref.overlap) > kEps,
-                  QString::number(ref.overlap * 100, 'f', 0) + QStringLiteral(" %"));
+                  QString::number(ref.overlap * 100, 'f', 0) + QStringLiteral(" %"), ref.overlap * 100);
     if (s.hasTool) {
         markDifferent(feedXY_, has && std::abs(t.feedXY - ref.feedXY) > kEps,
-                      QString::number(ref.feedXY, 'f', 0) + QStringLiteral(" mm/min"));
+                      QString::number(ref.feedXY, 'f', 0) + QStringLiteral(" mm/min"), ref.feedXY);
         markDifferent(feedZ_, has && std::abs(t.feedZ - ref.feedZ) > kEps,
-                      QString::number(ref.feedZ, 'f', 0) + QStringLiteral(" mm/min"));
+                      QString::number(ref.feedZ, 'f', 0) + QStringLiteral(" mm/min"), ref.feedZ);
         markDifferent(stepDown_, has && std::abs(t.stepDown - ref.stepDown) > kEps,
-                      QString::number(ref.stepDown, 'f', 3) + QStringLiteral(" mm"));
+                      QString::number(ref.stepDown, 'f', 3) + QStringLiteral(" mm"), ref.stepDown);
         const bool mech = t.isMechanical();
         const double current = mech ? t.spindleRpm : t.laserPower, original = mech ? ref.spindleRpm : ref.laserPower;
         markDifferent(spindle_, has && std::abs(current - original) > kEps,
-                      QString::number(original, 'f', 0) + (mech ? QStringLiteral(" RPM") : QStringLiteral(" %")));
+                      QString::number(original, 'f', 0) + (mech ? QStringLiteral(" RPM") : QStringLiteral(" %")), original);
     }
     loading_ = wasLoading;
 }

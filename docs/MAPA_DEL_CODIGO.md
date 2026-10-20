@@ -1,4 +1,4 @@
-# Mapa del código — Adza PCB Studio (v0.9.8)
+# Mapa del código — Adza PCB Studio (v0.9.9)
 
 Este documento dice **dónde está cada archivo, qué hace y dónde tocar** para cambiar
 algo. Está pensado para adaptar el programa a tu gusto sin tener que leerlo entero.
@@ -138,8 +138,8 @@ con la que arranca el programa la primera vez).
 |---|---|---|
 | `Operation.h` | `OperationType` (Aislamiento, Vaciado, Perforación, Contorno, Láser, Pausa, Fiduciales), `OperationSpec` (todos los parámetros de una operación), `CamContext`, `OperationResult`, `OperationGenerator` (interfaz). | Añadir un parámetro a una operación (campo en `OperationSpec`). |
 | `Operations.cpp` | **Un generador por operación**: `IsolationGenerator`, `ClearingGenerator`, `DrillingGenerator`, `ContourGenerator`, `WorkAreaGenerator` (corte del área de trabajo: rectángulo del material con `cornerRadius`; comparte con el contorneado `cutRegionThrough()`), `LaserGenerator`, `FiducialGenerator`, `PauseGenerator`; el registro `operationRegistry()`; la validación común `generateOperation()`; **`defaultSpec()`** (parámetros por defecto de cada operación y qué herramienta elige); `checkSequence()`. | Cambiar cómo se calcula una trayectoria; valores por defecto de cada operación; **añadir una operación nueva** (ver §9). |
-| `Toolpath.h/.cpp` | Trayectorias (`CutChain`, `DrillHole`), estadísticas (longitud, tiempo), área barrida, **orden de cadenas y taladros** (`orderChains`, `orderDrills`). | Cambiar el orden en que se recorren pistas o agujeros. |
-| `GrblPost.h/.cpp` | **Postprocesador GRBL 1.1**: `postProcessGrbl()` convierte la secuencia en archivos de G-code (cabecera, altura segura, bajadas, M3/M5, láser M4), dividiendo en cada pausa, cambio de herramienta o de cara. `PostOptions` = opciones. | Cambiar el **texto del G-code** (cabecera, comentarios, decimales, orden de M3/G0, altura segura). |
+| `Toolpath.h/.cpp` | Trayectorias (`CutChain`, `DrillHole`), estadísticas (longitud, tiempo), área barrida, **orden de cadenas y taladros** (`orderChains`, `orderDrills`) y **enlace de tramos sin subir** (`linkChains`: une dos tramos seguidos cuando el camino entre ellos va por material que la propia trayectoria retira y es más rápido que subir; lo usan el aislamiento y el vaciado desde `generateOperation()`). | Cambiar el orden en que se recorren pistas o agujeros; el criterio para enlazar sin subir (`linkChains`). |
+| `GrblPost.h/.cpp` | **Postprocesador GRBL 1.1**: `postProcessGrbl()` convierte la secuencia en archivos de G-code (cabecera, altura segura, bajadas, M3/M5, láser M4), dividiendo en cada pausa, cambio de herramienta o de cara. Entre tramos de una operación sube a su `travelZ` (altura de desplazamiento; 0 = la segura de la máquina). `PostOptions` = opciones. | Cambiar el **texto del G-code** (cabecera, comentarios, decimales, orden de M3/G0, altura segura). |
 
 ### `src/core/gcode/GcodeProgram.h/.cpp` — leer G-code
 Lector/validador de G-code GRBL y **planificador** de movimientos (aceleración trapezoidal,
@@ -157,7 +157,7 @@ desviación de unión): da los tiempos para la simulación y la estimación de d
 | Archivo | Qué hace | Tocar para… |
 |---|---|---|
 | `Calibration.h/.cpp` | Estructuras de mapa de alturas, fiduciales y bordes; ajuste rígido (`fitRigid`), rectas, círculo por 3 puntos, avisos de calibración (`correctionNotices`). | Umbrales de los avisos («desplazamiento grande», etc.). |
-| `ProbeRoutines.h/.cpp` | **Rutinas de sondeo**: `probeHeightMap` (con punto de referencia, centro por defecto), `probeHoleCenter`, `probeEdges`. Usan G38.3 rápido + G38.2 lento. | Velocidades, número de toques, orden de la rejilla, punto de referencia. |
+| `ProbeRoutines.h/.cpp` | **Rutinas de sondeo**: `probeHeightMap` (con punto de referencia, centro por defecto), `probeHoleCenter`, `probeEdges` (bordes superior y derecho; con `EdgeSettings::allEdges`, también inferior e izquierdo y `solveEdges` de 4 bordes centra la placa). Usan G38.3 rápido + G38.2 lento. | Velocidades, número de toques, orden de la rejilla, punto de referencia. |
 | `GcodeCorrector.h/.cpp` | Aplica alineación y mapa de alturas al G-code final (`applyCorrections`), troceando los G1. | Longitud de troceo o interpolación del mapa. |
 | `DoubleSide.h/.cpp` | Doble cara: instrucciones de volteo, comprobación del eje (`checkFlip`), simetría del patrón. | Textos de las instrucciones de volteo. |
 
@@ -184,6 +184,7 @@ desviación de unión): da los tiempos para la simulación y la estimación de d
 | `MachineLink.h/.cpp` | Interfaz común del enlace con la máquina; `SimulatedMachineLink` (máquina simulada); `LinkGrblIO` (puente para las rutinas de sondeo). | — |
 | `GrblLink.h/.cpp` | **Conexión real por puerto serie** (`SerialTransport`, requiere Qt SerialPort) o con el emulador; saludo, `$$`, `$#`, estado 5 veces por segundo, alarmas. | Frecuencia de consulta de estado, tiempos de espera, baudios. |
 | `JobSender.h/.cpp` | Envío del programa línea a línea con estado por línea; se detiene ante error o alarma. | Comportamiento ante errores durante el envío. |
+| `HeightMapHistory.h/.cpp` | **Historial de mapas de alturas**: cada mapa medido (y el que se borra o se sustituye) se guarda en su archivo JSON en la carpeta de datos (`mapas_altura`); `list()`, `load()`, `save()`. Se conservan los 40 más recientes. Lo usan `CalibrationPage` (al medir o borrar) y el botón de recuperación de la barra superior (`MainWindow::fillHeightMapRecovery`, `recoverHeightMap`). | Cuántos mapas se guardan (`kMaxRecords`), dónde, qué se muestra en el menú (`HeightMapRecord::label`). |
 | `JogController.h/.cpp` | Movimiento continuo con el teclado (`$J=` cortos + cancelar 0x85 al soltar). `JogKeys` = **teclas por defecto** (flechas, RePág/AvPág) y avances. | Teclas por defecto, adelanto máximo, reducción con Mayús. |
 | `MachineProfileStore.h/.cpp` | Guarda perfiles de máquina como JSON (uno por archivo). | — |
 | `ToolLibraryStore.h/.cpp` | Guarda la biblioteca de herramientas (`tools.json`). | — |
@@ -243,10 +244,11 @@ La página se arma en `MainWindow::buildPreparePage`.
 | Archivo | Qué hace | Tocar para… |
 |---|---|---|
 | `CncPage.h/.cpp` | **Toda la pestaña Dispositivo.** El constructor está dividido por comentarios: `// --- Izquierda: visualizador y programa`, `// --- Derecha: estado, control y pestañas`, `// --- Conexiones`. Funciones: `buildMachines` (lista de máquinas/puertos), `connectMachine`/`disconnectMachine`/`useSimulatedMachine`, envío (`loadFiles`, `startJob`, `pauseOrResume`, `stopJob`, `onFileFinished`), mover (`applyJog`, `stepValue`, teclado: `handleJogKey`, `setKeyboardJog`), ceros (`setWorkZero`), `homeMachine` ($H), husillo (`toggleSpindle`, `refreshSpindleButton`), avance manual (`refreshManualLimits`), consola (`appendConsole`, `sendConsole`), correcciones (`buildCorrections`, `refreshCorrections`), reparto del espacio (`resizeEvent`). | Ver §9: pasos de movimiento (`pasoMover`), avance manual por defecto (`avanceManual`, 1000), velocidades de ensayo (`velocidadEnvio`), proporciones de los paneles (`resizeEvent`), botones de cero. |
+| (pausa entre archivos) | `CncPage::onFileFinished` → `continuePending()`: volteo y cambio de herramienta; si la ventana se cierra, el archivo queda en `pendingFile_` y «Enviar…» pasa a «Reanudar (archivo N)» (`resumePending`). El trabajo del proyecto se vuelve a generar antes de seguir (con el mapa o la alineación medidos en la pausa). Las teclas de movimiento funcionan en las ventanas con la propiedad `tecladoMovimiento` (`handleJogKey`). | Qué se hace entre archivos; cuándo se regenera el trabajo. |
 | `CalibrationPage.h/.cpp` | Subpestaña **Calibración**: mapa de alturas (rejilla, punto de referencia: `setReferenceHere`, `setReferenceCenter`), fiduciales (`goToFiducial`, `assignFiducial`, `probeFiducial`), bordes (`measureEdges`), selección de sonda (`selectProbe`, `syncProbes`), dibujo sobre el visor (`paintOverlay`). | Tamaño de rejilla por defecto, textos de los pasos, lo que se dibuja sobre la placa. |
 | `SendJobDialog.h/.cpp` | Diálogo «Enviar a la CNC»: resumen, correcciones, avisos y comprobaciones. | Textos y comprobaciones previas al envío. |
-| `ToolChangeDialog.h/.cpp` | Ventana entre archivos: cambiar herramienta, mover ejes, rehacer cero Z (sonda o papel). | Pasos del cambio de herramienta. |
-| `FlipDialog.h/.cpp` | Volteo guiado de doble cara con dibujo y comprobación de fiduciales. | — |
+| `ToolChangeDialog.h/.cpp` | Ventana entre archivos: cambiar herramienta, mover ejes, rehacer cero Z (sonda o papel). Al abrirse va sola al **punto de referencia** (el del mapa de alturas; `goToReference`, botón «Volver al punto de referencia»); casilla «Mover con el teclado». Cerrarla (Esc, «Cerrar y seguir después») no detiene el trabajo: `postponed()`; «Detener el trabajo»: `stopped()`. | Pasos del cambio de herramienta; a qué altura se desplaza al punto de referencia. |
+| `FlipDialog.h/.cpp` | Volteo guiado de doble cara con dibujo y comprobación de fiduciales. Con `fresh = false` (al volver a abrirlo) conserva lo medido. Botón «Zona del mapa…» (`CalibrationPage::editHeightMapArea`). | — |
 | `GrblSettingsDialog.h/.cpp` | Ajustes `$$` de GRBL: leer, editar con confirmación, comparar con el perfil. | — |
 | `JogKeysDialog.h/.cpp` | Configurar las teclas de mover. | — |
 | `MachineProfileDialog.h/.cpp` | Crear/editar/duplicar/borrar perfiles de máquina y sus sondas. | Campos del perfil que se pueden editar. |
@@ -330,6 +332,10 @@ Ejecutar: en Qt Creator, *Herramientas → Pruebas*, o `ctest` en la carpeta de 
 | Búsqueda de bordes: retirada del canto, distancias y subida | `ui/CalibrationPage.cpp` → controles de la pestaña Bordes (`eRetreat_`, `eRetract_`, `eInset_`…); `core/calib/ProbeRoutines.cpp` → `probeEdges`, lambda `edgePoint`. |
 | Reconocer otras extensiones o nombres de capas | `core/layers/LayerClassifier.cpp` → tabla de extensiones y `classify()`. |
 | Rejilla y referencia del mapa de alturas | `ui/CalibrationPage.cpp` (`setReferenceHere`, `setReferenceCenter`) y `core/calib/ProbeRoutines.cpp` (`probeHeightMap`). |
+| Zona del mapa de alturas (centro y tamaño, desfase, «Ajustar a espacio PCB») | `ui/CalibrationPage.cpp` → `heightMapGrid()` / `setHeightMapGrid()` (centro `hcx_`, `hcy_`, tamaño `hw_`, `hh_`), `fitHeightMapToWorkArea(offset)`, `fitHeightMapToPcb()` (toma el G-code del contorneado), `editHeightMapArea()` (ventana desde el volteo). |
+| Cara que se calibra | `ui/CalibrationPage.cpp` → `sequenceSide()` (primera de la secuencia), `setSide()` (la llama Dispositivo con la cara del archivo en curso), `followSequence()`. |
+| Altura de desplazamiento entre tramos y enlace sin subir | `core/cam/Operation.h` (`travelZ`, `linkPaths`), `core/cam/Operations.cpp` → `generateOperation()` (llama a `linkChains`), `core/cam/GrblPost.cpp` (usa `travelZ`), `ui/OperationEditor.cpp` (sección «Desplazamientos»). |
+| Botón para volver al valor de la herramienta | `ui/OperationEditor.cpp` → `withReset()` y `markDifferent()` (propiedad `valorGuardado`). |
 | Colores de la placa simulada | `ui/SimulationView.cpp` → `cellColor()`. |
 | Tamaño/transparencia del cubo 3D | `ui/ViewCube.cpp` (opacidad) y `SimulationView::cubeArea()` (tamaño). |
 | Rueda del ratón en campos numéricos | `ui/Controls.cpp` → `installWheelGuard()` (clase `WheelGuard`). |
@@ -360,6 +366,7 @@ Ejecutar: en Qt Creator, *Herramientas → Pruebas*, o `ctest` en la carpeta de 
 | Preferencias (tema, modo experto, panel contraído, teclado activo, teclas, exportación, últimas carpetas usadas, tamaño de la ventana) | Registro: `HKEY_CURRENT_USER\Software\Adza\Adza PCB Studio` (claves `interfaz/tema`, `interfaz/experto`, `teclado/activo`, `exportar/zip`…) | `QSettings` en `Theme.cpp`, `MainWindow.cpp`, `CncPage.cpp`, `JogController.cpp`, `GcodeExportDialog.cpp`, `SimulationPage.cpp` |
 | Perfiles de máquina | `%APPDATA%\Adza\Adza PCB Studio\machines\*.json` | `services/MachineProfileStore.cpp` |
 | Biblioteca de herramientas | `%APPDATA%\Adza\Adza PCB Studio\tools.json` | `services/ToolLibraryStore.cpp` |
+| Historial de mapas de alturas (recuperación) | `%APPDATA%\Adza\Adza PCB Studio\mapas_altura\*.json` | `services/HeightMapHistory.cpp` |
 | Proyectos | Donde los guardes: `.adza` (ZIP con `project.json` + archivos originales) | `services/ProjectFile.cpp` |
 
 El nombre de la organización y de la aplicación (que deciden esas rutas) están en

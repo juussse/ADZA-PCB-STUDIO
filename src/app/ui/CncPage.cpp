@@ -841,8 +841,11 @@ bool CncPage::handleJogKey(QKeyEvent *ke)
         applyJog();
         return true;
     }
-    // Solo en Dispositivo, con la ventana activa y sin escribir en un campo de texto
-    if (!isVisible() || !window()->isActiveWindow())
+    // Solo en Dispositivo (o en una ventana suya que lo permita: cambio de herramienta,
+    // volteo), con la ventana activa y sin escribir en un campo de texto
+    QWidget *active = QApplication::activeWindow();
+    const bool inDialog = active && active != window() && active->property("tecladoMovimiento").toBool();
+    if (!inDialog && (!isVisible() || !window()->isActiveWindow()))
         return false;
     if (QWidget *f = QApplication::focusWidget()) {
         if (qobject_cast<QLineEdit *>(f) || qobject_cast<QAbstractSpinBox *>(f) || qobject_cast<QKeySequenceEdit *>(f)
@@ -1316,12 +1319,16 @@ bool CncPage::beginFile(int index)
         popup::warning(this, QStringLiteral("Enviar"), QStringLiteral("La máquina no está conectada."));
         return false;
     }
+    pendingFile_ = -1;
+    calib_->setSide(sender_->file(index).side);   // la calibración sigue a la cara que se mecaniza
     appendConsole(QStringLiteral("** Enviando %1").arg(QString::fromStdString(sender_->file(index).name)));
     return sender_->startFile(index);
 }
 
 bool CncPage::openSendDialog()
 {
+    if (pendingFile_ >= 0 && !sender_->busy())
+        return resumePending();   // pausa entre archivos con la ventana cerrada: se vuelve a ella
     if (sender_->busy()) {
         popup::info(this, QStringLiteral("Enviar a la CNC"), QStringLiteral("Ya se está enviando un trabajo: páuselo o deténgalo antes."));
         return false;
@@ -1384,12 +1391,40 @@ void CncPage::pauseOrResume()
 
 void CncPage::stopJob()
 {
+    if (pendingFile_ >= 0 && !sender_->busy()) {
+        appendConsole(QStringLiteral("** Trabajo detenido en la pausa antes del archivo %1 de %2.")
+                          .arg(pendingFile_ + 1)
+                          .arg(sender_->fileCount()));
+        pendingFile_ = -1;
+        updateState();
+        return;
+    }
     sender_->stop();
+}
+
+bool CncPage::resumePending()
+{
+    if (pendingFile_ < 0 || sender_->busy())
+        return false;
+    continuePending();
+    return true;
+}
+
+void CncPage::bindKeyboardCheck(QCheckBox *c)
+{
+    if (!c)
+        return;
+    c->setChecked(keyboardJog_);
+    if (keysInfo_)
+        c->setToolTip(c->toolTip() + QStringLiteral("\n") + keysInfo_->text());
+    connect(c, &QCheckBox::toggled, this, &CncPage::setKeyboardJog);
 }
 
 void CncPage::onFileFinished(int index)
 {
     if (index + 1 >= sender_->fileCount()) {
+        pendingFile_ = -1;
+        calib_->followSequence();
         appendConsole(QStringLiteral("** Trabajo terminado."));
         popup::info(this, QStringLiteral("Trabajo terminado"),
                     QStringLiteral("Se enviaron los %1 archivo(s). Apague el husillo, aspire el polvo y retire la placa con "
@@ -1397,63 +1432,115 @@ void CncPage::onFileFinished(int index)
                         .arg(sender_->fileCount()));
         return;
     }
-    cam::GcodeFile nf = sender_->file(index + 1);
+    pendingFile_ = index + 1;
+    pendingFlipDone_ = false;
+    pendingFlipFresh_ = true;
+    pendingZSet_ = false;
+    if (link_ == simLink_ && sender_->file(index + 1).toolChange)
+        simLink_->simulateToolChange(((index + 1) % 2) ? 1.37 : -0.84);   // otra longitud de herramienta
+    continuePending();
+}
+
+void CncPage::continuePending()
+{
+    const int next = pendingFile_;
+    if (next <= 0 || next >= sender_->fileCount()) {
+        pendingFile_ = -1;
+        updateState();
+        return;
+    }
+    auto postponed = [this, next] {
+        appendConsole(QStringLiteral("** Pausa antes del archivo %1 de %2: ventana cerrada sin perder lo hecho. Pulse "
+                                     "«Reanudar» para volver a ella.")
+                          .arg(next + 1)
+                          .arg(sender_->fileCount()));
+        updateState();
+    };
+    auto stopped = [this, next] {
+        appendConsole(QStringLiteral("** Trabajo detenido antes del archivo %1 de %2.").arg(next + 1).arg(sender_->fileCount()));
+        pendingFile_ = -1;
+        updateState();
+    };
+    cam::GcodeFile nf = sender_->file(next);
     // Doble cara: antes del primer archivo de la otra cara, volteo guiado y fiduciales
-    if (nf.sideChange || nf.side != sender_->file(index).side) {
-        FlipDialog flip(model_, calib_, link_, machineFn_(), this);
+    if (!pendingFlipDone_ && (nf.sideChange || nf.side != sender_->file(next - 1).side)) {
+        FlipDialog flip(model_, calib_, link_, machineFn_(), this, pendingFlipFresh_);
+        pendingFlipFresh_ = false;   // al volver a abrirla se conserva lo medido
+        bindKeyboardCheck(flip.keyboardCheck());
         bool ok;
         if (popup::automaticAnswers())
             ok = flipHandler_ ? flipHandler_(flip) : flip.tryContinue();
         else
             ok = flip.exec() == QDialog::Accepted;
         if (!ok) {
-            appendConsole(QStringLiteral("** Trabajo detenido en el volteo (antes del archivo %1 de %2).")
-                              .arg(index + 2)
-                              .arg(sender_->fileCount()));
+            if (flip.postponed())
+                postponed();
+            else
+                stopped();
             return;
         }
+        pendingFlipDone_ = true;
         appendConsole(QStringLiteral("** Volteo: %1.").arg(flip.summary()));
-        if (projectJob_) {
-            // La cara inferior se vuelve a generar con la alineación recién medida
-            const int count = sender_->fileCount();
-            if (!loadProjectJob() || sender_->fileCount() != count) {
-                popup::warning(this, QStringLiteral("Volteo"),
-                               QStringLiteral("No se pudo volver a generar la cara inferior con la alineación (el trabajo "
-                                              "cambió). Cárguelo de nuevo y envíe desde el archivo %1.")
-                                   .arg(index + 2));
-                return;
-            }
-            updating_ = true;
-            fileCombo_->setCurrentIndex(index + 1);
-            updating_ = false;
-            sender_->showFile(index + 1);
-            nf = sender_->file(index + 1);
-            appendConsole(QStringLiteral("** Cara inferior regenerada con la alineación medida."));
-        } else {
-            appendConsole(QStringLiteral("** G-code externo: la alineación medida no se aplica (se envía tal cual)."));
-        }
     }
-    if (nf.toolChange)
-        if (link_ == simLink_)
-            simLink_->simulateToolChange(((index + 1) % 2) ? 1.37 : -0.84);   // otra longitud de herramienta
+    calib_->setSide(nf.side);
     ToolChangeDialog dlg(nf, machineFn_(), link_, this);
+    {
+        // Punto de referencia: donde se fija el cero Z de la herramienta nueva (el del mapa de alturas)
+        const QPointF ref = calib_->referencePoint(nf.side);
+        const bool hm = model_->calibration().side(nf.side).heightMap.measured();
+        dlg.setReferencePoint(ref.x(), ref.y(),
+                              hm ? QStringLiteral("referencia del mapa de alturas")
+                                 : QStringLiteral("referencia prevista del mapa de alturas"));
+        dlg.setAutoGoToReference(true);
+        dlg.setZCalibrated(pendingZSet_);
+    }
+    bindKeyboardCheck(dlg.keyboardCheck());
     bool go;
-    if (popup::automaticAnswers())
+    if (popup::automaticAnswers()) {
+        dlg.goToReference();   // pruebas: no hay ventana que se muestre
         go = toolChangeHandler_ ? toolChangeHandler_(dlg) : dlg.tryContinue();
-    else
+    } else {
         go = dlg.exec() == QDialog::Accepted;
+    }
+    pendingZSet_ = pendingZSet_ || dlg.zCalibrated();
     if (!go) {
-        appendConsole(QStringLiteral("** Trabajo detenido antes del archivo %1 de %2.").arg(index + 2).arg(sender_->fileCount()));
+        if (dlg.postponed())
+            postponed();
+        else
+            stopped();
         return;
     }
+    // Trabajo del proyecto: se vuelve a generar antes de seguir, con lo medido en la
+    // pausa (alineación tras el volteo, un mapa de alturas nuevo…)
+    if (projectJob_) {
+        const int count = sender_->fileCount();
+        if (!loadProjectJob() || sender_->fileCount() != count) {
+            popup::warning(this, QStringLiteral("Pausa entre archivos"),
+                           QStringLiteral("No se pudo volver a generar el trabajo con las correcciones (el trabajo "
+                                          "cambió). Cárguelo de nuevo y envíe desde el archivo %1.")
+                               .arg(next + 1));
+            pendingFile_ = -1;
+            updateState();
+            return;
+        }
+        sender_->showFile(next);
+        nf = sender_->file(next);
+        appendConsole(QStringLiteral("** Archivos siguientes regenerados con las correcciones actuales."));
+    } else if (pendingFlipDone_ && nf.side != sender_->file(next - 1).side) {
+        appendConsole(QStringLiteral("** G-code externo: la alineación medida no se aplica (se envía tal cual)."));
+    }
+    pendingFile_ = -1;
     updating_ = true;
-    fileCombo_->setCurrentIndex(index + 1);
+    fileCombo_->setCurrentIndex(next);
     updating_ = false;
-    if (!confirmFile(index + 1))
+    if (!confirmFile(next)) {
+        updateState();
         return;
+    }
     appendConsole(QStringLiteral("** Enviando %1").arg(QString::fromStdString(nf.name)));
-    sender_->startFile(index + 1);
+    sender_->startFile(next);
     pushJobToView();
+    updateState();
 }
 
 void CncPage::updateLive()
@@ -1595,7 +1682,10 @@ void CncPage::updateState()
     case JobSender::State::Idle: st = QStringLiteral("En reposo"); break;
     case JobSender::State::Running: st = QStringLiteral("Enviando"); break;
     case JobSender::State::Paused: st = QStringLiteral("En pausa"); break;
-    case JobSender::State::FileDone: st = QStringLiteral("Archivo terminado: cambio de herramienta"); break;
+    case JobSender::State::FileDone:
+        st = pendingFile_ >= 0 ? QStringLiteral("Pausa entre archivos: falta continuar con el archivo %1").arg(pendingFile_ + 1)
+                               : QStringLiteral("Archivo terminado: cambio de herramienta");
+        break;
     case JobSender::State::Finished: st = QStringLiteral("Trabajo terminado"); break;
     case JobSender::State::Stopped: st = QStringLiteral("Detenido"); break;
     case JobSender::State::Error: st = QStringLiteral("Error"); break;
@@ -1632,10 +1722,14 @@ void CncPage::updateState()
                                  ? QStringLiteral(" <span style='color:gray'>· GRBL: %1</span>").arg(machineState)
                                  : QString()));
     const bool busy = sender_->busy();
+    const bool pending = pendingFile_ >= 0 && !busy;
     btnSend_->setEnabled(!busy && sender_->fileCount() > 0);
+    btnSend_->setText(pending ? QStringLiteral("Reanudar (archivo %1)").arg(pendingFile_ + 1) : QStringLiteral("Enviar…"));
+    btnSend_->setToolTip(pending ? QStringLiteral("Vuelve a la ventana de la pausa entre archivos, donde se dejó.")
+                                 : QStringLiteral("Abre el diálogo «Enviar a la CNC»: correcciones, avisos y comprobaciones."));
     btnPause_->setEnabled(busy);
     btnPause_->setText(sender_->state() == JobSender::State::Paused ? QStringLiteral("Reanudar") : QStringLiteral("Pausa"));
-    btnStop_->setEnabled(busy);
+    btnStop_->setEnabled(busy || pending);
     fileCombo_->setEnabled(!busy);
 }
 

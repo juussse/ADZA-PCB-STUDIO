@@ -48,8 +48,10 @@ private:
 class FlipDialog : public QDialog {
     Q_OBJECT
 public:
+    /// `fresh` = primera vez que se abre en este volteo: se olvidan las medidas viejas
+    /// de la cara inferior. Al volver a abrirla (tras cerrarla con Esc) se conservan.
     FlipDialog(ProjectModel *model, CalibrationPage *calib, MachineLink *link, const machine::MachineProfile &machine,
-               QWidget *parent = nullptr);
+               QWidget *parent = nullptr, bool fresh = true);
 
     /// Cómo se recupera la posición tras voltear.
     enum class Mode {
@@ -75,6 +77,15 @@ public:
     calib::FlipCheck check() const;
     /// Continuar con la cara inferior: exige un ajuste válido (o confirmar que se sigue sin alinear).
     bool tryContinue();
+    /// Cambiar la zona y los puntos del mapa de alturas de esta cara.
+    void editHeightMapArea();
+    /// Casilla «Mover con el teclado» (la conecta la pestaña Dispositivo).
+    QCheckBox *keyboardCheck() const { return keys_; }
+    /// Cerrada sin continuar ni detener (Esc, «Cerrar y seguir después»): se vuelve sin perder lo hecho.
+    bool postponed() const { return later_; }
+    bool stopped() const { return stopped_; }
+    void closeLater();
+    void reject() override;
 
 private:
     void refresh();
@@ -93,6 +104,8 @@ private:
     QPushButton *edgesBtn_;
     QLabel *modeInfo_;
     double verifyError_ = 0;
+    QCheckBox *keys_ = nullptr;
+    bool later_ = false, stopped_ = false;
 };
 
 } // namespace adza::app

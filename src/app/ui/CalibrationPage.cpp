@@ -8,6 +8,7 @@
 #include "gcode/GcodeProgram.h"
 #include "machine/GrblCommands.h"
 #include "services/CamContextBuilder.h"
+#include "services/HeightMapHistory.h"
 #include "services/MachineLink.h"
 #include "services/ProjectModel.h"
 
@@ -15,6 +16,8 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
+#include <QDialog>
+#include <QFileInfo>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QGridLayout>
@@ -99,18 +102,16 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
     right->addWidget(steps_);
     {
         auto *top = new QHBoxLayout;
-        side_ = new QComboBox;
-        side_->setObjectName(QStringLiteral("caraCalibracion"));
-        side_->addItem(QStringLiteral("Cara superior"));
-        side_->addItem(QStringLiteral("Cara inferior"));
-        side_->setCurrentIndex(model_->board().sides == board::Sides::Single
-                                       && model_->board().singleSidedCopper == board::CopperSide::Bottom
-                                   ? 1
-                                   : 0);
+        // La cara no se elige: es la primera de la secuencia (con la que se empieza)
+        // o, durante el envío, la del archivo actual (tras el volteo, la inferior)
+        sideValue_ = sequenceSide();
+        sideLabel_ = new QLabel;
+        sideLabel_->setObjectName(QStringLiteral("caraCalibracion"));
+        sideLabel_->setToolTip(QStringLiteral("Cara que se calibra: la primera de la secuencia (con la que se empieza). "
+                                              "Tras voltear la placa, la inferior."));
         probe_ = new QComboBox;
         probe_->setObjectName(QStringLiteral("sondaCalibracion"));
-        top->addWidget(new QLabel(QStringLiteral("Cara:")));
-        top->addWidget(side_);
+        top->addWidget(sideLabel_);
         top->addWidget(new QLabel(QStringLiteral("Sonda:")));
         top->addWidget(probe_, 1);
         right->addLayout(top);
@@ -133,19 +134,25 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
             "herramienta en ese punto.<br>"
             "La corrección se activa en la pestaña <b>Correcciones</b>.")));
         auto *f = new QFormLayout;
-        // 6 mm dentro del borde: fuera de los fiduciales sugeridos
-        hx0_ = spin(-500, 500, 6, 2);
-        hy0_ = spin(-500, 500, 6, 2);
-        hx1_ = spin(-500, 500, W - 6, 2);
-        hy1_ = spin(-500, 500, H - 6, 2);
+        // Zona por su centro y su tamaño (6 mm dentro del borde: fuera de los fiduciales
+        // sugeridos). Así, para dejar fuera las orillas, basta reducir el ancho o el alto.
+        hcx_ = spin(-500, 500, W / 2, 2);
+        hcy_ = spin(-500, 500, H / 2, 2);
+        hw_ = spin(1, 1000, std::max(1.0, W - 12), 2);
+        hh_ = spin(1, 1000, std::max(1.0, H - 12), 2);
+        hcx_->setObjectName(QStringLiteral("mapaCentroX"));
+        hcy_->setObjectName(QStringLiteral("mapaCentroY"));
+        hw_->setObjectName(QStringLiteral("mapaAncho"));
+        hh_->setObjectName(QStringLiteral("mapaAlto"));
         auto *r1 = new QHBoxLayout;
-        r1->addWidget(hx0_);
-        r1->addWidget(hy0_);
+        r1->addWidget(hcx_);
+        r1->addWidget(hcy_);
         auto *r2 = new QHBoxLayout;
-        r2->addWidget(hx1_);
-        r2->addWidget(hy1_);
-        f->addRow(QStringLiteral("Desde X, Y:"), r1);
-        f->addRow(QStringLiteral("Hasta X, Y:"), r2);
+        r2->addWidget(hw_);
+        r2->addWidget(new QLabel(QStringLiteral("×")));
+        r2->addWidget(hh_);
+        f->addRow(QStringLiteral("Centro X, Y:"), r1);
+        f->addRow(QStringLiteral("Ancho × alto:"), r2);
         hnx_ = ispin(2, 40, std::clamp(static_cast<int>(std::round(W / 15)) + 1, 2, 12));
         hny_ = ispin(2, 40, std::clamp(static_cast<int>(std::round(H / 15)) + 1, 2, 12));
         hnx_->setObjectName(QStringLiteral("mapaNx"));
@@ -204,43 +211,42 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         f->addRow(QStringLiteral("Vista del mapa:"), hView_);
         f->addRow(QStringLiteral("Exageración:"), hExag_);
         v->addLayout(f);
-        auto *bBoard = new QPushButton(QStringLiteral("Ajustar a la placa"));
+        // Ajustes rápidos de la zona
+        hOffset_ = spin(-20, 30, -1.0, 1);
+        hOffset_->setObjectName(QStringLiteral("desfaseMapa"));
+        hOffset_->setToolTip(QStringLiteral(
+            "Distancia del borde del mapa al del área de trabajo. Negativo = hacia dentro (por defecto 1 mm, para que "
+            "la sonda no resbale por el canto). Positivo = por fuera, sobre el material en bruto: útil para medir antes "
+            "del corte del área de trabajo."));
+        auto *bBoard = new QPushButton(QStringLiteral("Ajustar al área de trabajo"));
         bBoard->setObjectName(QStringLiteral("ajustarMapaPlaca"));
-        bBoard->setToolTip(QStringLiteral("La zona cubre la placa completa (1 mm dentro del borde), en su posición real si ya "
-                                          "se alineó: así el mapa abarca todo el G-code"));
+        bBoard->setToolTip(QStringLiteral("La zona cubre el área de trabajo (el material de Proyecto) más el desfase, en "
+                                          "su posición real si ya se alineó"));
         connect(bBoard, &QPushButton::clicked, this, &CalibrationPage::fitHeightMapToBoard);
-        v->addWidget(bBoard);
-        for (auto *sp : {hx0_, hy0_, hx1_, hy1_})
+        auto *ro = new QHBoxLayout;
+        ro->addWidget(new QLabel(QStringLiteral("Desfase:")));
+        ro->addWidget(hOffset_);
+        ro->addWidget(bBoard, 1);
+        v->addLayout(ro);
+        hOffsetWarn_ = note(QStringLiteral(
+            "<span style='color:#d35400'>El mapa sale del área de trabajo: esos puntos deben caer sobre el material en "
+            "bruto (con cobre). Si la placa es irregular o tiene cortes, la sonda puede no tocar nada. Esa franja se "
+            "desecha con el corte del área de trabajo.</span>"));
+        hOffsetWarn_->setObjectName(QStringLiteral("avisoDesfaseMapa"));
+        hOffsetWarn_->setVisible(false);
+        v->addWidget(hOffsetWarn_);
+        connect(hOffset_, &QDoubleSpinBox::valueChanged, this, [this](double d) { hOffsetWarn_->setVisible(d > 0); });
+        for (auto *sp : {hcx_, hcy_, hw_, hh_})
             connect(sp, &QDoubleSpinBox::valueChanged, this, [this] { updatePlan(); });
         for (auto *sp : {hnx_, hny_})
             connect(sp, &QSpinBox::valueChanged, this, [this] { updatePlan(); });
         connect(hView_, &QComboBox::currentIndexChanged, this, [this] { emit overlayChanged(); });
         connect(hExag_, &QDoubleSpinBox::valueChanged, this, [this] { emit overlayChanged(); });
-        auto *bArea = new QPushButton(QStringLiteral("Zona de las trayectorias"));
-        bArea->setToolTip(QStringLiteral("La zona del mapa cubre las trayectorias de esta cara (2 mm de margen)"));
-        connect(bArea, &QPushButton::clicked, this, [this] {
-            const auto T = board::machiningTransform(model_->board(), side());
-            geo::BBox b;
-            for (const auto &op : model_->operations()) {
-                if (op.spec.isPause() || op.spec.side != side() || !op.result)
-                    continue;
-                for (const auto &tp : op.result->toolpaths) {
-                    for (const auto &c : tp.chains)
-                        for (const auto &q : c.pts)
-                            b.extend(T.apply(geo::Point(q.x, q.y)));
-                    for (const auto &d : tp.drills)
-                        b.extend(T.apply(d.pos));
-                }
-            }
-            if (!b.valid) {
-                popup::info(this, QStringLiteral("Mapa de alturas"), QStringLiteral("Genere antes las operaciones de esta cara."));
-                return;
-            }
-            hx0_->setValue(std::max(0.5, b.minX - 2));
-            hy0_->setValue(std::max(0.5, b.minY - 2));
-            hx1_->setValue(std::min(model_->board().stockWidth - 0.5, b.maxX + 2));
-            hy1_->setValue(std::min(model_->board().stockHeight - 0.5, b.maxY + 2));
-        });
+        auto *bArea = new QPushButton(QStringLiteral("Ajustar a espacio PCB"));
+        bArea->setObjectName(QStringLiteral("ajustarMapaPcb"));
+        bArea->setToolTip(QStringLiteral("La zona cubre solo la placa final: el G-code del contorneado (el mayor de la "
+                                         "placa), sin los fiduciales ni el corte del área de trabajo"));
+        connect(bArea, &QPushButton::clicked, this, [this] { fitHeightMapToPcb(); });
         v->addWidget(bArea);
         auto *bMeasure = new QPushButton(QStringLiteral("Medir el mapa de alturas"));
         bMeasure->setObjectName(QStringLiteral("medirMapa"));
@@ -332,7 +338,8 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
             "Sin fiduciales: la sonda 3D busca el <b>borde superior</b> y el <b>derecho</b> de la placa (sondea en Z "
             "avanzando hasta que ya no hay placa, baja junto al canto y lo toca en horizontal) en varios puntos, por el "
             "centro de cada borde y lejos de las esquinas (sujeciones). Con las dos rectas calcula el giro, la esquina y el "
-            "centro. Supone una placa rectangular de las medidas indicadas.")));
+            "centro. Supone una placa rectangular de las medidas indicadas. Con «Medir los cuatro bordes» mide también el "
+            "inferior y el izquierdo y centra el diseño entre los bordes opuestos (más preciso en doble cara).")));
         auto *f = new QFormLayout;
         eX_ = spin(-500, 500, 0, 2);
         eY_ = spin(-500, 500, 0, 2);
@@ -348,6 +355,13 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         f->addRow(QStringLiteral("Alto de la placa:"), eH_);
         ePts_ = ispin(2, 6, 3);
         f->addRow(QStringLiteral("Puntos por borde:"), ePts_);
+        eAll_ = new QCheckBox(QStringLiteral("Medir los cuatro bordes"));
+        eAll_->setObjectName(QStringLiteral("cuatroBordes"));
+        eAll_->setToolTip(QStringLiteral(
+            "Mide también el borde inferior y el izquierdo. El diseño se centra entre los bordes opuestos (no depende de "
+            "que la placa mida exactamente lo indicado) y se obtiene su tamaño real. Más lento y más preciso: "
+            "recomendable en doble cara, para que los taladros de las dos caras coincidan."));
+        f->addRow(QString(), eAll_);
         eStep_ = spin(0.2, 5, 1.0, 2);
         f->addRow(QStringLiteral("Avance de la búsqueda:"), eStep_);
         eCorner_ = spin(0, 100, 15.0, 1);
@@ -393,10 +407,6 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
     right->addWidget(result_);
 
     // --- Conexiones ----------------------------------------------------------
-    connect(side_, &QComboBox::currentIndexChanged, this, [this] {
-        resetSimulatedBoard();
-        refresh();
-    });
     connect(probe_, &QComboBox::currentIndexChanged, this, [this] {
         updatePlan();
         updateSteps();
@@ -415,6 +425,14 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         }
     });
     connect(model_, &ProjectModel::layersReset, this, [this] { updatePlan(); });
+    connect(model_, &ProjectModel::operationsChanged, this, [this] {
+        if (autoSide_ && sequenceSide() != sideValue_) {
+            sideValue_ = sequenceSide();
+            resetSimulatedBoard();
+            refresh();
+        }
+        updateSideLabel();
+    });
     connect(model_, &ProjectModel::placementChanged, this, [this] { updatePlan(); });
     connect(model_, &ProjectModel::calibrationChanged, this, [this] {
         if (!updating_)
@@ -426,10 +444,10 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
             setReferenceCenter();
         eW_->setValue(b.stockWidth);
         eH_->setValue(b.stockHeight);
-        hx0_->setValue(6);
-        hy0_->setValue(6);
-        hx1_->setValue(std::max(7.0, b.stockWidth - 6));
-        hy1_->setValue(std::max(7.0, b.stockHeight - 6));
+        hcx_->setValue(b.stockWidth / 2);
+        hcy_->setValue(b.stockHeight / 2);
+        hw_->setValue(std::max(1.0, b.stockWidth - 12));
+        hh_->setValue(std::max(1.0, b.stockHeight - 12));
         hnx_->setValue(std::clamp(static_cast<int>(std::round(b.stockWidth / 15)) + 1, 2, 12));
         hny_->setValue(std::clamp(static_cast<int>(std::round(b.stockHeight / 15)) + 1, 2, 12));
         resetSimulatedBoard();
@@ -741,10 +759,10 @@ double CalibrationPage::reliefExaggeration() const
 calib::GridSpec CalibrationPage::heightMapGrid() const
 {
     calib::GridSpec g;
-    g.x0 = std::min(hx0_->value(), hx1_->value());
-    g.x1 = std::max(hx0_->value(), hx1_->value());
-    g.y0 = std::min(hy0_->value(), hy1_->value());
-    g.y1 = std::max(hy0_->value(), hy1_->value());
+    g.x0 = hcx_->value() - hw_->value() / 2;
+    g.x1 = hcx_->value() + hw_->value() / 2;
+    g.y0 = hcy_->value() - hh_->value() / 2;
+    g.y1 = hcy_->value() + hh_->value() / 2;
     g.nx = hnx_->value();
     g.ny = hny_->value();
     return g;
@@ -754,10 +772,10 @@ void CalibrationPage::setHeightMapGrid(const calib::GridSpec &g)
 {
     const bool u = updating_;
     updating_ = true;
-    hx0_->setValue(g.x0);
-    hy0_->setValue(g.y0);
-    hx1_->setValue(g.x1);
-    hy1_->setValue(g.y1);
+    hcx_->setValue((g.x0 + g.x1) / 2);
+    hcy_->setValue((g.y0 + g.y1) / 2);
+    hw_->setValue(std::max(1.0, std::fabs(g.x1 - g.x0)));
+    hh_->setValue(std::max(1.0, std::fabs(g.y1 - g.y0)));
     hnx_->setValue(g.nx);
     hny_->setValue(g.ny);
     updating_ = u;
@@ -806,7 +824,7 @@ void CalibrationPage::updatePlan()
     emit overlayChanged();
 }
 
-geo::BBox CalibrationPage::boardArea() const
+geo::BBox CalibrationPage::boardArea(double offset) const
 {
     const auto &b = model_->board();
     const calib::Rigid2D *fit = currentFit();
@@ -814,30 +832,112 @@ geo::BBox CalibrationPage::boardArea() const
     for (const auto &c : {geo::Point(0.0, 0.0), geo::Point(b.stockWidth, 0.0), geo::Point(b.stockWidth, b.stockHeight),
                           geo::Point(0.0, b.stockHeight)})
         bb.extend(fit ? fit->apply(c) : c);
-    // 1 mm dentro del borde: la sonda no debe resbalar por el canto. Con la placa
-    // girada, la caja que la contiene se recorta lo que sobresale.
+    // Con la placa girada, la caja que la contiene se recorta lo que sobresale.
+    // offset < 0: dentro del borde (la sonda no debe resbalar por el canto)
     const double rot = fit ? std::fabs(std::sin(fit->angleRad)) * std::max(b.stockWidth, b.stockHeight) : 0.0;
-    const double inset = 1.0 + rot;
+    const double inset = -offset + rot;
     geo::BBox r;
     r.extend(geo::Point(bb.minX + inset, bb.minY + inset));
     r.extend(geo::Point(bb.maxX - inset, bb.maxY - inset));
     return r;
 }
 
-void CalibrationPage::fitHeightMapToBoard()
+void CalibrationPage::setWorkAreaOffset(double mm)
 {
-    const calib::Rigid2D *fit = currentFit();
-    const geo::BBox area = boardArea();
-    const calib::GridSpec old = heightMapGrid();
+    hOffset_->setValue(mm);
+}
+
+double CalibrationPage::workAreaOffset() const
+{
+    return hOffset_->value();
+}
+
+namespace {
+/// Rejilla para `area` con la misma separación entre puntos que `old`.
+calib::GridSpec gridFor(const geo::BBox &area, const calib::GridSpec &old)
+{
     const double sx = old.nx > 1 ? (old.x1 - old.x0) / (old.nx - 1) : 15, sy = old.ny > 1 ? (old.y1 - old.y0) / (old.ny - 1) : 15;
     calib::GridSpec g;
     g.x0 = area.minX, g.x1 = area.maxX;
     g.y0 = area.minY, g.y1 = area.maxY;
     g.nx = std::clamp(static_cast<int>(std::round((g.x1 - g.x0) / std::max(2.0, sx))) + 1, 2, 40);
     g.ny = std::clamp(static_cast<int>(std::round((g.y1 - g.y0) / std::max(2.0, sy))) + 1, 2, 40);
+    return g;
+}
+} // namespace
+
+void CalibrationPage::fitHeightMapToBoard()
+{
+    fitHeightMapToWorkArea(hOffset_->value());
+}
+
+void CalibrationPage::fitHeightMapToWorkArea(double offset)
+{
+    if (std::fabs(hOffset_->value() - offset) > 1e-9)
+        hOffset_->setValue(offset);
+    const calib::Rigid2D *fit = currentFit();
+    const calib::GridSpec g = gridFor(boardArea(offset), heightMapGrid());
     setHeightMapGrid(g);
-    result_->setText(QStringLiteral("Zona del mapa ajustada a la placa%1: X %2 a %3, Y %4 a %5 mm (%6 × %7 puntos).%8")
+    result_->setText(QStringLiteral("Zona del mapa ajustada al área de trabajo%1 (desfase %2 mm): X %3 a %4, Y %5 a %6 mm "
+                                    "(%7 × %8 puntos).%9%10")
                          .arg(fit ? QStringLiteral(" (posición real)") : QString())
+                         .arg(num(offset, 1))
+                         .arg(num(g.x0, 2), num(g.x1, 2), num(g.y0, 2), num(g.y1, 2))
+                         .arg(g.nx)
+                         .arg(g.ny)
+                         .arg(offset > 0 ? QStringLiteral(" <span style='color:#d35400'>Sale del área de trabajo: los "
+                                                          "puntos de fuera deben caer sobre material con cobre.</span>")
+                                         : QString())
+                         .arg(planConflicts_.empty() ? QString()
+                                                     : QStringLiteral(" <span style='color:#d35400'>%1 punto(s) sobre un "
+                                                                      "taladro.</span>")
+                                                           .arg(planConflicts_.size())));
+}
+
+bool CalibrationPage::fitHeightMapToPcb()
+{
+    // El G-code mayor de la placa: el del contorneado final (corte pasante: vale para
+    // las dos caras, cada una con su transformación)
+    const auto T = board::machiningTransform(model_->board(), side());
+    geo::BBox b;
+    for (const auto &op : model_->operations()) {
+        if (!op.spec.enabled || op.spec.type != cam::OperationType::Contour || !op.result)
+            continue;
+        for (const auto &tp : op.result->toolpaths)
+            for (const auto &c : tp.chains)
+                for (const auto &q : c.pts)
+                    b.extend(T.apply(geo::Point(q.x, q.y)));
+    }
+    QString source = QStringLiteral("el contorneado");
+    if (!b.valid) {
+        // Sin contorneado generado: el contorno de la placa más el radio de una fresa de contorno típica
+        const auto in = buildCamContext(*model_, machine_, {});
+        if (in.ctx.hasOutline) {
+            const auto ob = geo::bounds(in.ctx.outlineRegion);
+            for (const auto &c : {geo::Point(ob.minX - 1, ob.minY - 1), geo::Point(ob.maxX + 1, ob.maxY + 1)})
+                b.extend(T.apply(c));
+            source = QStringLiteral("el contorno de la placa (+1 mm)");
+        }
+    }
+    if (!b.valid) {
+        popup::info(this, QStringLiteral("Mapa de alturas"),
+                    QStringLiteral("No hay contorno de placa ni contorneado: asigne la capa de contorno o genere la "
+                                   "operación de contorneado."));
+        return false;
+    }
+    // Posición real si la placa ya está alineada
+    geo::BBox area = b;
+    if (const calib::Rigid2D *fit = currentFit()) {
+        area = geo::BBox{};
+        for (const auto &c : {geo::Point(b.minX, b.minY), geo::Point(b.maxX, b.minY), geo::Point(b.maxX, b.maxY),
+                              geo::Point(b.minX, b.maxY)})
+            area.extend(fit->apply(c));
+    }
+    const calib::GridSpec g = gridFor(area, heightMapGrid());
+    setHeightMapGrid(g);
+    result_->setText(QStringLiteral("Zona del mapa ajustada al espacio de la PCB (%1): X %2 a %3, Y %4 a %5 mm "
+                                    "(%6 × %7 puntos). Los fiduciales y el corte del área de trabajo quedan fuera.%8")
+                         .arg(source)
                          .arg(num(g.x0, 2), num(g.x1, 2), num(g.y0, 2), num(g.y1, 2))
                          .arg(g.nx)
                          .arg(g.ny)
@@ -845,17 +945,182 @@ void CalibrationPage::fitHeightMapToBoard()
                                                      : QStringLiteral(" <span style='color:#d35400'>%1 punto(s) sobre un "
                                                                       "taladro.</span>")
                                                            .arg(planConflicts_.size())));
+    return true;
+}
+
+void CalibrationPage::editHeightMapArea(QWidget *parent)
+{
+    QDialog dlg(parent ? parent : this);
+    dlg.setWindowTitle(QStringLiteral("Zona del mapa de alturas — cara %1")
+                           .arg(side() == MachiningSide::Top ? QStringLiteral("superior") : QStringLiteral("inferior")));
+    dlg.setObjectName(QStringLiteral("zonaMapaDialogo"));
+    auto *v = new QVBoxLayout(&dlg);
+    v->addWidget(note(QStringLiteral("La zona se define por su <b>centro</b> y su <b>tamaño</b>: para dejar fuera las "
+                                     "orillas, reduzca el ancho o el alto. Se dibuja en la vista de Dispositivo.")));
+    auto *f = new QFormLayout;
+    auto *cx = spin(-500, 500, hcx_->value(), 2), *cy = spin(-500, 500, hcy_->value(), 2);
+    auto *w = spin(1, 1000, hw_->value(), 2), *h = spin(1, 1000, hh_->value(), 2);
+    auto *nx = ispin(2, 40, hnx_->value()), *ny = ispin(2, 40, hny_->value());
+    auto *off = spin(-20, 30, hOffset_->value(), 1);
+    cx->setObjectName(QStringLiteral("zonaCentroX"));
+    w->setObjectName(QStringLiteral("zonaAncho"));
+    auto *rc = new QHBoxLayout;
+    rc->addWidget(cx);
+    rc->addWidget(cy);
+    auto *rs = new QHBoxLayout;
+    rs->addWidget(w);
+    rs->addWidget(new QLabel(QStringLiteral("×")));
+    rs->addWidget(h);
+    auto *rp = new QHBoxLayout;
+    rp->addWidget(nx);
+    rp->addWidget(new QLabel(QStringLiteral("×")));
+    rp->addWidget(ny);
+    f->addRow(QStringLiteral("Centro X, Y:"), rc);
+    f->addRow(QStringLiteral("Ancho × alto:"), rs);
+    f->addRow(QStringLiteral("Puntos:"), rp);
+    v->addLayout(f);
+    auto *ro = new QHBoxLayout;
+    auto *bWork = new QPushButton(QStringLiteral("Ajustar al área de trabajo"));
+    auto *bPcb = new QPushButton(QStringLiteral("Ajustar a espacio PCB"));
+    bPcb->setObjectName(QStringLiteral("zonaAjustarPcb"));
+    ro->addWidget(new QLabel(QStringLiteral("Desfase:")));
+    ro->addWidget(off);
+    ro->addWidget(bWork, 1);
+    v->addLayout(ro);
+    v->addWidget(bPcb);
+    auto *warn = note(QStringLiteral("<span style='color:#d35400'>El mapa sale del área de trabajo: esos puntos deben "
+                                     "caer sobre material con cobre.</span>"));
+    warn->setVisible(off->value() > 0);
+    v->addWidget(warn);
+    auto *info = note(QString());
+    v->addWidget(info);
+    auto *close = new QPushButton(QStringLiteral("Listo"));
+    close->setDefault(true);
+    v->addWidget(close, 0, Qt::AlignRight);
+    bool syncing = false;
+    auto load = [&] {
+        syncing = true;
+        cx->setValue(hcx_->value());
+        cy->setValue(hcy_->value());
+        w->setValue(hw_->value());
+        h->setValue(hh_->value());
+        nx->setValue(hnx_->value());
+        ny->setValue(hny_->value());
+        syncing = false;
+        info->setText(planConflicts_.empty() ? QString()
+                                             : QStringLiteral("<span style='color:#d35400'>%1 punto(s) sobre un "
+                                                              "taladro.</span>")
+                                                   .arg(planConflicts_.size()));
+    };
+    auto store = [&] {
+        if (syncing)
+            return;
+        calib::GridSpec g;
+        g.x0 = cx->value() - w->value() / 2, g.x1 = cx->value() + w->value() / 2;
+        g.y0 = cy->value() - h->value() / 2, g.y1 = cy->value() + h->value() / 2;
+        g.nx = nx->value(), g.ny = ny->value();
+        setHeightMapGrid(g);
+        load();
+    };
+    for (auto *s : {cx, cy, w, h})
+        connect(s, &QDoubleSpinBox::valueChanged, &dlg, store);
+    for (auto *s : {nx, ny})
+        connect(s, &QSpinBox::valueChanged, &dlg, store);
+    connect(off, &QDoubleSpinBox::valueChanged, &dlg, [&](double d) { warn->setVisible(d > 0); });
+    connect(bWork, &QPushButton::clicked, &dlg, [&] {
+        fitHeightMapToWorkArea(off->value());
+        load();
+    });
+    connect(bPcb, &QPushButton::clicked, &dlg, [&] {
+        fitHeightMapToPcb();
+        load();
+    });
+    connect(close, &QPushButton::clicked, &dlg, &QDialog::accept);
+    load();
+    if (popup::automaticAnswers())
+        return;   // pruebas: sin ventana modal
+    dlg.exec();
+}
+
+QPointF CalibrationPage::referencePoint(MachiningSide s) const
+{
+    const auto &h = model_->calibration().side(s).heightMap;
+    if (h.measured())
+        return {h.refX, h.refY};
+    return {refX_->value(), refY_->value()};
+}
+
+void CalibrationPage::recoverHeightMap(const calib::HeightGrid &grid, MachiningSide s, const QString &date,
+                                       const QString &probe)
+{
+    // El mapa actual de esa cara (si lo hay) ya está en el historial: se guardó al medirlo
+    auto sc = model_->calibration().side(s);
+    if (sc.heightMap.measured())
+        HeightMapHistory::save(sc.heightMap, s, QFileInfo(model_->filePath()).fileName(),
+                               QString::fromStdString(sc.heightMapProbe));
+    sc.fiducials.resize(model_->calibration().fiducials.positions.size());
+    sc.heightMap = grid;
+    sc.heightMapDate = date.toStdString();
+    sc.heightMapProbe = probe.toStdString();
+    sc.heightMapRecovered = true;
+    updating_ = true;
+    model_->setSideCalibration(s, sc);
+    updating_ = false;
+    if (s != sideValue_)
+        setSide(s);
+    refresh();
+    result_->setText(QStringLiteral("Mapa de alturas recuperado del historial (%1, cara %2).")
+                         .arg(date, s == MachiningSide::Top ? QStringLiteral("superior") : QStringLiteral("inferior")));
 }
 
 // ---------------------------------------------------------------------------
 MachiningSide CalibrationPage::side() const
 {
-    return side_->currentIndex() == 0 ? MachiningSide::Top : MachiningSide::Bottom;
+    return sideValue_;
+}
+
+MachiningSide CalibrationPage::sequenceSide() const
+{
+    for (const auto &op : model_->operations())
+        if (op.spec.enabled && !op.spec.isPause())
+            return op.spec.side;
+    const auto &b = model_->board();
+    return b.sides == board::Sides::Single && b.singleSidedCopper == board::CopperSide::Bottom ? MachiningSide::Bottom
+                                                                                               : MachiningSide::Top;
+}
+
+void CalibrationPage::updateSideLabel()
+{
+    if (!sideLabel_)
+        return;
+    const bool top = sideValue_ == MachiningSide::Top;
+    sideLabel_->setText(QStringLiteral("Cara: <b>%1</b> <span style='color:gray'>(%2)</span>")
+                            .arg(top ? QStringLiteral("superior") : QStringLiteral("inferior"),
+                                 autoSide_ ? QStringLiteral("la primera de la secuencia")
+                                           : QStringLiteral("la del archivo en curso")));
 }
 
 void CalibrationPage::setSide(MachiningSide s)
 {
-    side_->setCurrentIndex(s == MachiningSide::Top ? 0 : 1);
+    autoSide_ = false;
+    if (s != sideValue_) {
+        sideValue_ = s;
+        resetSimulatedBoard();
+        refresh();
+    }
+    updateSideLabel();
+}
+
+void CalibrationPage::followSequence()
+{
+    autoSide_ = true;
+    const MachiningSide s = sequenceSide();
+    if (s != sideValue_) {
+        sideValue_ = s;
+        resetSimulatedBoard();
+        refresh();
+    }
+    updateSideLabel();
 }
 
 void CalibrationPage::selectProbe(int index)
@@ -1168,6 +1433,10 @@ bool CalibrationPage::measureHeightMap()
         sc.heightMap = run.grid;
         sc.heightMapDate = now().toStdString();
         sc.heightMapProbe = probe()->name;
+        sc.heightMapRecovered = false;
+        // Al historial: si se borra o se mide otro encima por error, se puede recuperar
+        HeightMapHistory::save(run.grid, side(), QFileInfo(model_->filePath()).fileName(),
+                               QString::fromStdString(probe()->name));
         commit(sc);
     }
     report(run, QStringLiteral("Mapa de alturas"));
@@ -1177,6 +1446,10 @@ bool CalibrationPage::measureHeightMap()
 void CalibrationPage::clearHeightMap()
 {
     auto sc = sideData();
+    if (sc.heightMap.measured())   // queda en el historial (recuperable)
+        HeightMapHistory::save(sc.heightMap, side(), QFileInfo(model_->filePath()).fileName(),
+                               QString::fromStdString(sc.heightMapProbe));
+    sc.heightMapRecovered = false;
     sc.heightMap = calib::HeightGrid{};
     sc.heightMapDate.clear();
     commit(sc);
@@ -1385,6 +1658,7 @@ bool CalibrationPage::measureEdges()
     s.clearance = eClear_->value();
     s.retreat = eRetreat_->value();
     s.retract = eRetract_->value();
+    s.allEdges = eAll_->isChecked();
     LinkGrblIO io(link_);
     auto ctx = context();
     ctx.io = &io;
@@ -1479,6 +1753,7 @@ void CalibrationPage::resetSimulatedBoard()
 
 void CalibrationPage::refresh()
 {
+    updateSideLabel();
     updating_ = true;
     machine_ = machineFn_();
     syncProbes();
@@ -1489,7 +1764,7 @@ void CalibrationPage::refresh()
     // Mapa
     if (cache_.heightMap.measured()) {
         const auto &h = cache_.heightMap;
-        hInfo_->setText(QStringLiteral("<b>Medido</b> %1 con «%2»: %3 × %4 puntos, desnivel <b>%5 mm</b>%6.<br>"
+        hInfo_->setText(QStringLiteral("%10<b>Medido</b> %1 con «%2»: %3 × %4 puntos, desnivel <b>%5 mm</b>%6.<br>"
                                        "Punto de referencia: X %7, Y %8.<br>%9")
                             .arg(QString::fromStdString(cache_.heightMapDate), QString::fromStdString(cache_.heightMapProbe))
                             .arg(h.nx)
@@ -1498,7 +1773,11 @@ void CalibrationPage::refresh()
                             .arg(h.invalidCount() ? QStringLiteral(" (%1 sin contacto, rellenados)").arg(h.invalidCount()) : QString())
                             .arg(num(h.refX, 2), num(h.refY, 2))
                             .arg(cal.settings.heightMap ? QStringLiteral("<span style='color:#1e8449'>Activado en Correcciones.</span>")
-                                                        : QStringLiteral("<span style='color:#c0392b'>No está activado en Correcciones.</span>")));
+                                                        : QStringLiteral("<span style='color:#c0392b'>No está activado en Correcciones.</span>"))
+                            .arg(cache_.heightMapRecovered
+                                     ? QStringLiteral("<span style='background:#FFF1D6; color:#8A5A00'>&nbsp;<b>Archivo "
+                                                      "recuperado</b>&nbsp;</span><br>")
+                                     : QString()));
     } else {
         hInfo_->setText(QStringLiteral("<span style='color:#b9770e'>Sin medir en esta cara.</span>"));
     }
@@ -1532,9 +1811,14 @@ void CalibrationPage::refresh()
     if (cache_.edges.measured) {
         const auto &e = cache_.edges;
         eInfo_->setText(QStringLiteral("<b>Medido</b> %1: giro <b>%2°</b>, esquina superior derecha X %3, Y %4, centro X %5, "
-                                       "Y %6; escuadra %7°.")
+                                       "Y %6; escuadra %7°.%8")
                             .arg(QString::fromStdString(cache_.edgeDate), num(e.angleDeg, 3), num(e.corner.x), num(e.corner.y),
-                                 num(e.center.x), num(e.center.y), num(90 + e.squarenessDeg, 2)));
+                                 num(e.center.x), num(e.center.y), num(90 + e.squarenessDeg, 2))
+                            .arg(e.fourEdges() ? QStringLiteral("<br>Cuatro bordes: medida real <b>%1 × %2 mm</b> (indicada "
+                                                                "%3 × %4); el diseño se centra en la placa.")
+                                                     .arg(num(e.measuredWidth), num(e.measuredHeight),
+                                                          num(cache_.edgeSettings.width, 2), num(cache_.edgeSettings.height, 2))
+                                               : QString()));
     } else {
         eInfo_->setText(QStringLiteral("<span style='color:#b9770e'>Sin medir en esta cara.</span>"));
     }

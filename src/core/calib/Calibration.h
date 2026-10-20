@@ -148,15 +148,23 @@ struct EdgeSettings {
     double retreat = 1.0;
     /// Subida tras el contacto de la búsqueda rápida, antes de la medición precisa (mm).
     double retract = 1.0;
+    /// Medir también el borde inferior y el izquierdo: la placa se centra entre
+    /// los bordes opuestos (no depende de que mida exactamente lo indicado) y se
+    /// obtiene su tamaño real. Más lento, más preciso; recomendable en doble cara.
+    bool allEdges = false;
 };
 
 struct EdgeResult {
     bool measured = false;
     std::vector<geo::Point> top, right;     ///< puntos del borde superior y del derecho (trabajo)
+    std::vector<geo::Point> bottom, left;   ///< con «allEdges»: borde inferior e izquierdo
     double angleTopDeg = 0, angleRightDeg = 0;
     double angleDeg = 0;                    ///< giro estimado de la placa
     double squarenessDeg = 0;               ///< diferencia entre los dos bordes (90° ideal → 0)
-    double rmsTop = 0, rmsRight = 0;
+    double rmsTop = 0, rmsRight = 0, rmsBottom = 0, rmsLeft = 0;
+    /// Con los cuatro bordes: tamaño real medido entre bordes opuestos (0 = sin medir).
+    double measuredWidth = 0, measuredHeight = 0;
+    bool fourEdges() const { return !bottom.empty() && !left.empty(); }
     geo::Point corner;                      ///< esquina superior derecha real
     geo::Point center;                      ///< centro real de la placa
     Rigid2D t;                              ///< nominal (placa en [0,W]×[0,H]) → real
@@ -165,6 +173,12 @@ struct EdgeResult {
 /// Calcula giro, esquina y centro a partir de los puntos de los dos bordes.
 EdgeResult solveEdges(const std::vector<geo::Point> &top, const std::vector<geo::Point> &right, double width,
                       double height, std::string *error = nullptr);
+/// Con los cuatro bordes: giro medio de las cuatro rectas y centro a medio camino
+/// entre los bordes opuestos. El diseño queda centrado en la placa real aunque
+/// esta mida algo distinto de lo indicado (en doble cara, las dos caras casan).
+EdgeResult solveEdges(const std::vector<geo::Point> &top, const std::vector<geo::Point> &right,
+                      const std::vector<geo::Point> &bottom, const std::vector<geo::Point> &left, double width,
+                      double height, std::string *error = nullptr);
 
 // ---------------------------------------------------------------------------
 // Estado de calibración del proyecto
@@ -172,6 +186,8 @@ EdgeResult solveEdges(const std::vector<geo::Point> &top, const std::vector<geo:
 struct SideCalibration {
     HeightGrid heightMap;
     std::string heightMapDate, heightMapProbe;
+    /// El mapa se recuperó del historial (no se midió en esta sesión).
+    bool heightMapRecovered = false;
     std::vector<FiducialMeasurement> fiducials;
     RigidFit fiducialFit;
     std::string fiducialDate;

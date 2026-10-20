@@ -88,6 +88,8 @@ public:
     ToolLibraryStore *toolLibraryStore() const { return toolStore_.get(); }
     SimulationPage *simulationPage() const { return simPage_; }
     CalibrationPage *calibrationPage() const;
+    /// Recupera un mapa de alturas del historial (con confirmación). `id` = HeightMapRecord::id.
+    bool recoverHeightMap(const QString &id);
     UndoHistory *history() const { return history_; }
     NotificationCenter *notifications() const { return notifications_; }
     /// Abre en Operaciones la operación «Agujeros fiduciales» (posiciones de los fiduciales).
@@ -105,6 +107,7 @@ protected:
     void dropEvent(QDropEvent *) override;
 
 private:
+    void fillHeightMapRecovery(class QMenu *menu);
     QWidget *buildTopBar();
     QWidget *buildPreparePage();
     QWidget *buildViewerPane();

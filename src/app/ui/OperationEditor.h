@@ -4,6 +4,7 @@
 
 #include "tools/Tool.h"
 
+#include <QHash>
 #include <QWidget>
 
 #include <functional>
@@ -57,12 +58,16 @@ private:
     /// La herramienta tal como está guardada en la biblioteca (vacío si no está).
     std::optional<tools::Tool> savedTool(const cam::OperationSpec &s) const;
     /// Pone el valor en naranja (propiedad «valorDistinto») si difiere del guardado en la herramienta.
-    void markDifferent(QDoubleSpinBox *b, bool differs, const QString &savedText);
+    /// Marca (naranja + flecha para restaurar) si el valor difiere del guardado en la
+    /// herramienta. `savedValue` en las unidades de la casilla.
+    void markDifferent(QDoubleSpinBox *b, bool differs, const QString &savedText, double savedValue);
+    /// Casilla con su botón «restaurar el valor de la herramienta» a la derecha.
+    QWidget *withReset(QDoubleSpinBox *b);
     void updateRows();
     void updateWidthInfo();
     void applyVisibility();
     int section(const QString &title, bool expanded = true);
-    void addRow(int sec, const QString &label, QWidget *field);
+    void addRow(int sec, const QString &label, QWidget *field, QWidget *key = nullptr);
 
     struct Section {
         QString title;
@@ -74,9 +79,11 @@ private:
     struct Row {
         int sec;
         QString label;
-        QWidget *field;
+        QWidget *field;             ///< lo que hay en la fila (la casilla o su contenedor)
         bool typeVisible = true;
+        QWidget *key = nullptr;     ///< la casilla (para decidir la visibilidad por tipo)
     };
+    QHash<QDoubleSpinBox *, QToolButton *> resetButtons_;
     QList<Section> sections_;
     QList<Row> rows_;
     QVBoxLayout *sectionsLayout_;
@@ -93,6 +100,8 @@ private:
     QLabel *type_;
     QLineEdit *name_;
     QComboBox *side_, *tool_, *boundary_, *contourSide_, *laserMode_;
+    QDoubleSpinBox *travelZ_;
+    QCheckBox *linkPaths_;
     QDoubleSpinBox *depth_, *overlap_, *clearance_, *drillTol_, *breakthrough_, *tabWidth_, *tabHeight_, *hatch_, *cornerRadius_;
     QSpinBox *passes_, *tabCount_, *rings_;
     QCheckBox *plated_, *nonPlated_, *invert_;

@@ -65,6 +65,12 @@ struct OperationSpec {
 
     double depth = 0;               ///< profundidad (positiva); 0 = la de la herramienta
     double overlap = 0.4;           ///< solapamiento entre pasadas (0–0.9)
+    /// Altura a la que sube la herramienta para ir de un tramo a otro (mm sobre
+    /// la superficie). 0 = la «altura segura» del perfil de máquina.
+    double travelZ = 0;
+    /// Aislamiento y vaciado: une tramos seguidos sin subir cuando el camino entre
+    /// ellos va por material que la operación retira de todos modos.
+    bool linkPaths = true;
 
     // Aislamiento
     int passes = 1;

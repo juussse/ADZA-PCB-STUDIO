@@ -458,14 +458,19 @@ PostResult postProcessGrbl(const std::vector<PostStep> &steps, const board::Boar
             w.rapidZ(safe);
             w.spindleOn(tool.spindleRpm, machine.spindleSpinup);
             const double fxy = tool.feedXY, fz = tool.feedZ;
+            // Altura de desplazamiento entre tramos de esta operación (la de la máquina por defecto)
+            const double travel = s.travelZ > 0 ? s.travelZ : safe;
+            const double clearOp = std::min(clear, travel);
+            bool firstChain = true;
             for (const auto &c : tp.chains) {
                 if (c.pts.empty())
                     continue;
                 const auto p0 = T.apply(geo::Point(c.pts[0].x, c.pts[0].y));
-                w.rapidZ(safe);
+                w.rapidZ(firstChain ? safe : travel);
+                firstChain = false;
                 w.rapidXY(p0.x, p0.y);
-                if (c.pts[0].z < clear)
-                    w.rapidZ(clear);
+                if (c.pts[0].z < clearOp)
+                    w.rapidZ(clearOp);
                 w.feed(p0.x, p0.y, c.pts[0].z, fz);
                 Point3 prev{p0.x, p0.y, c.pts[0].z};
                 auto go = [&](double x, double y, double z) {
@@ -485,17 +490,18 @@ PostResult postProcessGrbl(const std::vector<PostStep> &steps, const board::Boar
             const bool peck = tool.stepDown > 0;
             for (const auto &h : tp.drills) {
                 const auto p = T.apply(h.pos);
-                w.rapidZ(safe);
+                w.rapidZ(firstChain ? safe : travel);
+                firstChain = false;
                 w.rapidXY(p.x, p.y);
-                w.rapidZ(clear);
+                w.rapidZ(clearOp);
                 if (peck && tool.stepDown < 0.8 * h.depth) {
                     const int nLev = static_cast<int>(std::ceil(h.depth / tool.stepDown - 1e-9));
                     double reached = 0;
                     for (int k = 1; k <= nLev; ++k) {
                         const double d = std::min(h.depth, k * h.depth / nLev);
                         if (k > 1) {
-                            w.rapidZ(clear);
-                            w.rapidZ(std::min(clear, -reached + 0.2));
+                            w.rapidZ(clearOp);
+                            w.rapidZ(std::min(clearOp, -reached + 0.2));
                         }
                         w.feed(p.x, p.y, -d, fz);
                         reached = d;
@@ -503,7 +509,7 @@ PostResult postProcessGrbl(const std::vector<PostStep> &steps, const board::Boar
                 } else {
                     w.feed(p.x, p.y, -h.depth, fz);
                 }
-                w.rapidZ(safe);
+                w.rapidZ(travel);
             }
             w.rapidZ(safe);
         }

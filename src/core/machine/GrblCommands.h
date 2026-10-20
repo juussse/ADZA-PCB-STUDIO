@@ -17,6 +17,8 @@ std::string jog(double dx, double dy, double dz, double feed);
 
 /// Ir a una altura absoluta del sistema de trabajo (manual, $J=).
 std::string jogToZ(double z, double feed);
+/// Ir a una posición X Y absoluta del sistema de trabajo (manual, $J=), sin mover Z.
+std::string jogToXY(double x, double y, double feed);
 
 /// Fija el cero X Y del sistema de trabajo G54 en la posición actual.
 std::string setXYZero();

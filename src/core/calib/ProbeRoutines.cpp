@@ -549,11 +549,13 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
         ++doneCount;
         return P.moveZ(travel);
     };
-    std::vector<geo::Point> top, right;
+    std::vector<geo::Point> top, right, bottom, left;
     auto at = [&](double a, double b, int k) { return n > 1 ? a + (b - a) * k / (n - 1) : (a + b) / 2; };
+    const int edges = s.allEdges ? 4 : 2;
+    auto frac = [&](int edge, int k) { return 0.05 + 0.9 * (edge + double(k) / n) / edges; };
     const double xa = x0 + cc, xb = x0 + W - cc;
     for (int k = 0; k < n; ++k) {
-        P.progress(0.05 + 0.45 * k / n, "Borde superior: punto " + std::to_string(k + 1) + " de " + std::to_string(n));
+        P.progress(frac(0, k), "Borde superior: punto " + std::to_string(k + 1) + " de " + std::to_string(n));
         geo::Point e;
         if (!edgePoint(at(xa, xb, k), y0 + H - inset, 0, 1, k > 0, e))
             return r;
@@ -561,24 +563,45 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
     }
     const double ya = y0 + cc, yb = y0 + H - cc;
     for (int k = 0; k < n; ++k) {
-        P.progress(0.5 + 0.45 * k / n, "Borde derecho: punto " + std::to_string(k + 1) + " de " + std::to_string(n));
+        P.progress(frac(1, k), "Borde derecho: punto " + std::to_string(k + 1) + " de " + std::to_string(n));
         geo::Point e;
         if (!edgePoint(x0 + W - inset, at(ya, yb, k), 1, 0, k > 0, e))
             return r;
         right.push_back(e);
     }
+    if (s.allEdges) {
+        // Los otros dos bordes, recorridos en sentido contrario (sin volver atrás)
+        for (int k = 0; k < n; ++k) {
+            P.progress(frac(2, k), "Borde inferior: punto " + std::to_string(k + 1) + " de " + std::to_string(n));
+            geo::Point e;
+            if (!edgePoint(at(xb, xa, k), y0 + inset, 0, -1, k > 0, e))
+                return r;
+            bottom.push_back(e);
+        }
+        for (int k = 0; k < n; ++k) {
+            P.progress(frac(3, k), "Borde izquierdo: punto " + std::to_string(k + 1) + " de " + std::to_string(n));
+            geo::Point e;
+            if (!edgePoint(x0 + inset, at(ya, yb, k), -1, 0, k > 0, e))
+                return r;
+            left.push_back(e);
+        }
+    }
     std::string err;
-    r.edges = solveEdges(top, right, W, H, &err);
+    r.edges = solveEdges(top, right, bottom, left, W, H, &err);
     if (!r.edges.measured) {
         P.fail(err);
         return r;
     }
+    if (r.edges.fourEdges())
+        P.info("Medida real entre bordes opuestos: " + fmt(r.edges.measuredWidth) + " × " + fmt(r.edges.measuredHeight)
+               + " mm (indicada " + fmt(W, 2) + " × " + fmt(H, 2) + " mm)");
     P.info("Giro " + fmt(r.edges.angleDeg, 3) + "°, esquina superior derecha X " + fmt(r.edges.corner.x) + ", Y "
            + fmt(r.edges.corner.y) + ", centro X " + fmt(r.edges.center.x) + ", Y " + fmt(r.edges.center.y));
     if (std::fabs(r.edges.squarenessDeg) > 0.3)
         P.warn("Los bordes no son perpendiculares (" + fmt(90 + r.edges.squarenessDeg, 2) + "°)");
-    if (r.edges.rmsTop > 0.05 || r.edges.rmsRight > 0.05)
-        P.warn("Los puntos de un borde no están alineados (desviación " + fmt(std::max(r.edges.rmsTop, r.edges.rmsRight))
+    const double worstRms = std::max({r.edges.rmsTop, r.edges.rmsRight, r.edges.rmsBottom, r.edges.rmsLeft});
+    if (worstRms > 0.05)
+        P.warn("Los puntos de un borde no están alineados (desviación " + fmt(worstRms)
                + " mm): canto irregular o sucio");
     P.progress(1, "Bordes medidos");
     r.ok = !P.failed();

@@ -64,6 +64,20 @@ ToolpathStats computeStats(const Toolpath &tp, double safeZ, double rapidFeed);
 /// Ordena las cadenas para reducir los desplazamientos (vecino más cercano;
 /// en cadenas cerradas elige el punto de entrada más próximo).
 void orderChains(std::vector<CutChain> &chains, geo::Point start);
+
+/// Enlace de tramos sin subir la herramienta.
+struct LinkParams {
+    double travelZ = 5;             ///< altura de desplazamiento (mm)
+    double plungeClearance = 0.5;   ///< bajada rápida hasta esta altura
+    double rapidXY = 2000, rapidZ = 500;   ///< mm/min
+    double arcTolerance = 0.01;
+};
+/// Une cadenas consecutivas cuando el camino recto entre el final de una y el
+/// principio de la siguiente, recorrido a la profundidad de corte, queda dentro
+/// del material que la propia trayectoria retira (a esa profundidad o más) y es
+/// más rápido que subir, desplazarse y bajar. Así no se toca nada que deba
+/// quedar (cobre, pestañas). Devuelve cuántos enlaces se hicieron.
+int linkChains(Toolpath &tp, const LinkParams &p);
 void orderDrills(std::vector<DrillHole> &holes, geo::Point start);
 
 } // namespace adza::cam

@@ -206,4 +206,91 @@ void orderDrills(std::vector<DrillHole> &holes, geo::Point start)
     holes = std::move(out);
 }
 
+
+int linkChains(Toolpath &tp, const LinkParams &p)
+{
+    if (tp.chains.size() < 2 || !tp.tool.isMechanical())
+        return 0;
+    const double fxy = std::max(1.0, tp.tool.feedXY), fz = std::max(1.0, tp.tool.feedZ);
+    const double rxy = std::max(1.0, p.rapidXY), rz = std::max(1.0, p.rapidZ);
+    const double tol = std::max(1e-3, p.arcTolerance);
+    // Material retirado hasta cada profundidad (se calcula al pedirlo)
+    const std::vector<CutChain> orig = tp.chains;   // las cadenas se mueven al unirlas
+    std::vector<std::pair<double, geo::Paths>> removed;
+    auto removedAt = [&](double depth) -> const geo::Paths & {
+        for (const auto &r : removed)
+            if (std::fabs(r.first - depth) < 1e-6)
+                return r.second;
+        std::vector<geo::Paths> parts;
+        for (const auto &c : orig) {
+            const size_t n = c.pts.size();
+            for (size_t i = 0; i + 1 < n + (c.closed && n > 2 ? 1 : 0); ++i) {
+                const auto &a = c.pts[i], &b = c.pts[(i + 1) % n];
+                if (std::min(-a.z, -b.z) < depth - 1e-6)
+                    continue;                       // este tramo no llega tan hondo
+                const double r = sweptRadius(tp.tool, std::min(-a.z, -b.z));
+                if (r > 0)
+                    parts.push_back({geo::stadium(geo::Point(a.x, a.y), geo::Point(b.x, b.y), r, tol)});
+            }
+        }
+        geo::Paths u = geo::uniteMany(std::move(parts));
+        // Holgura numérica: las uniones y los arcos se aproximan por cuerdas
+        u = geo::offsetRound(u, tol, tol);
+        removed.push_back({depth, std::move(u)});
+        return removed.back().second;
+    };
+    std::vector<CutChain> out;
+    out.reserve(tp.chains.size());
+    int links = 0;
+    for (auto &c : tp.chains) {
+        if (c.pts.empty())
+            continue;
+        if (out.empty()) {
+            out.push_back(std::move(c));
+            continue;
+        }
+        CutChain &prev = out.back();
+        const Point3 end = prev.closed && prev.pts.size() > 2 ? prev.pts.front() : prev.pts.back();
+        const Point3 &start = c.pts.front();
+        const double L = std::hypot(start.x - end.x, start.y - end.y);
+        // El enlace va a la profundidad del final del tramo anterior (o del
+        // principio del siguiente si este es más hondo: se baja al llegar)
+        const double zLink = std::max(end.z, start.z);
+        const double depth = -zLink;
+        bool ok = depth > 1e-9;
+        if (ok) {
+            // Tiempo de subir, desplazarse y bajar frente a seguir cortando
+            const double travel = std::max(p.travelZ, 0.0);
+            const double clear = std::min(p.plungeClearance, travel);
+            const double lift = (travel - end.z) / rz + L / rxy + (travel - clear) / rz + (clear - start.z) / fz;
+            const double stay = L / fxy + std::max(0.0, zLink - start.z) / fz;
+            ok = stay <= lift;
+        }
+        if (ok && L > 1e-9) {
+            const double r = sweptRadius(tp.tool, depth);
+            const geo::Paths link = {geo::stadium(geo::Point(end.x, end.y), geo::Point(start.x, start.y), r, tol)};
+            const geo::Paths outside = geo::subtract(link, removedAt(depth));
+            ok = std::fabs(geo::area(outside)) < 1e-4;
+        }
+        if (!ok) {
+            out.push_back(std::move(c));
+            continue;
+        }
+        // Une: cierra el lazo anterior, va al principio del siguiente a la misma
+        // profundidad y continúa con él
+        if (prev.closed && prev.pts.size() > 2)
+            prev.pts.push_back(prev.pts.front());
+        prev.closed = false;
+        if (std::fabs(start.z - zLink) > 1e-9)
+            prev.pts.push_back({start.x, start.y, zLink});
+        const bool closed = c.closed && c.pts.size() > 2;
+        prev.pts.insert(prev.pts.end(), c.pts.begin(), c.pts.end());
+        if (closed)
+            prev.pts.push_back(c.pts.front());
+        ++links;
+    }
+    tp.chains = std::move(out);
+    return links;
+}
+
 } // namespace adza::cam

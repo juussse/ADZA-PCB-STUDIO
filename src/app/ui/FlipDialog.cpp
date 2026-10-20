@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "FlipDialog.h"
 
+#include "Icons.h"
+
 #include "CalibrationPage.h"
 #include "Controls.h"
 #include "SafetyDialogs.h"
@@ -138,7 +140,7 @@ void FlipDiagram::paintEvent(QPaintEvent *)
 // Diálogo
 // ===========================================================================
 FlipDialog::FlipDialog(ProjectModel *model, CalibrationPage *calib, MachineLink *link,
-                       const machine::MachineProfile &machine, QWidget *parent)
+                       const machine::MachineProfile &machine, QWidget *parent, bool fresh)
     : QDialog(parent), model_(model), calib_(calib), link_(link), machine_(machine)
 {
     setWindowTitle(QStringLiteral("Voltear la placa (doble cara)"));
@@ -250,6 +252,10 @@ FlipDialog::FlipDialog(ProjectModel *model, CalibrationPage *calib, MachineLink 
     ml->addWidget(pos_);
     auto *bRaise = new QPushButton(QStringLiteral("Subir a la altura de cambio"));
     ml->addWidget(bRaise);
+    keys_ = new QCheckBox(QStringLiteral("Mover con el teclado"));
+    keys_->setObjectName(QStringLiteral("tecladoVolteo"));
+    keys_->setToolTip(QStringLiteral("Mantener pulsada una tecla de movimiento mueve la máquina; al soltarla se detiene."));
+    ml->addWidget(keys_);
     mid->addWidget(gMove, 2);
     v->addLayout(mid, 1);
 
@@ -259,7 +265,12 @@ FlipDialog::FlipDialog(ProjectModel *model, CalibrationPage *calib, MachineLink 
     hmInfo_->setWordWrap(true);
     hmInfo_->setTextFormat(Qt::RichText);
     hmBtn_ = new QPushButton(QStringLiteral("Medir el mapa de alturas de esta cara"));
+    auto *hmArea = new QPushButton(icons::icon(QStringLiteral("grid")), QStringLiteral("Zona del mapa…"));
+    hmArea->setObjectName(QStringLiteral("zonaMapaVolteo"));
+    hmArea->setToolTip(QStringLiteral("Cambiar la posición, el tamaño y los puntos del mapa de alturas de esta cara"));
+    connect(hmArea, &QPushButton::clicked, this, &FlipDialog::editHeightMapArea);
     hm->addWidget(hmInfo_, 1);
+    hm->addWidget(hmArea);
     hm->addWidget(hmBtn_);
     v->addLayout(hm);
 
@@ -272,11 +283,17 @@ FlipDialog::FlipDialog(ProjectModel *model, CalibrationPage *calib, MachineLink 
     auto *foot = new QHBoxLayout;
     auto *cancel = new QPushButton(QStringLiteral("Detener el trabajo"));
     theme::setRole(cancel, theme::Role::Danger);
+    auto *later = new QPushButton(QStringLiteral("Cerrar y seguir después"));
+    later->setObjectName(QStringLiteral("cerrarVolteoDespues"));
+    later->setToolTip(QStringLiteral("Cierra la ventana sin perder lo medido (también con Esc). Para volver, pulse "
+                                     "«Reanudar» en Dispositivo."));
+    connect(later, &QPushButton::clicked, this, &FlipDialog::closeLater);
     continue_ = new QPushButton(QStringLiteral("Continuar con la cara inferior"));
     continue_->setObjectName(QStringLiteral("continuarVolteo"));
     theme::setRole(continue_, theme::Role::Primary);
     foot->addWidget(cancel);
     foot->addStretch();
+    foot->addWidget(later);
     foot->addWidget(continue_);
     v->addLayout(foot);
 
@@ -306,7 +323,10 @@ FlipDialog::FlipDialog(ProjectModel *model, CalibrationPage *calib, MachineLink 
         calib_->goTo(0, 0);
         refresh();
     });
-    connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+    connect(cancel, &QPushButton::clicked, this, [this] {
+        stopped_ = true;
+        QDialog::reject();
+    });
     connect(continue_, &QPushButton::clicked, this, [this] {
         if (tryContinue())
             accept();
@@ -316,15 +336,18 @@ FlipDialog::FlipDialog(ProjectModel *model, CalibrationPage *calib, MachineLink 
 
     // La placa se acaba de voltear: se mide en la cara inferior y se olvida lo
     // que hubiera de esa cara (de otra placa o de antes del volteo)
+    setProperty("tecladoMovimiento", true);   // la pestaña Dispositivo atiende las teclas aquí
     calib_->setSide(MachiningSide::Bottom);
-    calib_->resetSimulatedBoard();   // máquina simulada: la placa volteada (sin efecto con la real)
     const int n = static_cast<int>(model_->calibration().fiducials.positions.size());
-    for (int i = 0; i < n; ++i)
-        calib_->clearFiducial(i);
-    if (model_->calibration().side(MachiningSide::Bottom).heightMap.measured())
-        calib_->clearHeightMap();
-    if (model_->calibration().side(MachiningSide::Bottom).edges.measured)
-        calib_->clearEdges();
+    if (fresh) {
+        calib_->resetSimulatedBoard();   // máquina simulada: la placa volteada (sin efecto con la real)
+        for (int i = 0; i < n; ++i)
+            calib_->clearFiducial(i);
+        if (model_->calibration().side(MachiningSide::Bottom).heightMap.measured())
+            calib_->clearHeightMap();
+        if (model_->calibration().side(MachiningSide::Bottom).edges.measured)
+            calib_->clearEdges();
+    }
     const auto &st = model_->calibration().settings;
     remeasure_->setText(st.align == calib::AlignMethod::Edges
                             ? QStringLiteral("Medir de nuevo los bordes desde la cara inferior (sonda 3D)")
@@ -554,6 +577,25 @@ bool FlipDialog::measureHeightMap()
     const bool ok = calib_->measureHeightMap();
     refresh();
     return ok;
+}
+
+void FlipDialog::closeLater()
+{
+    later_ = true;
+    QDialog::reject();
+}
+
+void FlipDialog::reject()
+{
+    if (!stopped_)
+        later_ = true;   // Esc o cerrar la ventana: se conserva lo medido
+    QDialog::reject();
+}
+
+void FlipDialog::editHeightMapArea()
+{
+    calib_->editHeightMapArea(this);
+    refresh();
 }
 
 bool FlipDialog::tryContinue()

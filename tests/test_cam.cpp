@@ -167,7 +167,13 @@ TEST_CASE("Aislamiento: contornos a la distancia exacta y multipasada")
     s.passes = 3;
     s.overlap = 0.5;
     auto r3 = generateOperation(s, ctx);
-    CHECK(r3.toolpaths[0].chains.size() == 6);
+    // Las 3 pasadas de cada isla se enlazan sin subir (el paso entre anillos va por
+    // la franja que se aísla de todos modos); entre islas sí se sube
+    CHECK(r3.toolpaths[0].chains.size() == 2);
+    CHECK(r3.stats.plunges == 2);
+    s.linkPaths = false;
+    CHECK(generateOperation(s, ctx).toolpaths[0].chains.size() == 6);
+    s.linkPaths = true;
     double maxD = 0;
     for (const auto &c : r3.toolpaths[0].chains)
         for (const auto &p : c.pts)
@@ -470,4 +476,52 @@ TEST_CASE("Corte del área de trabajo: rectángulo del material, esquinas redond
     CHECK(wa.cornerRadius > 0);
     CHECK(checkSequence({wa, iso}).empty());
     CHECK_FALSE(checkSequence({iso, wa}).empty());
+}
+
+TEST_CASE("0.9.9: vaciado continuo: enlaza tramos sin subir y sin tocar el cobre")
+{
+    auto ctx = baseContext();
+    ctx.copperTop = {geo::rectangle(Point(12., 15.), 6, 6), geo::rectangle(Point(28., 15.), 4, 10)};
+    auto t = endmill(0.8);
+    auto s = spec(OperationType::Clearing, t);
+    s.boundary = ClearBoundary::Stock;
+    s.overlap = 0.4;
+    s.linkPaths = false;
+    auto plain = generateOperation(s, ctx);
+    REQUIRE(plain.ok());
+    s.linkPaths = true;
+    auto linked = generateOperation(s, ctx);
+    REQUIRE(linked.ok());
+    INFO("tramos sin enlazar: " << plain.stats.plunges << ", enlazados: " << linked.stats.plunges);
+    CHECK(linked.stats.plunges < plain.stats.plunges / 2);
+    CHECK(linked.stats.estimatedSeconds < plain.stats.estimatedSeconds);
+    // Lo barrido por la herramienta (enlaces incluidos) nunca toca el cobre
+    const Paths swept = sweptArea(linked.toolpaths[0], 0.005);
+    CHECK(std::fabs(geo::area(geo::intersect(swept, ctx.copperTop))) < 1e-3);
+    // Y no sale del material
+    CHECK(std::fabs(geo::area(geo::subtract(swept, ctx.stockRegion()))) < 1e-3);
+    // Lo retirado es lo mismo (los enlaces van por donde se corta de todos modos)
+    const double a0 = std::fabs(geo::area(sweptArea(plain.toolpaths[0], 0.005)));
+    const double a1 = std::fabs(geo::area(swept));
+    CHECK(a1 == doctest::Approx(a0).epsilon(0.002));
+}
+
+TEST_CASE("0.9.9: altura de desplazamiento propia de la operación")
+{
+    auto ctx = baseContext();
+    ctx.copperTop = {geo::rectangle(Point(10., 15.), 4, 4), geo::rectangle(Point(30., 15.), 4, 4)};
+    auto s = spec(OperationType::Isolation, endmill(0.8));
+    s.travelZ = 0.8;
+    auto r = generateOperation(s, ctx);
+    REQUIRE(r.ok());
+    // Por debajo de 1 mm se avisa
+    CHECK(count(r.diagnostics, Severity::Warning) >= 1);
+    s.travelZ = 1.5;
+    auto r2 = generateOperation(s, ctx);
+    REQUIRE(r2.ok());
+    CHECK(count(r2.diagnostics, Severity::Warning) == 0);
+    // Menos altura → menos tiempo estimado
+    s.travelZ = 0;
+    auto r0 = generateOperation(s, ctx);
+    CHECK(r2.stats.estimatedSeconds < r0.stats.estimatedSeconds);
 }

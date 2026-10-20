@@ -944,6 +944,24 @@ OperationResult generateOperation(const OperationSpec &s, const CamContext &ctx)
     OperationResult g_r = g->generate(s, ctx);
     r.diagnostics.insert(r.diagnostics.end(), g_r.diagnostics.begin(), g_r.diagnostics.end());
     r.toolpaths = std::move(g_r.toolpaths);
+    // Aislamiento y vaciado: tramos seguidos sin subir cuando el camino entre ellos
+    // va por material que la operación retira de todos modos
+    if (s.linkPaths && (s.type == OperationType::Isolation || s.type == OperationType::Clearing)) {
+        LinkParams lp;
+        lp.travelZ = s.travelZ > 0 ? s.travelZ : ctx.machine.safeZ;
+        lp.rapidXY = ctx.machine.maxFeedXY;
+        lp.rapidZ = ctx.machine.maxFeedZ;
+        lp.arcTolerance = std::max(0.002, ctx.arcTolerance);
+        int links = 0;
+        for (auto &tp : r.toolpaths)
+            links += linkChains(tp, lp);
+        if (links > 0)
+            info(r, std::to_string(links) + " tramo(s) enlazado(s) sin subir la herramienta (el camino va por material "
+                                            "que se retira igualmente)");
+    }
+    if (s.travelZ > 0 && s.travelZ < 1.0 && s.tool.isMechanical())
+        warn(r, "Altura de desplazamiento de " + fmt(s.travelZ, 2) + " mm: con la placa alabeada o con sujeciones "
+                "la herramienta puede rozar. Compruébelo antes de cortar.");
     r.conflictRegions = std::move(g_r.conflictRegions);
     r.residualRegions = std::move(g_r.residualRegions);
 
@@ -967,7 +985,7 @@ OperationResult generateOperation(const OperationSpec &s, const CamContext &ctx)
         }
         if (tp.tool.isMechanical() && tp.tool.fluteLength > 0 && tp.maxDepth() > tp.tool.fluteLength + 1e-9)
             err(r, "«" + tp.tool.name + "» corta más profundo (" + fmt(tp.maxDepth()) + " mm) que su longitud útil");
-        auto st = computeStats(tp, ctx.machine.safeZ, ctx.machine.maxFeedXY);
+        auto st = computeStats(tp, s.travelZ > 0 ? s.travelZ : ctx.machine.safeZ, ctx.machine.maxFeedXY);
         r.stats.cutLength += st.cutLength;
         r.stats.rapidLength += st.rapidLength;
         r.stats.plunges += st.plunges;
