@@ -147,6 +147,7 @@ private:
     std::vector<Segment> segs_;
     int file_ = -1;
     double t_ = 0;
+    double drawnX_ = 0;   ///< x del cabezal tal como está dibujado
 };
 
 /// Ventana flotante dentro de una vista: cabecera para arrastrarla, botón de

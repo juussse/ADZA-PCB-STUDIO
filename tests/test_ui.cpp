@@ -504,21 +504,6 @@ TEST_CASE("Etapa E: transformaciones en Previsualización, pausas, exportación 
     CHECK(sim->program()->pauseCount == 0);
     auto *speed = sim->findChild<QComboBox *>("velocidadSimulacion");
     speed->setCurrentIndex(speed->findData(1000));
-    // En cada cambio: medir Z con la sonda (máquina simulada) y continuar
-    int changes = 0;
-    sim->setToolChangeHandler([&](ToolChangeDialog &d) {
-        ++changes;
-        d.raiseToToolChange();
-        // Bajar hasta 3 mm de la superficie real y medir
-        auto *link = sim->simulatedMachine();
-        d.setJogStep(1.0);
-        while (link->tipGap() > 4.0)
-            d.jog(0, 0, -d.jogStep());
-        CHECK(d.probeZ());
-        CHECK(d.zCalibrated());
-        CHECK(link->surfaceWorkZ() == doctest::Approx(0).epsilon(1e-3));
-        return d.tryContinue();
-    });
     popup::lastMessages().clear();
     sim->startRehearsal();
     for (int k = 0; k < 200 && sim->rehearsing(); ++k) {
@@ -527,15 +512,13 @@ TEST_CASE("Etapa E: transformaciones en Previsualización, pausas, exportación 
         run.exec();
     }
     CHECK_FALSE(sim->rehearsing());
-    CHECK(changes == 3);
     CHECK(sim->currentFile() == 3);
     CHECK(sim->stopMessage().contains("terminado"));
-    // Avisos en ventanas emergentes: lista de seguridad antes de cada archivo, aviso
-    // al medir y mensaje final
+    // Sin ventanas entre archivos: solo la lista de seguridad al empezar el ensayo
     const QString msgs = popup::lastMessages().join("\n");
-    CHECK(popup::lastMessages().filter("Lista de seguridad").size() == 4);
-    CHECK(msgs.contains("Retire la pinza"));
-    CHECK(msgs.contains("Trabajo terminado"));
+    CHECK(popup::lastMessages().filter("Lista de seguridad").size() == 1);
+    CHECK_FALSE(msgs.contains("Fin del archivo"));
+    CHECK_FALSE(msgs.contains("Trabajo terminado"));
 
     // Arranque de material: al final del último archivo la placa está mecanizada
     {

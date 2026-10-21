@@ -35,7 +35,6 @@ class FloatingPanel;
 class JobTimeline;
 class SimulationView;
 class SimulatedMachineLink;
-class ToolChangeDialog;
 
 class SimulationPage : public QWidget {
     Q_OBJECT
@@ -70,14 +69,11 @@ public:
     /// Muestra el archivo `index` del trabajo (los anteriores aparecen ya mecanizados).
     void showFile(int index) { selectFile(index); }
 
-    /// Ensayo del trabajo completo: lista de seguridad, cada archivo en orden y,
-    /// entre archivos, la ventana de cambio de herramienta con la máquina simulada.
+    /// Ensayo del trabajo completo: lista de seguridad y cada archivo en orden, sin
+    /// ventanas entre archivos (igual que al reproducir: sigue hasta que se pulse Pausa).
     void startRehearsal();
     bool rehearsing() const { return rehearsal_; }
     SimulatedMachineLink *simulatedMachine() const { return simLink_; }
-    /// Para las pruebas sin operador: decide qué hacer en la ventana de cambio
-    /// en lugar de mostrarla (devuelve true para continuar).
-    void setToolChangeHandler(std::function<bool(ToolChangeDialog &)> h) { toolChangeHandler_ = std::move(h); }
 
 signals:
     /// Se pide volver a generar el programa desde la secuencia actual.
@@ -100,7 +96,6 @@ private:
     int current_ = -1;
     bool rehearsal_ = false;
     SimulatedMachineLink *simLink_;
-    std::function<bool(ToolChangeDialog &)> toolChangeHandler_;
     std::shared_ptr<gcode::Program> prog_;
     std::vector<std::shared_ptr<gcode::Program>> progs_;   ///< todos los archivos, ya interpretados
     void pushJobToView();

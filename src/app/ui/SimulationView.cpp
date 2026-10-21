@@ -32,6 +32,7 @@ const QColor kFr4Deep(176, 164, 112);
 const QColor kCopper(204, 125, 52);
 const QColor kCopperBright(232, 160, 90);
 const QColor kResist(26, 96, 62);       // capa protectora (pintura/resina) antes del láser
+const QColor kResistDark(17, 68, 43);   // la misma capa sobre el sustrato (sin cobre): más oscura, como la real
 
 QColor mix(const QColor &a, const QColor &b, double t)
 {
@@ -69,7 +70,7 @@ QPolygonF hull(std::vector<QPointF> pts)
 /// Datos de la placa que necesita el color de las celdas (copiables a otro hilo).
 struct TexStyle {
     float copper = 0.035f;    ///< espesor del cobre (mm)
-    bool laser = false;       ///< el trabajo usa el láser: cobre con capa protectora
+    bool laser = false;       ///< ya se aplicó la capa protectora (justo antes del primer archivo de láser)
 };
 
 /// Colorea las celdas [i0,i1]×[j0,j1] del mapa en la imagen (fila 0 = Y máxima).
@@ -87,6 +88,7 @@ void fillHeightTexture(const sim::HeightMap &m, bool copper, const TexStyle &st,
     const float cu[3] = {float(kCopper.red()), float(kCopper.green()), float(kCopper.blue())};
     const float cuB[3] = {float(kCopperBright.red()), float(kCopperBright.green()), float(kCopperBright.blue())};
     const float rs[3] = {float(kResist.red()), float(kResist.green()), float(kResist.blue())};
+    const float rd[3] = {float(kResistDark.red()), float(kResistDark.green()), float(kResistDark.blue())};
     const float fr[3] = {float(kFr4.red()), float(kFr4.green()), float(kFr4.blue())};
     const float fd[3] = {float(kFr4Deep.red() - kFr4.red()), float(kFr4Deep.green() - kFr4.green()),
                          float(kFr4Deep.blue() - kFr4.blue())};
@@ -117,7 +119,10 @@ void fillHeightTexture(const sim::HeightMap &m, bool copper, const TexStyle &st,
                         r /= 1.85f, g /= 1.85f, b /= 1.85f;
                 } else {
                     const float t = std::clamp(-v / T, 0.0f, 1.0f);
-                    r = fr[0] + fd[0] * t, g = fr[1] + fd[1] * t, b = fr[2] + fd[2] * t;
+                    if (copper && laser && !(er && er[i]))
+                        r = rd[0], g = rd[1], b = rd[2];   // máscara sobre el sustrato (entre pistas)
+                    else
+                        r = fr[0] + fd[0] * t, g = fr[1] + fd[1] * t, b = fr[2] + fd[2] * t;
                 }
                 // Relieve: luz desde arriba a la izquierda
                 const float slope = (zr[il] - zr[ir]) + (zu[i] - zd[i]);
@@ -205,9 +210,12 @@ void SimulationView::setJob(const std::vector<SimFile> &files, int current, cons
     files_ = files;
     current_ = current;
     board_ = board;
+    // La capa protectora (máscara) se aplica justo antes del primer archivo de láser,
+    // como en la placa real: los archivos anteriores trabajan sobre el cobre desnudo.
     jobUsesLaser_ = false;
-    for (const auto &f : files_)
-        jobUsesLaser_ |= f.hasTool && f.tool.type == tools::ToolType::Laser;
+    for (int i = 0; i < static_cast<int>(files_.size()) && !jobUsesLaser_; ++i)
+        jobUsesLaser_ = files_[static_cast<size_t>(i)].hasTool && files_[static_cast<size_t>(i)].tool.type == tools::ToolType::Laser
+                        && i <= current_;
     maxDepth_ = 0.05;
     if (const auto *p = prog())
         maxDepth_ = std::max(maxDepth_, -p->minZ);
@@ -569,9 +577,13 @@ QRgb SimulationView::cellColor(const sim::HeightMap &m, bool hasCopper, int i, i
         }
     } else {
         const float t = std::clamp(-z / T, 0.0f, 1.0f);
-        r = kFr4.red() + (kFr4Deep.red() - kFr4.red()) * t;
-        g = kFr4.green() + (kFr4Deep.green() - kFr4.green()) * t;
-        b = kFr4.blue() + (kFr4Deep.blue() - kFr4.blue()) * t;
+        if (hasCopper && jobUsesLaser_ && !m.exposed(i, j)) {
+            r = kResistDark.red(), g = kResistDark.green(), b = kResistDark.blue();
+        } else {
+            r = kFr4.red() + (kFr4Deep.red() - kFr4.red()) * t;
+            g = kFr4.green() + (kFr4Deep.green() - kFr4.green()) * t;
+            b = kFr4.blue() + (kFr4Deep.blue() - kFr4.blue()) * t;
+        }
     }
     // Relieve: luz desde arriba a la izquierda
     auto h = [&](int a, int bb) { return m.at(std::clamp(a, 0, nx - 1), std::clamp(bb, 0, ny - 1)); };

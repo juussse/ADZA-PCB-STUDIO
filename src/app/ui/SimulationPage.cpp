@@ -6,7 +6,6 @@
 #include "Theme.h"
 #include "Icons.h"
 #include "SafetyDialogs.h"
-#include "ToolChangeDialog.h"
 #include "services/MachineLink.h"
 #include "services/ProjectModel.h"
 
@@ -263,7 +262,7 @@ SimulationPage::SimulationPage(MachineFn machine, StockFn stock, QWidget *parent
     btnRehearse_->setObjectName(QStringLiteral("ensayarTrabajo"));
     btnRehearse_->setToolTip(QStringLiteral(
         "Ensayar el trabajo completo: reproduce todos los archivos en orden. Antes de empezar se muestra la lista\n"
-        "de seguridad y, entre archivos, la ventana de cambio de herramienta con una máquina simulada."));
+        "de seguridad; entre archivos sigue sola (pulse Pausa para detenerla)."));
     speed_ = new QComboBox;
     for (int sp : {1, 2, 5, 10, 25, 50, 100, 250, 1000})
         speed_->addItem(QStringLiteral("×%1").arg(sp), sp);
@@ -504,48 +503,20 @@ void SimulationPage::startRehearsal()
 
 void SimulationPage::onFileFinished()
 {
-    if (!rehearsal_) {
-        if (current_ + 1 < fileCount())
-            popup::info(this, QStringLiteral("Fin del archivo"),
-                        QStringLiteral("Terminó «%1». El siguiente es «%2»: use «Ensayar el trabajo completo» para "
-                                       "repasar también los cambios de herramienta.")
-                            .arg(QString::fromStdString(files_[static_cast<size_t>(current_)].name),
-                                 QString::fromStdString(files_[static_cast<size_t>(current_ + 1)].name)));
-        return;
-    }
+    // Sin ventanas entre archivos: si no se pulsa Pausa, la simulación sigue con el siguiente
+    // (con la máquina simulada, el cambio de herramienta es instantáneo).
     const int next = current_ + 1;
     if (next >= fileCount()) {
         rehearsal_ = false;
         stopMessage_ = QStringLiteral("Trabajo terminado.");
         refreshTime();
-        popup::info(this, QStringLiteral("Trabajo terminado"),
-                    QStringLiteral("Se ejecutaron los %1 archivos del trabajo. Apague el husillo, aspire el polvo y "
-                                   "retire la placa con cuidado.")
-                        .arg(fileCount()));
         return;
     }
-    const auto &nf = files_[static_cast<size_t>(next)];
-    // Máquina simulada: una herramienta nueva tiene otra longitud
-    if (nf.toolChange)
+    if (files_[static_cast<size_t>(next)].toolChange)
         simLink_->simulateToolChange((next % 2) ? 1.37 : -0.84);
-    ToolChangeDialog dlg(nf, machine_(), simLink_, this);
-    bool go;
-    if (popup::automaticAnswers())
-        go = toolChangeHandler_ ? toolChangeHandler_(dlg) : dlg.tryContinue();
-    else
-        go = dlg.exec() == QDialog::Accepted;
-    if (!go) {
-        rehearsal_ = false;
-        stopMessage_ = QStringLiteral("Trabajo detenido en el archivo %1 de %2.").arg(current_ + 1).arg(fileCount());
-        refreshTime();
-        return;
-    }
+    const bool wasRehearsal = rehearsal_;
     selectFile(next);
-    rehearsal_ = true;   // selectFile no interrumpe el ensayo
-    if (!confirmStart(next)) {
-        rehearsal_ = false;
-        return;
-    }
+    rehearsal_ = wasRehearsal;   // selectFile no interrumpe el ensayo
     play();
 }
 

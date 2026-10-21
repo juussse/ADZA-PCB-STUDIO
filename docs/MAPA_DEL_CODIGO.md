@@ -1,4 +1,4 @@
-# Mapa del código — Adza PCB Studio (v0.9.11)
+# Mapa del código — Adza PCB Studio (v0.9.12)
 
 Este documento dice **dónde está cada archivo, qué hace y dónde tocar** para cambiar
 algo. Está pensado para adaptar el programa a tu gusto sin tener que leerlo entero.
@@ -235,8 +235,8 @@ La página se arma en `MainWindow::buildPreparePage`.
 
 | Archivo | Qué hace | Tocar para… |
 |---|---|---|
-| `SimulationPage.h/.cpp` | Controles: reproducir/pausa, velocidad, línea de tiempo, lista de archivos, texto del G-code con la línea en curso, ensayo con la máquina simulada. `tick` avanza la reproducción. | Velocidades de reproducción; diseño de la barra de controles. |
-| `SimulationView.h/.cpp` | **Vista de la simulación** (planta y 3D): placa con FR-4 y cobre, arranque de material (`advanceMaterial`, `cellColor`), detalle al acercarse, líneas de trayectoria (`drawLines`), herramienta 3D (`drawTool3D`), seguir herramienta, también usada **en vivo** en Dispositivo (`setLive`, `setLivePosition`). | **Colores de la placa y del cobre simulado** (`cellColor`), grosor/colores de líneas, cubo, cámara. |
+| `SimulationPage.h/.cpp` | Controles: reproducir/pausa, velocidad, línea de tiempo, lista de archivos, texto del G-code con la línea en curso, ensayo con la máquina simulada. `tick` avanza la reproducción; `onFileFinished` pasa solo al siguiente archivo (sin ventanas). | Velocidades de reproducción; diseño de la barra de controles. |
+| `SimulationView.h/.cpp` | **Vista de la simulación** (planta y 3D): placa con FR-4 y cobre, arranque de material (`advanceMaterial`, `cellColor`), detalle al acercarse, líneas de trayectoria (`drawLines`), herramienta 3D (`drawTool3D`), seguir herramienta, también usada **en vivo** en Dispositivo (`setLive`, `setLivePosition`). | **Colores de la placa y del cobre simulado** (`cellColor`, `fillHeightTexture`; la máscara aparece desde el primer archivo de láser: `setJob`), grosor/colores de líneas, cubo, cámara. |
 | `Render3D.h/.cpp` | Rasterizador por software de la herramienta con búfer de profundidad. | Forma o transparencia de la herramienta dibujada. |
 
 ### 5.5 Pestaña **Dispositivo** (Control CNC)

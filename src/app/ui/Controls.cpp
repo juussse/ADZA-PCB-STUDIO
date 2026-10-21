@@ -387,22 +387,22 @@ void JobTimeline::setSegments(const std::vector<Segment> &s)
 
 void JobTimeline::setPosition(int file, double seconds)
 {
-    // En la reproducción llega en cada fotograma: solo se repinta si el cabezal se mueve
-    // al menos un píxel (y solo alrededor de él), o si cambia el archivo en curso.
-    const QRectF b = bar();
-    const double before = b.left() + b.width() * fraction();
+    // En la reproducción llega en cada fotograma. Se compara con la posición donde el
+    // cabezal está dibujado (no con la anterior recibida): a velocidad normal cada fotograma
+    // mueve menos de un píxel y, si no, el cabezal nunca avanzaría ni se borraría su rastro.
     const bool fileChanged = file != file_;
     file_ = file;
     t_ = seconds;
-    const double after = b.left() + b.width() * fraction();
     if (fileChanged) {
         update();
         return;
     }
-    if (std::abs(after - before) < 0.5)
+    const QRectF b = bar();
+    const double after = b.left() + b.width() * fraction();
+    if (std::abs(after - drawnX_) < 0.5)
         return;
-    const int x0 = static_cast<int>(std::floor(std::min(before, after))) - 4;
-    const int x1 = static_cast<int>(std::ceil(std::max(before, after))) + 4;
+    const int x0 = static_cast<int>(std::floor(std::min(drawnX_, after))) - 5;
+    const int x1 = static_cast<int>(std::ceil(std::max(drawnX_, after))) + 5;
     update(QRect(x0, 0, x1 - x0, height()));
 }
 
@@ -442,6 +442,7 @@ void JobTimeline::paintEvent(QPaintEvent *)
     if (total <= 0 || segs_.empty()) {
         p.setPen(theme::muted());
         p.drawText(b, Qt::AlignCenter, QStringLiteral("Sin programa cargado"));
+        drawnX_ = b.left();
         return;
     }
     const QColor prim = theme::primary();
@@ -490,6 +491,7 @@ void JobTimeline::paintEvent(QPaintEvent *)
     }
     // Cabezal
     const double hx = b.left() + b.width() * fraction();
+    drawnX_ = hx;
     p.setPen(QPen(theme::panel(), 4));
     p.drawLine(QPointF(hx, b.top() - 2), QPointF(hx, b.bottom() + 2));
     p.setPen(QPen(theme::text(), 2));
