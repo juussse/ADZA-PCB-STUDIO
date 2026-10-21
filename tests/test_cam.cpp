@@ -675,3 +675,88 @@ TEST_CASE("0.9.12: orden de cadenas: los lazos se empiezan por el punto más cer
     CHECK(c.pts.back().z == doctest::Approx(-0.2));
     CHECK(c.pts.size() == 12);   // 5 vértices + cierre, por 2 niveles
 }
+
+TEST_CASE("0.9.14: evitar pasadas innecesarias: la fresa fina solo recorre lo que la gruesa no despejó")
+{
+    auto ctx = baseContext();
+    // Dos pistas separadas 0,6 mm (la fresa de 1 mm no entra) y una isla suelta en una zona amplia
+    ctx.copperTop = {geo::rectangle(Point(12.7, 15.), 5.4, 20), geo::rectangle(Point(19.3, 15.), 6.8, 20),
+                     geo::rectangle(Point(33., 8.), 3, 3)};
+    auto coarse = spec(OperationType::Clearing, endmill(1.0));
+    coarse.id = "gruesa";
+    coarse.boundary = ClearBoundary::Stock;
+    coarse.overlap = 0.4;
+    coarse.linkPaths = false;
+    auto fine = spec(OperationType::Clearing, endmill(0.2));
+    fine.id = "fina";
+    fine.boundary = ClearBoundary::Stock;
+    fine.overlap = 0.4;
+    fine.linkPaths = false;
+
+    const auto rc = generateOperation(coarse, ctx);
+    REQUIRE(rc.ok());
+    const auto full = generateOperation(fine, ctx);
+    REQUIRE(full.ok());
+    fine.skipCleared = true;
+    // Sin operaciones anteriores no se omite nada
+    const auto alone = generateOperation(fine, ctx);
+    REQUIRE(alone.ok());
+    CHECK(alone.stats.cutLength == doctest::Approx(full.stats.cutLength).epsilon(0.001));
+    // Con la gruesa antes (resultado al día, o recalculado si no lo hay): solo lo que queda
+    for (bool withResult : {true, false}) {
+        auto c2 = ctx;
+        PriorOperation po;
+        po.spec = coarse;
+        if (withResult)
+            po.result = std::make_shared<OperationResult>(rc);
+        c2.prior.push_back(po);
+        const auto skip = generateOperation(fine, c2);
+        REQUIRE(skip.ok());
+        INFO("corte sin omitir: " << full.stats.cutLength << " mm, omitiendo: " << skip.stats.cutLength << " mm");
+        CHECK(skip.stats.cutLength < full.stats.cutLength * 0.35);
+        // Lo retirado entre las dos operaciones es lo mismo que sin omitir nada
+        const Paths a = sweptArea(rc.toolpaths[0], 0.005);
+        const Paths both = geo::unite(a, sweptArea(skip.toolpaths[0], 0.005));
+        const Paths bothFull = geo::unite(a, sweptArea(full.toolpaths[0], 0.005));
+        CHECK(std::fabs(geo::area(geo::subtract(bothFull, both))) < 0.5);
+        // La fina entra en la separación estrecha y no toca el cobre
+        const auto gap = geo::rectangle(Point(15.65, 15.), 0.5, 20);
+        const double inGap = std::fabs(geo::area(geo::intersect(sweptArea(skip.toolpaths[0], 0.005), {gap})));
+        INFO("en la separación: " << inGap << " de " << 0.5 * 20 << " mm², sin omitir "
+                                    << std::fabs(geo::area(geo::intersect(sweptArea(full.toolpaths[0], 0.005), {gap}))));
+        CHECK(inGap > 0.9 * std::fabs(geo::area(geo::intersect(sweptArea(full.toolpaths[0], 0.005), {gap}))));
+        CHECK(std::fabs(geo::area(geo::intersect(sweptArea(skip.toolpaths[0], 0.005), ctx.copperTop))) < 1e-3);
+    }
+}
+
+TEST_CASE("0.9.14: evitar pasadas innecesarias en el aislamiento")
+{
+    auto ctx = baseContext();
+    ctx.copperTop = {geo::rectangle(Point(12.7, 15.), 5.4, 20), geo::rectangle(Point(19.3, 15.), 6.8, 20),
+                     geo::rectangle(Point(33., 8.), 3, 3)};
+    auto coarse = spec(OperationType::Isolation, endmill(1.0));
+    coarse.id = "gruesa";
+    coarse.passes = 3;
+    coarse.linkPaths = false;
+    auto fine = spec(OperationType::Isolation, endmill(0.2));
+    fine.id = "fina";
+    fine.passes = 4;
+    fine.linkPaths = false;
+    const auto full = generateOperation(fine, ctx);
+    REQUIRE(full.ok());
+    fine.skipCleared = true;
+    auto c2 = ctx;
+    PriorOperation po;
+    po.spec = coarse;
+    c2.prior.push_back(po);
+    const auto skip = generateOperation(fine, c2);
+    REQUIRE(skip.ok());
+    CHECK(skip.stats.cutLength < full.stats.cutLength * 0.6);
+    CHECK(std::fabs(geo::area(geo::intersect(sweptArea(skip.toolpaths[0], 0.005), ctx.copperTop))) < 1e-3);
+    // La separación de 0,6 mm entre pistas la limpia solo la fina
+    const auto gap = geo::rectangle(Point(15.65, 15.), 0.5, 20);
+    const double inGap = std::fabs(geo::area(geo::intersect(sweptArea(skip.toolpaths[0], 0.005), {gap})));
+    INFO("en la separación: " << inGap << " mm², sin omitir "
+                                << std::fabs(geo::area(geo::intersect(sweptArea(full.toolpaths[0], 0.005), {gap}))));
+    CHECK(inGap > 0.9 * std::fabs(geo::area(geo::intersect(sweptArea(full.toolpaths[0], 0.005), {gap}))));
+}

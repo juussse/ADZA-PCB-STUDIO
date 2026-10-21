@@ -504,11 +504,25 @@ void ProjectModel::removeOperation(int i)
     emit operationsChanged();
 }
 
+void ProjectModel::invalidateDependents(int from)
+{
+    // «Evitar pasadas innecesarias» usa lo que retiraron las operaciones anteriores
+    for (int j = std::max(0, from); j < ops_.size(); ++j) {
+        auto &op = ops_[j];
+        if (!op.spec.skipCleared || op.spec.isPause() || op.status != OpStatus::Ready)
+            continue;
+        op.status = OpStatus::Stale;
+        ++op.revision;
+        emit operationChanged(j);
+    }
+}
+
 void ProjectModel::moveOperation(int from, int to)
 {
     if (from < 0 || from >= ops_.size() || to < 0 || to >= ops_.size() || from == to)
         return;
     ops_.move(from, to);
+    invalidateDependents(std::min(from, to));
     setModified(true);
     syncPauses(false);
     emit operationsChanged();
@@ -530,6 +544,7 @@ void ProjectModel::setOperationSpec(int i, const cam::OperationSpec &spec)
     }
     setModified(true);
     emit operationChanged(i);
+    invalidateDependents(i + 1);
     syncPauses();
 }
 
@@ -540,6 +555,7 @@ void ProjectModel::setOperationEnabled(int i, bool enabled)
     ops_[i].spec.enabled = enabled; // no invalida las trayectorias
     setModified(true);
     emit operationChanged(i);
+    invalidateDependents(i + 1);
     syncPauses();
 }
 

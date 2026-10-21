@@ -134,6 +134,8 @@ public:
     void removeOperation(int i);
     /// Mueve la operación `from` a la posición `to` (orden de ejecución).
     void moveOperation(int from, int to);
+    /// Marca por recalcular las operaciones con «evitar pasadas innecesarias» desde `from` en adelante.
+    void invalidateDependents(int from);
     void setOperationSpec(int i, const cam::OperationSpec &spec);
     void setOperationEnabled(int i, bool enabled);
     void markGenerating(int i);

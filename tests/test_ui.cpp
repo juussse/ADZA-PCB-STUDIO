@@ -1127,7 +1127,7 @@ TEST_CASE("Interfaz 0.7: barra superior, tema azul marino, modo simple, asistent
     CHECK(editor->visibleSections().contains("Avances"));
     CHECK_FALSE(editor->visibleSections().contains("Pausa"));
     editor->setFilter("pasadas");
-    CHECK(editor->visibleSections() == QStringList({"Corte", "Resultado"}));
+    CHECK(editor->visibleSections() == QStringList({"Corte", "Desplazamientos", "Resultado"}));
     editor->setFilter(QString());
     CHECK(editor->visibleSections().contains("General"));
     auto *toolCombo = page->findChild<QComboBox *>("herramientaOperacion");

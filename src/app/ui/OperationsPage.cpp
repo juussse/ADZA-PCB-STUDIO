@@ -801,6 +801,18 @@ void OperationsPage::processQueue()
         running_ = true;
         const cam::OperationSpec spec = model_->operation(i).spec;
         CamInputs in = buildCamContext(*model_, machine_(), tools_->load());
+        if (spec.skipCleared) {
+            for (int j = 0; j < i; ++j) {
+                const auto &prev = model_->operation(j);
+                if (prev.spec.isPause() || !prev.spec.enabled)
+                    continue;
+                cam::PriorOperation po;
+                po.spec = prev.spec;
+                if (prev.status == OpStatus::Ready)
+                    po.result = prev.result;
+                in.ctx.prior.push_back(std::move(po));
+            }
+        }
         auto ctx = std::make_shared<cam::CamContext>(std::move(in.ctx));
         auto prep = in.messages;
         watcher_.setFuture(QtConcurrent::run([ctx, spec, prep] {

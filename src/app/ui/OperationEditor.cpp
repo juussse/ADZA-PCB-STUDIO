@@ -98,6 +98,13 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
     linkPaths_->setToolTip(QStringLiteral(
         "Va de un tramo al siguiente sin subir cuando el camino pasa por material que esta operación retira de\n"
         "todos modos (nunca por el cobre que queda) y es más rápido que subir, desplazarse y bajar."));
+    skipCleared_ = new QCheckBox(QStringLiteral("Evitar pasadas innecesarias"));
+    skipCleared_->setObjectName(QStringLiteral("evitarPasadas"));
+    skipCleared_->setToolTip(QStringLiteral(
+        "No pasa por donde una operación anterior de fresa (de la misma cara) ya retiró el cobre.\n"
+        "Úselo, por ejemplo, tras un vaciado o aislamiento con una fresa gruesa: la fresa fina solo recorre\n"
+        "lo que la gruesa no pudo despejar (separaciones estrechas), no las zonas amplias.\n"
+        "Si cambia una operación anterior, esta se marca para volver a calcularse."));
     passes_ = new QSpinBox;
     passes_->setRange(1, 20);
     passes_->setToolTip(QStringLiteral("Número de pasadas concéntricas alrededor del cobre (más pasadas = aislamiento más ancho)."));
@@ -222,6 +229,7 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
     const int sMoves = section(QStringLiteral("Desplazamientos"));
     addRow(sMoves, QStringLiteral("Altura de desplazamiento"), travelZ_);
     addRow(sMoves, QStringLiteral("Enlazar tramos"), linkPaths_);
+    addRow(sMoves, QStringLiteral("Pasadas"), skipCleared_);
     const int sLaser = section(QStringLiteral("Láser"));
     addRow(sLaser, QStringLiteral("Uso"), laserPurpose_);
     addRow(sLaser, QStringLiteral("Expansión de las aberturas"), maskExpansion_);
@@ -262,7 +270,7 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
         connect(s, &QDoubleSpinBox::valueChanged, this, toolField);
     for (auto *s : {passes_, tabCount_, rings_})
         connect(s, &QSpinBox::valueChanged, this, changed);
-    for (auto *c : {plated_, nonPlated_, invert_, linkPaths_})
+    for (auto *c : {plated_, nonPlated_, invert_, linkPaths_, skipCleared_})
         connect(c, &QCheckBox::toggled, this, changed);
     connect(travelZ_, &QDoubleSpinBox::valueChanged, this, changed);
     for (auto *s : {maskExpansion_, refHoleX_, refHoleY_})
@@ -370,6 +378,7 @@ void OperationEditor::populate()
     cornerRadius_->setValue(s.cornerRadius);
     travelZ_->setValue(s.travelZ);
     linkPaths_->setChecked(s.linkPaths);
+    skipCleared_->setChecked(s.skipCleared);
     laserMode_->setCurrentIndex(laserMode_->findData(static_cast<int>(s.laserMode)));
     laserPurpose_->setCurrentIndex(laserPurpose_->findData(static_cast<int>(s.laserPurpose)));
     maskExpansion_->setValue(s.maskExpansion);
@@ -435,6 +444,7 @@ void OperationEditor::updateRows()
         {refHoleY_, ref},
         {travelZ_, !pau && !las && s.hasTool},
         {linkPaths_, iso || clr},
+        {skipCleared_, iso || clr},
         {feedXY_, !pau && s.hasTool},
         {feedZ_, !pau && s.hasTool && !las},
         {stepDown_, !pau && s.hasTool && !las},
@@ -705,6 +715,7 @@ void OperationEditor::collect()
     s.cornerRadius = cornerRadius_->value();
     s.travelZ = travelZ_->value();
     s.linkPaths = linkPaths_->isChecked();
+    s.skipCleared = skipCleared_->isChecked();
     s.laserMode = static_cast<cam::LaserMode>(laserMode_->currentData().toInt());
     {
         const auto purpose = static_cast<cam::LaserPurpose>(laserPurpose_->currentData().toInt());

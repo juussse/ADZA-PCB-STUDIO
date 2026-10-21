@@ -79,6 +79,10 @@ struct OperationSpec {
     /// Aislamiento y vaciado: une tramos seguidos sin subir cuando el camino entre
     /// ellos va por material que la operación retira de todos modos.
     bool linkPaths = true;
+    /// Aislamiento y vaciado: no pasa por donde las operaciones anteriores (de fresa, de la misma
+    /// cara) ya retiraron el cobre. Sirve para dar primero una pasada con una fresa gruesa y después
+    /// otra con una fina que solo recorre lo que la gruesa no pudo despejar.
+    bool skipCleared = false;
 
     // Aislamiento
     int passes = 1;
@@ -143,6 +147,15 @@ struct Slot {
     int plating = 0;
 };
 
+struct OperationResult;
+
+/// Operación anterior de la secuencia (para «Evitar pasadas innecesarias»): su especificación y,
+/// si está al día, su resultado (si no, se vuelve a calcular).
+struct PriorOperation {
+    OperationSpec spec;
+    std::shared_ptr<const OperationResult> result;
+};
+
 /// Datos de entrada de las operaciones, ya en coordenadas «colocado».
 struct CamContext {
     board::BoardSetup board;
@@ -157,6 +170,8 @@ struct CamContext {
     board::FiducialSet fiducials;   ///< agujeros de referencia (colocado)
     geo::Paths maskTop, maskBottom; ///< aberturas de la máscara antisoldante (colocado; vacío = sin capa)
     double arcTolerance = 0.005;
+    /// Operaciones anteriores de la secuencia, en orden (solo las necesita «skipCleared»).
+    std::vector<PriorOperation> prior;
 
     const geo::Paths &copper(board::MachiningSide s) const
     {

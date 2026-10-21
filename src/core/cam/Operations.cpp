@@ -145,14 +145,129 @@ Path loopStartingNear(const Path &p, const Point &q)
     return out;
 }
 
+geo::BBox insetBox(const geo::BBox &b, double d);
+Paths boxRegion(const geo::BBox &b);
+
+/// Zona de cobre que ya retiraron las operaciones de fresa anteriores de la misma cara (su
+/// resultado si está al día; si no, se vuelve a calcular). Solo cuentan los tramos que llegan
+/// a la profundidad del cobre. `used` = cuántas operaciones anteriores aportan algo.
+Paths clearedByPrior(const OperationSpec &s, const CamContext &ctx, int &used)
+{
+    used = 0;
+    const double tol = std::max(0.002, ctx.arcTolerance);
+    std::vector<Paths> parts;
+    for (size_t k = 0; k < ctx.prior.size(); ++k) {
+        const auto &p = ctx.prior[k];
+        if (!p.spec.enabled || p.spec.side != s.side || !p.spec.tool.isMechanical())
+            continue;
+        if (p.spec.type != OperationType::Isolation && p.spec.type != OperationType::Clearing)
+            continue;
+        std::shared_ptr<const OperationResult> res = p.result;
+        if (!res) {
+            CamContext sub = ctx;
+            sub.prior.assign(ctx.prior.begin(), ctx.prior.begin() + static_cast<long>(k));
+            res = std::make_shared<OperationResult>(generateOperation(p.spec, sub));
+        }
+        if (!res->ok())
+            continue;
+        bool any = false;
+        for (const auto &tp : res->toolpaths) {
+            if (!tp.tool.isMechanical())
+                continue;
+            for (const auto &c : tp.chains) {
+                const size_t n = c.pts.size();
+                for (size_t i = 0; i + 1 < n + (c.closed && n > 2 ? 1 : 0); ++i) {
+                    const auto &a = c.pts[i], &b = c.pts[(i + 1) % n];
+                    const double depth = std::min(-a.z, -b.z);
+                    if (depth < ctx.board.copperThickness - 1e-6)
+                        continue;   // no llega a quitar el cobre
+                    const double r = sweptRadius(tp.tool, depth);
+                    if (r > 0) {
+                        parts.push_back({geo::stadium(Point(a.x, a.y), Point(b.x, b.y), r, tol)});
+                        any = true;
+                    }
+                }
+            }
+        }
+        used += any;
+    }
+    return geo::uniteMany(std::move(parts));
+}
+
+/// Región donde puede estar el centro de la herramienta (radio `rad`) para que valga la pena
+/// cortar: todo menos los puntos cuyo círculo cae entero dentro de lo ya despejado. Se da una
+/// holgura de décimas de milímetro: la fresa fina sale al mismo borde que la gruesa y los
+/// arcos se aproximan por cuerdas.
+Paths keepRegionFor(const Paths &cleared, double rad, const geo::BBox &around, double tol)
+{
+    const double cover = std::max(0.01, 3 * tol);
+    const Paths grown = geo::offsetRound(cleared, cover, tol);
+    const Paths skip = geo::offsetRound(grown, -rad, tol);
+    return geo::subtract(boxRegion(insetBox(around, -10)), skip);
+}
+
+double loopLength(const Path &p)
+{
+    if (p.size() < 2)
+        return 0;
+    return geo::length(p) + std::hypot(p.back().x - p.front().x, p.back().y - p.front().y);
+}
+
+/// Parte un contorno cerrado en los tramos que quedan dentro de `keep`. `whole` = se conserva
+/// entero (sigue siendo un lazo cerrado). Los tramos de longitud insignificante se descartan.
+std::vector<Path> keepPieces(const Path &loop, const Paths &keep, bool &whole)
+{
+    whole = false;
+    Path open = loop;
+    open.push_back(loop.front());
+    auto pcs = geo::clipOpen({open}, keep);
+    auto near = [](const Point &a, const Point &b) { return std::hypot(a.x - b.x, a.y - b.y) < 1e-6; };
+    if (pcs.size() == 1 && near(pcs[0].front(), pcs[0].back()) && geo::length(pcs[0]) > geo::length(open) - 1e-3) {
+        whole = true;
+        return {};
+    }
+    // El lazo empezaba dentro de un tramo conservado: el final de uno y el principio de otro son el mismo
+    for (size_t a = 0; a < pcs.size(); ++a) {
+        for (size_t b = 0; b < pcs.size(); ++b) {
+            if (a == b || !near(pcs[a].back(), loop.front()) || !near(pcs[b].front(), loop.front()))
+                continue;
+            pcs[a].insert(pcs[a].end(), pcs[b].begin() + 1, pcs[b].end());
+            pcs.erase(pcs.begin() + static_cast<long>(b));
+            a = pcs.size();   // sale de los dos bucles
+            break;
+        }
+    }
+    pcs.erase(std::remove_if(pcs.begin(), pcs.end(), [](const Path &q) { return q.size() < 2 || geo::length(q) < 0.02; }),
+              pcs.end());
+    return pcs;
+}
+
 /// Convierte contornos cerrados en cadenas recortadas por `allowed` (rectángulo
 /// alineado con los ejes: se comprueba por caja para conservar los cerrados).
 void addClippedContours(std::vector<CutChain> &out, const Paths &contours, const geo::BBox &allowed,
-                        const Paths &allowedRegion, const std::vector<double> &levels)
+                        const Paths &allowedRegion, const std::vector<double> &levels, const Paths *keep = nullptr,
+                        double *skipped = nullptr)
 {
     for (const auto &c : contours) {
         if (c.size() < 2)
             continue;
+        if (keep) {
+            // Sin pasar por lo ya despejado (la región ya está dentro del material permitido)
+            bool whole = false;
+            const auto pcs = keepPieces(c, *keep, whole);
+            if (whole) {
+                out.push_back(stackLevels(c, levels, true));
+            } else {
+                double kept = 0;
+                for (const auto &q : pcs) {
+                    out.push_back(stackLevels(q, levels, false));
+                    kept += geo::length(q);
+                }
+                if (skipped)
+                    *skipped += std::max(0.0, loopLength(c) - kept);
+            }
+            continue;
+        }
         const auto b = geo::bounds(c);
         if (b.minX >= allowed.minX && b.minY >= allowed.minY && b.maxX <= allowed.maxX && b.maxY <= allowed.maxY) {
             out.push_back(stackLevels(c, levels, true));
@@ -289,13 +404,35 @@ public:
         tp.tool = s.tool;
         tp.label = s.tool.name;
         const auto levels = depthLevels(depth, s.tool.stepDown);
+        // Evitar pasadas innecesarias: se recortan los contornos por lo que ya despejó una operación anterior
+        Paths keepRegion;
+        bool skipping = false;
+        int priorUsed = 0;
+        double skippedLen = 0, totalLen = 0;
+        if (s.skipCleared) {
+            const Paths cleared = clearedByPrior(s, ctx, priorUsed);
+            if (!cleared.empty()) {
+                keepRegion = geo::intersect(allowedRegion, keepRegionFor(cleared, rad, ctx.board.stockRect(), ctx.arcTolerance));
+                skipping = true;
+            }
+        }
         for (int k = 0; k < std::max(1, s.passes); ++k) {
             // + tolerancia de arco: los arcos se aproximan por cuerdas interiores;
             // así la herramienta nunca queda más cerca del cobre de lo calculado.
             const double d = rad + ctx.arcTolerance + k * step;
             const Paths contours = geo::offsetRound(copper, d, ctx.arcTolerance);
-            addClippedContours(tp.chains, contours, allowed, allowedRegion, levels);
+            if (skipping)
+                for (const auto &c : contours)
+                    totalLen += loopLength(c);
+            addClippedContours(tp.chains, contours, allowed, allowedRegion, levels, skipping ? &keepRegion : nullptr,
+                               &skippedLen);
         }
+        if (s.skipCleared)
+            info(r, skipping ? "Evitar pasadas innecesarias: se omiten " + fmt(skippedLen, 0) + " mm de " + fmt(totalLen, 0)
+                                   + " mm de recorrido por zonas que ya despejaron " + std::to_string(priorUsed)
+                                   + " operación(es) anterior(es)"
+                             : "Evitar pasadas innecesarias: no hay operaciones de fresa anteriores en esta cara que hayan "
+                               "retirado cobre; se recorre todo");
         orderChains(tp.chains, Point(ctx.board.stockOrigin.x, ctx.board.stockOrigin.y));
         info(r, "Ancho de corte " + fmt(w) + " mm a " + fmt(depth) + " mm de profundidad; aislamiento total "
                     + fmt(w + (std::max(1, s.passes) - 1) * step) + " mm por lado");
@@ -363,7 +500,21 @@ public:
             Path path;
             int parent = -1;
             std::vector<int> kids;
+            bool whole = true;          ///< se recorre entero (lazo cerrado)
+            std::vector<Path> pieces;   ///< si no: los tramos que quedan tras omitir lo ya despejado
         };
+        // Evitar pasadas innecesarias: los anillos se recortan por lo que ya despejó una operación anterior
+        Paths keepRegion;
+        bool skipping = false;
+        int priorUsed = 0;
+        double skippedLen = 0, totalLen = 0;
+        if (s.skipCleared) {
+            const Paths cleared = clearedByPrior(s, ctx, priorUsed);
+            if (!cleared.empty()) {
+                keepRegion = keepRegionFor(cleared, rad, ctx.board.stockRect(), tol);
+                skipping = true;
+            }
+        }
         const double d0 = rad + tol; // + tol: nunca más cerca del cobre de lo calculado
         int passes = 0, cleanups = 0;
         bool limitHit = false;
@@ -382,7 +533,21 @@ public:
             return best;
         };
         auto addRing = [&](std::vector<Ring> &rings, Path path, int parent) {
-            rings.push_back({std::move(path), parent, {}});
+            Ring ring;
+            ring.parent = parent;
+            if (skipping) {
+                const double len = loopLength(path);
+                totalLen += len;
+                ring.pieces = keepPieces(path, keepRegion, ring.whole);
+                if (!ring.whole) {
+                    double kept = 0;
+                    for (const auto &q : ring.pieces)
+                        kept += geo::length(q);
+                    skippedLen += std::max(0.0, len - kept);
+                }
+            }
+            ring.path = std::move(path);
+            rings.push_back(std::move(ring));
             const int id = static_cast<int>(rings.size()) - 1;
             if (parent >= 0)
                 rings[static_cast<size_t>(parent)].kids.push_back(id);
@@ -439,9 +604,35 @@ public:
             return rings;
         };
         auto emit = [&](const Ring &ring) {
-            const Path entry = loopStartingNear(ring.path, cur);
-            tp.chains.push_back(stackLevels(entry, levels, true));
-            cur = entry.front();
+            if (ring.whole) {
+                const Path entry = loopStartingNear(ring.path, cur);
+                tp.chains.push_back(stackLevels(entry, levels, true));
+                cur = entry.front();
+                return;
+            }
+            // Anillo recortado: sus tramos, siempre el que tenga un extremo más cerca
+            std::vector<Path> pcs = ring.pieces;
+            while (!pcs.empty()) {
+                size_t bi = 0;
+                bool rev = false;
+                double bd = std::numeric_limits<double>::max();
+                for (size_t i = 0; i < pcs.size(); ++i) {
+                    const double d0 = std::hypot(pcs[i].front().x - cur.x, pcs[i].front().y - cur.y);
+                    const double d1 = std::hypot(pcs[i].back().x - cur.x, pcs[i].back().y - cur.y);
+                    if (std::min(d0, d1) < bd) {
+                        bd = std::min(d0, d1);
+                        bi = i;
+                        rev = d1 < d0;
+                    }
+                }
+                Path piece = std::move(pcs[bi]);
+                pcs.erase(pcs.begin() + static_cast<long>(bi));
+                if (rev)
+                    std::reverse(piece.begin(), piece.end());
+                tp.chains.push_back(stackLevels(piece, levels, false));
+                const auto &e = tp.chains.back().pts.back();
+                cur = Point(e.x, e.y);
+            }
         };
         auto pickNearest = [&](const std::vector<Ring> &rings, std::vector<int> &pool) {
             size_t bi = 0;
@@ -486,6 +677,12 @@ public:
                 visit(rings, pickNearest(rings, roots));
         }
         const int k = passes;
+        if (s.skipCleared)
+            info(r, skipping ? "Evitar pasadas innecesarias: se omiten " + fmt(skippedLen, 0) + " mm de " + fmt(totalLen, 0)
+                                   + " mm de recorrido por zonas que ya despejaron " + std::to_string(priorUsed)
+                                   + " operación(es) anterior(es)"
+                             : "Evitar pasadas innecesarias: no hay operaciones de fresa anteriores en esta cara que hayan "
+                               "retirado cobre; se recorre todo");
         if (limitHit)
             warn(r, "Se alcanzó el límite de pasadas; revise el solapamiento");
 

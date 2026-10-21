@@ -104,6 +104,7 @@ private:
     QComboBox *laserPurpose_;
     QDoubleSpinBox *maskExpansion_, *refHoleX_, *refHoleY_;
     QCheckBox *linkPaths_;
+    QCheckBox *skipCleared_;
     QDoubleSpinBox *depth_, *overlap_, *clearance_, *drillTol_, *breakthrough_, *tabWidth_, *tabHeight_, *hatch_, *cornerRadius_;
     QSpinBox *passes_, *tabCount_, *rings_;
     QCheckBox *plated_, *nonPlated_, *invert_;

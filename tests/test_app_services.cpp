@@ -364,6 +364,29 @@ TEST_CASE("Secuencia: añadir, mover, invalidar, bloqueo y persistencia")
     CHECK_FALSE(m.setOperationResult(0, rev, std::make_shared<cam::OperationResult>()));
     CHECK(m.setOperationResult(0, m.operation(0).revision, std::make_shared<cam::OperationResult>()));
     CHECK(m.operation(0).status == OpStatus::Ready);
+    // «Evitar pasadas innecesarias» depende de las operaciones anteriores: si una cambia, la posterior se recalcula
+    {
+        auto fine = m.operation(1).spec;
+        fine.skipCleared = true;
+        m.setOperationSpec(1, fine);
+        CHECK(m.setOperationResult(1, m.operation(1).revision, std::make_shared<cam::OperationResult>()));
+        CHECK(m.operation(1).status == OpStatus::Ready);
+        auto first = m.operation(0).spec;
+        first.overlap = 0.55;
+        m.setOperationSpec(0, first);
+        CHECK(m.operation(1).status == OpStatus::Stale);
+        // Y se guarda con el proyecto
+        const QString p = QDir::tempPath() + "/evitar-pasadas.adza";
+        REQUIRE(saveProject(p, m, "x"));
+        auto back = loadProject(p);
+        REQUIRE(back.ok);
+        bool found = false;
+        for (const auto &o : back.operations)
+            found |= o.skipCleared;
+        CHECK(found);
+        QFile::remove(p);
+        CHECK(m.setOperationResult(0, m.operation(0).revision, std::make_shared<cam::OperationResult>()));
+    }
     // Cambiar la placa invalida las trayectorias
     m.setBoard(m.board());
     CHECK(m.operation(0).status == OpStatus::Stale);

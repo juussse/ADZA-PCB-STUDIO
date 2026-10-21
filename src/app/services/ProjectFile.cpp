@@ -131,6 +131,7 @@ QJsonObject operationToJson(const cam::OperationSpec &s)
         {"overlap", s.overlap},
         {"travelZ", s.travelZ},
         {"linkPaths", s.linkPaths},
+        {"skipCleared", s.skipCleared},
         {"passes", s.passes},
         {"clearance", s.clearance},
         {"boundary", s.boundary == cam::ClearBoundary::Stock ? "stock" : "outline"},
@@ -186,6 +187,7 @@ cam::OperationSpec operationFromJson(const QJsonObject &o, QString *error)
     s.overlap = o.value("overlap").toDouble(s.overlap);
     s.travelZ = o.value("travelZ").toDouble(0.0);
     s.linkPaths = o.value("linkPaths").toBool(true);
+    s.skipCleared = o.value("skipCleared").toBool(false);
     s.passes = o.value("passes").toInt(s.passes);
     s.clearance = o.value("clearance").toDouble(s.clearance);
     s.boundary = o.value("boundary").toString() == "stock" ? cam::ClearBoundary::Stock : cam::ClearBoundary::Outline;
