@@ -1,4 +1,4 @@
-# Mapa del código — Adza PCB Studio (v0.9.12)
+# Mapa del código — Adza PCB Studio (v0.9.13)
 
 Este documento dice **dónde está cada archivo, qué hace y dónde tocar** para cambiar
 algo. Está pensado para adaptar el programa a tu gusto sin tener que leerlo entero.
@@ -138,7 +138,7 @@ con la que arranca el programa la primera vez).
 |---|---|---|
 | `Operation.h` | `OperationType` (Aislamiento, Vaciado, Perforación, Contorno, Láser, Pausa, Fiduciales), `OperationSpec` (todos los parámetros de una operación), `CamContext`, `OperationResult`, `OperationGenerator` (interfaz). | Añadir un parámetro a una operación (campo en `OperationSpec`). |
 | `Operations.cpp` | **Un generador por operación**: `IsolationGenerator`, `ClearingGenerator`, `DrillingGenerator`, `ContourGenerator`, `WorkAreaGenerator` (corte del área de trabajo: rectángulo del material con `cornerRadius`; comparte con el contorneado `cutRegionThrough()`), `LaserGenerator` (corrosión o máscara antisoldante según `laserPurpose`; la máscara usa `CamContext::maskTop/maskBottom`), `LaserRefHoleGenerator` (agujero de referencia del láser, `laserRefHolePosition()`), `FiducialGenerator`, `PauseGenerator`; el registro `operationRegistry()`; la validación común `generateOperation()`; **`defaultSpec()`** (parámetros por defecto de cada operación y qué herramienta elige); `checkSequence()`. | Cambiar cómo se calcula una trayectoria; valores por defecto de cada operación; **añadir una operación nueva** (ver §9). |
-| `Toolpath.h/.cpp` | Trayectorias (`CutChain`, `DrillHole`), estadísticas (longitud, tiempo), área barrida, **orden de cadenas y taladros** (`orderChains`, `orderDrills`) y **enlace de tramos sin subir** (`linkChains`: une dos tramos seguidos cuando el camino entre ellos va por material que la propia trayectoria retira y es más rápido que subir; lo usan el aislamiento y el vaciado desde `generateOperation()`). | Cambiar el orden en que se recorren pistas o agujeros; el criterio para enlazar sin subir (`linkChains`). |
+| `Toolpath.h/.cpp` | Trayectorias (`CutChain`, `DrillHole`), estadísticas (longitud, tiempo), área barrida, **orden de cadenas y taladros** (`orderChains`: vecino más cercano con distancias exactas y entrada por el punto más próximo de los lazos, también los apilados por niveles, `CutChain::loopLevels`; `orderDrills`) y **enlace de tramos sin subir** (`linkChains`: une dos tramos seguidos cuando el camino entre ellos va por material que la propia trayectoria retira y es más rápido que subir; lo usan el aislamiento y el vaciado desde `generateOperation()`). | Cambiar el orden en que se recorren pistas o agujeros; el criterio para enlazar sin subir (`linkChains`). |
 | `GrblPost.h/.cpp` | **Postprocesador GRBL 1.1**: `postProcessGrbl()` convierte la secuencia en archivos de G-code (cabecera, altura segura, bajadas, M3/M5, láser M4), dividiendo en cada pausa, cambio de herramienta o de cara. Entre tramos de una operación sube a su `travelZ` (altura de desplazamiento; 0 = la segura de la máquina). `PostOptions` = opciones. | Cambiar el **texto del G-code** (cabecera, comentarios, decimales, orden de M3/G0, altura segura). |
 
 ### `src/core/gcode/GcodeProgram.h/.cpp` — leer G-code
@@ -324,7 +324,7 @@ Ejecutar: en Qt Creator, *Herramientas → Pruebas*, o `ctest` en la carpeta de 
 | Sondas por defecto | `core/machine/MachineProfile.cpp` → `defaultContinuityProbe()`, `default3DProbe()`. |
 | Herramientas por defecto | `core/tools/Tool.cpp` → `defaultToolLibrary()`. |
 | Parámetros por defecto de una operación | `core/cam/Operations.cpp` → `defaultSpec()`. |
-| Cómo se calcula el aislamiento / vaciado / taladrado / contorno / láser | `core/cam/Operations.cpp` → la clase `…Generator` correspondiente, método `generate`. |
+| Cómo se calcula el aislamiento / vaciado / taladrado / contorno / láser | `core/cam/Operations.cpp` → la clase `…Generator` correspondiente, método `generate`. El vaciado y el láser ordenan por zonas (islas): ver los comentarios «Orden:» en `ClearingGenerator` (árbol de anillos recorrido en profundidad) y `LaserGenerator` (contorno y relleno por isla). |
 | Texto del G-code (cabecera, comentarios, M3/M5, alturas) | `core/cam/GrblPost.cpp` → `postProcessGrbl()` y `PostOptions` en `GrblPost.h`. |
 | Campos del panel de una operación | `ui/OperationEditor.cpp` → `populate()` y `collect()` (leer); los avances y el husillo, en `loadToolFields()` / `collectToolFields()`. |
 | Color de los valores distintos a la herramienta | `ui/Theme.cpp` → `QDoubleSpinBox[valorDistinto="true"]`. |

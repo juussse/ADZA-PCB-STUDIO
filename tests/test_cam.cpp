@@ -602,3 +602,76 @@ TEST_CASE("0.9.10: agujero de referencia del láser")
     CHECK_FALSE(checkSequence({laser, ref}).empty());
     CHECK(machine::grbl::setXYTo(3, 4.5) == "G10 L20 P1 X3 Y4.5");
 }
+
+namespace {
+/// Cuántas veces cambia el recorrido de lado (x < xc / x ≥ xc) al seguir las cadenas en orden.
+int sideChanges(const Toolpath &tp, double xc)
+{
+    int changes = 0, last = -1;
+    for (const auto &c : tp.chains) {
+        const int side = c.pts.front().x < xc ? 0 : 1;
+        changes += last >= 0 && side != last;
+        last = side;
+    }
+    return changes;
+}
+} // namespace
+
+TEST_CASE("0.9.12: vaciado: cada zona se termina entera antes de pasar a otra")
+{
+    auto ctx = baseContext();
+    // Una pared de cobre de lado a lado separa el material en dos zonas
+    ctx.copperTop = {geo::rectangle(Point(20., 15.), 3, 30)};
+    auto s = spec(OperationType::Clearing, endmill(0.8));
+    s.boundary = ClearBoundary::Stock;
+    s.overlap = 0.4;
+    s.linkPaths = false;
+    auto r = generateOperation(s, ctx);
+    REQUIRE(r.ok());
+    CHECK(r.toolpaths[0].chains.size() > 10);
+    CHECK(sideChanges(r.toolpaths[0], 20.0) == 1);
+}
+
+TEST_CASE("0.9.12: láser: cada zona se expone entera antes de pasar a otra")
+{
+    auto ctx = baseContext();
+    ctx.copperTop = {geo::rectangle(Point(20., 15.), 3, 30)};
+    tools::Tool laser;
+    for (const auto &t : ctx.library)
+        if (t.type == tools::ToolType::Laser)
+            laser = t;
+    auto s = spec(OperationType::LaserExpose, laser);
+    s.overlap = 0.3;
+    auto r = generateOperation(s, ctx);
+    REQUIRE(r.ok());
+    CHECK(r.toolpaths[0].chains.size() > 10);
+    CHECK(sideChanges(r.toolpaths[0], 20.0) == 1);
+    // El relleno en zigzag local: los desplazamientos sin exponer son cortos (antes, un barrido
+    // fila a fila saltaba de una zona a la otra en cada línea)
+    CHECK(r.stats.rapidLength < 400);
+}
+
+TEST_CASE("0.9.12: orden de cadenas: los lazos se empiezan por el punto más cercano")
+{
+    std::vector<CutChain> chains;
+    // Lazo cuadrado de lado 10 apilado en dos niveles
+    CutChain loop;
+    loop.loopLevels = 2;
+    const Point3 sq[] = {{0, 0, 0}, {10, 0, 0}, {10, 10, 0}, {0, 10, 0}};
+    for (double z : {-0.1, -0.2}) {
+        for (const auto &q : sq)
+            loop.pts.push_back({q.x, q.y, z});
+        loop.pts.push_back({0, 0, z});
+    }
+    chains.push_back(loop);
+    orderChains(chains, Point(10., 5.));
+    REQUIRE(chains.size() == 1);
+    const auto &c = chains[0];
+    // Entra por (10,5), en mitad de un lado, y conserva las dos profundidades
+    CHECK(c.pts.front().x == doctest::Approx(10.0));
+    CHECK(c.pts.front().y == doctest::Approx(5.0));
+    CHECK(c.pts.front().z == doctest::Approx(-0.1));
+    CHECK(c.pts.back().x == doctest::Approx(10.0));
+    CHECK(c.pts.back().z == doctest::Approx(-0.2));
+    CHECK(c.pts.size() == 12);   // 5 vértices + cierre, por 2 niveles
+}

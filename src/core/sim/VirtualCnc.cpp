@@ -128,7 +128,10 @@ bool VirtualCnc::travel(double x, double y, double z, bool forProbe)
     if (L < 1e-12)
         return false;
     auto at = [&](double t) { return clearance(sx + (x - sx) * t, sy + (y - sy) * t, sz + (z - sz) * t, forProbe); };
-    constexpr double kTouch = -1e-6;
+    // Si ya empieza rozando (la herramienta quedó una micra dentro por el redondeo del mapa de
+    // alturas), un movimiento que se aleja no es un choque: solo lo es dejar la holgura aún menor.
+    const double c0 = at(0.0);
+    const double kTouch = c0 < -1e-6 ? c0 - 1e-9 : -1e-6;
     // Avance por esferas: la holgura limita cuánto se puede avanzar sin tocar
     double t = 0, prev = 0;
     bool hit = false;

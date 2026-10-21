@@ -22,6 +22,9 @@ struct Point3 {
 struct CutChain {
     std::vector<Point3> pts;
     bool closed = false;
+    /// > 0: lazo recorrido en varios niveles de profundidad (cada nivel = los vértices del lazo
+    /// más uno que lo cierra). Se puede empezar por cualquier punto del contorno.
+    int loopLevels = 0;
 };
 
 struct DrillHole {
@@ -61,8 +64,8 @@ geo::Paths sweptArea(const Toolpath &tp, double arcTolerance = 0.01);
 /// `rapidFeed` (mm/min) proceden del perfil de máquina.
 ToolpathStats computeStats(const Toolpath &tp, double safeZ, double rapidFeed);
 
-/// Ordena las cadenas para reducir los desplazamientos (vecino más cercano;
-/// en cadenas cerradas elige el punto de entrada más próximo).
+/// Ordena las cadenas para reducir los desplazamientos (vecino más cercano con
+/// distancias exactas; en lazos elige el punto del contorno más próximo como entrada).
 void orderChains(std::vector<CutChain> &chains, geo::Point start);
 
 /// Enlace de tramos sin subir la herramienta.

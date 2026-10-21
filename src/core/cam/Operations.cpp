@@ -3,6 +3,7 @@
 #include "Operation.h"
 
 #include <algorithm>
+#include <functional>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -67,6 +68,7 @@ CutChain stackLevels(const Path &path, const std::vector<double> &levels, bool c
 {
     CutChain c;
     c.closed = levels.size() == 1 && closedLoop;
+    c.loopLevels = levels.size() > 1 && closedLoop ? static_cast<int>(levels.size()) : 0;
     bool forward = true;
     for (double z : levels) {
         if (closedLoop) {
@@ -85,6 +87,62 @@ CutChain stackLevels(const Path &path, const std::vector<double> &levels, bool c
         }
     }
     return c;
+}
+
+/// Distancia de `q` al contorno (polígono cerrado) `p`.
+double distToLoop(const Path &p, const Point &q)
+{
+    double best = std::numeric_limits<double>::max();
+    const size_t n = p.size();
+    for (size_t i = 0; i < n; ++i) {
+        const Point &a = p[i], &b = p[(i + 1) % n];
+        const double dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+        const double t = l2 > 1e-18 ? std::clamp(((q.x - a.x) * dx + (q.y - a.y) * dy) / l2, 0.0, 1.0) : 0.0;
+        best = std::min(best, std::hypot(a.x + t * dx - q.x, a.y + t * dy - q.y));
+    }
+    return best;
+}
+
+double distToPaths(const Paths &ps, const Point &q)
+{
+    double best = std::numeric_limits<double>::max();
+    for (const auto &p : ps)
+        best = std::min(best, distToLoop(p, q));
+    return best;
+}
+
+/// El mismo contorno empezando por el punto más cercano a `q` (se inserta un vértice sobre el segmento).
+Path loopStartingNear(const Path &p, const Point &q)
+{
+    const size_t n = p.size();
+    if (n < 2)
+        return p;
+    double best = std::numeric_limits<double>::max(), bt = 0;
+    size_t bi = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const Point &a = p[i], &b = p[(i + 1) % n];
+        const double dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+        const double t = l2 > 1e-18 ? std::clamp(((q.x - a.x) * dx + (q.y - a.y) * dy) / l2, 0.0, 1.0) : 0.0;
+        const double d = std::hypot(a.x + t * dx - q.x, a.y + t * dy - q.y);
+        if (d < best) {
+            best = d;
+            bi = i;
+            bt = t;
+        }
+    }
+    Path out;
+    out.reserve(n + 1);
+    size_t first = bi;
+    if (bt > 1 - 1e-6) {
+        first = (bi + 1) % n;
+    } else if (bt >= 1e-6) {
+        const Point &a = p[bi], &b = p[(bi + 1) % n];
+        out.push_back(Point(a.x + bt * (b.x - a.x), a.y + bt * (b.y - a.y)));
+        first = (bi + 1) % n;
+    }
+    for (size_t k = 0; k < n; ++k)
+        out.push_back(p[(first + k) % n]);
+    return out;
 }
 
 /// Convierte contornos cerrados en cadenas recortadas por `allowed` (rectángulo
@@ -283,14 +341,6 @@ public:
         tp.label = s.tool.name;
         const auto levels = depthLevels(depth, s.tool.stepDown);
         const double tol = ctx.arcTolerance;
-        auto addContours = [&](const Paths &contours) {
-            for (const auto &c : contours) {
-                if (c.size() < 2)
-                    continue;
-                tp.chains.push_back(stackLevels(c, levels, true));
-            }
-        };
-
         // Anillos concéntricos. O_k = región de centros del anillo k; la
         // herramienta recorre su contorno y barre lo que está a ≤ rad de él.
         // Un punto a más de rad de profundidad dentro de O_k solo lo alcanza el
@@ -303,38 +353,141 @@ public:
         // el anterior un paso (la erosión con disco es componible) y
         // simplificando: los desplazamientos pequeños son baratos y la
         // simplificación evita que se acumulen vértices de los arcos.
+        //
+        // Orden: cada zona de cobre (isla de la región) se termina entera antes de pasar a
+        // otra. Dentro de ella los anillos forman un árbol (cada anillo cuelga del anillo
+        // más cercano del nivel anterior; los repasos, del anillo más cercano) y se recorre
+        // en profundidad: una rama se termina antes de volver a la siguiente. Cada anillo
+        // se empieza por el punto de su contorno más cercano a donde acabó el anterior.
+        struct Ring {
+            Path path;
+            int parent = -1;
+            std::vector<int> kids;
+        };
         const double d0 = rad + tol; // + tol: nunca más cerca del cobre de lo calculado
-        Paths current = simplified(geo::offsetRound(removal, -d0, tol), tol);
-        std::vector<Paths> missed;
-        int k = 0;
-        for (; k < kMaxPasses && !current.empty(); ++k) {
-            addContours(current);
-            const Paths next = simplified(geo::offsetRound(current, -step, tol), tol);
-            const Paths deep = geo::offsetRound(current, -rad, tol);
-            if (!deep.empty()) {
-                Paths m = next.empty() ? deep : geo::subtract(deep, geo::offsetRound(next, rad, tol));
-                if (!m.empty())
-                    missed.push_back(std::move(m));
-            }
-            current = next;
-        }
-        if (k >= kMaxPasses)
-            warn(r, "Se alcanzó el límite de pasadas; revise el solapamiento");
+        int passes = 0, cleanups = 0;
+        bool limitHit = false;
+        Point cur(ctx.board.stockOrigin.x, ctx.board.stockOrigin.y);
 
-        int cleanups = 0;
-        for (const auto &m : missed) {
-            for (auto &isl : geo::splitIslands(m)) {
-                if (std::fabs(geo::area(isl)) <= 1e-4)
-                    continue;
-                Paths ringC = isl;
-                for (int j = 0; j < kMaxPasses && !ringC.empty(); ++j) {
-                    addContours(ringC);
-                    ringC = geo::offsetRound(ringC, -step, tol);
+        auto nearestIn = [&](const std::vector<Ring> &rings, const std::vector<int> &among, const Path &p) {
+            int best = -1;
+            double bd = std::numeric_limits<double>::max();
+            for (int i : among) {
+                const double d = distToLoop(rings[static_cast<size_t>(i)].path, p.front());
+                if (d < bd) {
+                    bd = d;
+                    best = i;
                 }
-                ++cleanups;
             }
+            return best;
+        };
+        auto addRing = [&](std::vector<Ring> &rings, Path path, int parent) {
+            rings.push_back({std::move(path), parent, {}});
+            const int id = static_cast<int>(rings.size()) - 1;
+            if (parent >= 0)
+                rings[static_cast<size_t>(parent)].kids.push_back(id);
+            return id;
+        };
+        auto buildIsland = [&](const Paths &island) {
+            std::vector<Ring> rings;
+            std::vector<int> main, prev;
+            std::vector<Paths> missed;
+            Paths current = simplified(geo::offsetRound(island, -d0, tol), tol);
+            int k = 0;
+            for (; k < kMaxPasses && !current.empty(); ++k) {
+                std::vector<int> level;
+                for (const auto &c : current) {
+                    if (c.size() < 2)
+                        continue;
+                    level.push_back(addRing(rings, c, prev.empty() ? -1 : nearestIn(rings, prev, c)));
+                }
+                main.insert(main.end(), level.begin(), level.end());
+                prev = std::move(level);
+                const Paths next = simplified(geo::offsetRound(current, -step, tol), tol);
+                const Paths deep = geo::offsetRound(current, -rad, tol);
+                if (!deep.empty()) {
+                    Paths m = next.empty() ? deep : geo::subtract(deep, geo::offsetRound(next, rad, tol));
+                    if (!m.empty())
+                        missed.push_back(std::move(m));
+                }
+                current = next;
+            }
+            passes += k;
+            limitHit |= k >= kMaxPasses;
+            for (const auto &m : missed) {
+                for (auto &isl : geo::splitIslands(m)) {
+                    if (std::fabs(geo::area(isl)) <= 1e-4)
+                        continue;
+                    Paths ringC = isl;
+                    std::vector<int> before;
+                    for (int j = 0; j < kMaxPasses && !ringC.empty(); ++j) {
+                        std::vector<int> level;
+                        for (const auto &c : ringC) {
+                            if (c.size() < 2)
+                                continue;
+                            const int par = j == 0 ? nearestIn(rings, main, c) : nearestIn(rings, before, c);
+                            level.push_back(addRing(rings, c, par));
+                        }
+                        before = std::move(level);
+                        ringC = geo::offsetRound(ringC, -step, tol);
+                        if (before.empty())
+                            break;
+                    }
+                    ++cleanups;
+                }
+            }
+            return rings;
+        };
+        auto emit = [&](const Ring &ring) {
+            const Path entry = loopStartingNear(ring.path, cur);
+            tp.chains.push_back(stackLevels(entry, levels, true));
+            cur = entry.front();
+        };
+        auto pickNearest = [&](const std::vector<Ring> &rings, std::vector<int> &pool) {
+            size_t bi = 0;
+            double bd = std::numeric_limits<double>::max();
+            for (size_t i = 0; i < pool.size(); ++i) {
+                const double d = distToLoop(rings[static_cast<size_t>(pool[i])].path, cur);
+                if (d < bd) {
+                    bd = d;
+                    bi = i;
+                }
+            }
+            const int id = pool[bi];
+            pool.erase(pool.begin() + static_cast<long>(bi));
+            return id;
+        };
+        std::function<void(const std::vector<Ring> &, int)> visit = [&](const std::vector<Ring> &rings, int id) {
+            emit(rings[static_cast<size_t>(id)]);
+            std::vector<int> kids = rings[static_cast<size_t>(id)].kids;
+            while (!kids.empty())
+                visit(rings, pickNearest(rings, kids));
+        };
+
+        std::vector<Paths> islands = geo::splitIslands(removal);
+        while (!islands.empty()) {
+            size_t bi = 0;
+            double bd = std::numeric_limits<double>::max();
+            for (size_t i = 0; i < islands.size(); ++i) {
+                const double d = distToPaths(islands[i], cur);
+                if (d < bd) {
+                    bd = d;
+                    bi = i;
+                }
+            }
+            const Paths island = std::move(islands[bi]);
+            islands.erase(islands.begin() + static_cast<long>(bi));
+            const std::vector<Ring> rings = buildIsland(island);
+            std::vector<int> roots;
+            for (size_t i = 0; i < rings.size(); ++i)
+                if (rings[i].parent < 0)
+                    roots.push_back(static_cast<int>(i));
+            while (!roots.empty())
+                visit(rings, pickNearest(rings, roots));
         }
-        orderChains(tp.chains, Point(ctx.board.stockOrigin.x, ctx.board.stockOrigin.y));
+        const int k = passes;
+        if (limitHit)
+            warn(r, "Se alcanzó el límite de pasadas; revise el solapamiento");
 
         // Lo realmente inalcanzable: lo que no cubre ninguna posición válida de
         // la herramienta (apertura morfológica). Se ignora la franja de 2× la
@@ -688,6 +841,7 @@ public:
                         tp.chains.push_back(chainFrom(piece, 0.0, false));
                 }
             }
+            orderChains(tp.chains, Point(ctx.board.stockOrigin.x, ctx.board.stockOrigin.y));
             reportConflicts(r, copper, spot, "el punto del láser");
             info(r, "Anillos de exposición: " + fmt(spot + (std::max(1, s.laserRings) - 1) * step) + " mm alrededor del cobre");
         } else {
@@ -701,49 +855,56 @@ public:
                 warn(r, "No hay nada que exponer");
                 return r;
             }
-            // Contorno primero (bordes nítidos)
-            for (const auto &c : expose)
-                if (c.size() >= 2)
-                    tp.chains.push_back(chainFrom(c, 0.0, true));
-            // Relleno por líneas paralelas, en zigzag
-            const Paths rot = rotated(expose, -s.hatchAngleDeg);
-            const auto b = geo::bounds(rot);
-            Paths lines;
-            for (double y = b.minY + step / 2; y < b.maxY; y += step)
-                lines.push_back({Point(b.minX - 1, y), Point(b.maxX + 1, y)});
-            Paths clipped = geo::clipOpen(lines, rot);
-            // Orden en zigzag: por fila (y) y alternando el sentido
-            std::sort(clipped.begin(), clipped.end(), [](const Path &a, const Path &c) {
-                const double ya = a.front().y, yc = c.front().y;
-                if (std::fabs(ya - yc) > 1e-6)
-                    return ya < yc;
-                return std::min(a.front().x, a.back().x) < std::min(c.front().x, c.back().x);
-            });
-            double lastY = std::numeric_limits<double>::lowest();
-            bool forward = true;
-            std::vector<Path> row;
-            auto flush = [&] {
-                if (!forward)
-                    std::reverse(row.begin(), row.end());
-                for (auto &seg : row) {
-                    if ((seg.front().x > seg.back().x) == forward)
-                        std::reverse(seg.begin(), seg.end());
-                    tp.chains.push_back(chainFrom(geo::Transform2D::rotation(s.hatchAngleDeg * geo::kPi / 180).apply(seg),
-                                                  0.0, false));
+            // Orden: cada zona a exponer (isla) se termina entera antes de pasar a la siguiente
+            // (la más cercana), en lugar de barrer toda la placa fila a fila. En cada isla,
+            // primero el contorno (bordes nítidos) y después el relleno por líneas paralelas;
+            // las líneas se encadenan siempre por el extremo más cercano (zigzag local).
+            const double hatchRad = s.hatchAngleDeg * geo::kPi / 180;
+            const auto gb = geo::bounds(rotated(expose, -s.hatchAngleDeg));   // rejilla de líneas común
+            const double gy0 = gb.minY + step / 2;
+            Point cur(ctx.board.stockOrigin.x, ctx.board.stockOrigin.y);
+            std::vector<Paths> islands = geo::splitIslands(expose);
+            while (!islands.empty()) {
+                size_t bi = 0;
+                double bd = std::numeric_limits<double>::max();
+                for (size_t i = 0; i < islands.size(); ++i) {
+                    const double d = distToPaths(islands[i], cur);
+                    if (d < bd) {
+                        bd = d;
+                        bi = i;
+                    }
                 }
-                row.clear();
-                forward = !forward;
-            };
-            for (auto &seg : clipped) {
-                if (seg.size() < 2)
-                    continue;
-                if (std::fabs(seg.front().y - lastY) > 1e-6 && !row.empty())
-                    flush();
-                lastY = seg.front().y;
-                row.push_back(seg);
+                const Paths isl = std::move(islands[bi]);
+                islands.erase(islands.begin() + static_cast<long>(bi));
+                std::vector<CutChain> part;
+                for (const auto &c : isl)
+                    if (c.size() >= 2)
+                        part.push_back(chainFrom(c, 0.0, true));
+                orderChains(part, cur);
+                const Paths rot = rotated(isl, -s.hatchAngleDeg);
+                const auto ib = geo::bounds(rot);
+                Paths lines;
+                const double yFirst = gy0 + std::ceil((ib.minY - gy0) / step - 1e-9) * step;
+                for (double y = yFirst; y < ib.maxY; y += step)
+                    lines.push_back({Point(ib.minX - 1, y), Point(ib.maxX + 1, y)});
+                std::vector<CutChain> fill;
+                for (auto &seg : geo::clipOpen(lines, rot))
+                    if (seg.size() >= 2)
+                        fill.push_back(chainFrom(geo::Transform2D::rotation(hatchRad).apply(seg), 0.0, false));
+                if (!part.empty()) {
+                    const auto &last = part.back().closed ? part.back().pts.front() : part.back().pts.back();
+                    cur = Point(last.x, last.y);
+                }
+                orderChains(fill, cur);
+                if (!fill.empty()) {
+                    const auto &last = fill.back().pts.back();
+                    cur = Point(last.x, last.y);
+                }
+                for (auto &c : part)
+                    tp.chains.push_back(std::move(c));
+                for (auto &c : fill)
+                    tp.chains.push_back(std::move(c));
             }
-            if (!row.empty())
-                flush();
             info(r, "Relleno con líneas cada " + fmt(step) + " mm (punto " + fmt(spot) + " mm, solapamiento "
                         + fmt(s.overlap * 100, 0) + " %)");
             // Restos sin exponer: zonas más estrechas que el punto

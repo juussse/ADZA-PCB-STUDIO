@@ -106,17 +106,86 @@ ToolpathStats computeStats(const Toolpath &tp, double safeZ, double rapidFeed)
     return s;
 }
 
+namespace {
+
+/// Punto de un lazo más cercano a `q`: segmento i→i+1 (con vuelta al principio) y posición t∈[0,1].
+struct LoopNear {
+    double d = std::numeric_limits<double>::max();
+    size_t seg = 0;
+    double t = 0;
+};
+
+LoopNear nearestOnLoop(const std::vector<Point3> &pts, size_t n, geo::Point q)
+{
+    LoopNear best;
+    for (size_t i = 0; i < n; ++i) {
+        const Point3 &a = pts[i], &b = pts[(i + 1) % n];
+        const double dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+        double t = l2 > 1e-18 ? ((q.x - a.x) * dx + (q.y - a.y) * dy) / l2 : 0.0;
+        t = std::clamp(t, 0.0, 1.0);
+        const double d = std::hypot(a.x + t * dx - q.x, a.y + t * dy - q.y);
+        if (d < best.d)
+            best = {d, i, t};
+    }
+    return best;
+}
+
+/// Vértices del lazo de una cadena cerrada o de una cadena `loopLevels` (0 si no es un lazo).
+size_t loopVertexCount(const CutChain &c)
+{
+    if (c.closed)
+        return c.pts.size();
+    if (c.loopLevels > 0 && c.pts.size() % static_cast<size_t>(c.loopLevels) == 0)
+        return c.pts.size() / static_cast<size_t>(c.loopLevels) - 1;
+    return 0;
+}
+
+/// Reordena el lazo para empezar en el punto indicado (se inserta un vértice sobre el segmento si hace falta).
+void startLoopAt(CutChain &c, size_t n, const LoopNear &nr)
+{
+    const std::vector<Point3> v(c.pts.begin(), c.pts.begin() + static_cast<long>(n));
+    const Point3 &a = v[nr.seg], &b = v[(nr.seg + 1) % n];
+    std::vector<Point3> r;
+    r.reserve(n + 1);
+    size_t first = nr.seg;
+    if (nr.t > 1 - 1e-6) {
+        first = (nr.seg + 1) % n;
+    } else if (nr.t >= 1e-6) {
+        r.push_back({a.x + nr.t * (b.x - a.x), a.y + nr.t * (b.y - a.y), a.z + nr.t * (b.z - a.z)});
+        first = (nr.seg + 1) % n;
+    }
+    for (size_t k = 0; k < n; ++k)
+        r.push_back(v[(first + k) % n]);
+    if (c.closed) {
+        c.pts = std::move(r);
+        return;
+    }
+    // Lazo apilado por niveles: se rehace con las mismas profundidades
+    const size_t stride = n + 1;
+    std::vector<double> zs;
+    for (int l = 0; l < c.loopLevels; ++l)
+        zs.push_back(c.pts[static_cast<size_t>(l) * stride].z);
+    c.pts.clear();
+    for (double z : zs) {
+        for (const auto &q : r)
+            c.pts.push_back({q.x, q.y, z});
+        c.pts.push_back({r.front().x, r.front().y, z});
+    }
+}
+
+} // namespace
+
 void orderChains(std::vector<CutChain> &chains, geo::Point start)
 {
-    // Vecino más cercano. Para las cadenas cerradas se usa primero la distancia
-    // a su caja (cota inferior barata) y luego se elige el vértice de entrada.
-    struct Info {
-        geo::BBox box;
-    };
-    std::vector<Info> info(chains.size());
+    // Vecino más cercano con distancias exactas. Una cadena cerrada (o un lazo
+    // apilado por niveles) se puede empezar por cualquier punto de su contorno, así
+    // que cuenta la distancia al contorno y se entra por el punto más próximo; el
+    // resto, por el extremo más cercano. La caja de cada cadena da una cota barata
+    // para no medir las que no pueden ganar.
+    std::vector<geo::BBox> box(chains.size());
     for (size_t i = 0; i < chains.size(); ++i)
         for (const auto &p : chains[i].pts)
-            info[i].box.extend(geo::Point(p.x, p.y));
+            box[i].extend(geo::Point(p.x, p.y));
     auto boxDist = [](const geo::BBox &b, const geo::Point &p) {
         const double dx = std::max({b.minX - p.x, 0.0, p.x - b.maxX});
         const double dy = std::max({b.minY - p.y, 0.0, p.y - b.maxY});
@@ -134,8 +203,10 @@ void orderChains(std::vector<CutChain> &chains, geo::Point start)
             if (used[i] || chains[i].pts.empty())
                 continue;
             const auto &c = chains[i];
-            if (c.closed) {
-                const double d = boxDist(info[i].box, cur);
+            if (const size_t lv = loopVertexCount(c)) {
+                if (boxDist(box[i], cur) >= best)
+                    continue;
+                const double d = nearestOnLoop(c.pts, lv, cur).d;
                 if (d < best) {
                     best = d;
                     bi = i;
@@ -160,20 +231,10 @@ void orderChains(std::vector<CutChain> &chains, geo::Point start)
             break;
         used[bi] = true;
         CutChain c = std::move(chains[bi]);
-        if (c.closed) {
-            size_t bp = 0;
-            double bd = std::numeric_limits<double>::max();
-            for (size_t k = 0; k < c.pts.size(); ++k) {
-                const double d = std::hypot(c.pts[k].x - cur.x, c.pts[k].y - cur.y);
-                if (d < bd) {
-                    bd = d;
-                    bp = k;
-                }
-            }
-            std::rotate(c.pts.begin(), c.pts.begin() + static_cast<long>(bp), c.pts.end());
-        } else if (reverse) {
+        if (const size_t lv = loopVertexCount(c))
+            startLoopAt(c, lv, nearestOnLoop(c.pts, lv, cur));
+        else if (reverse)
             std::reverse(c.pts.begin(), c.pts.end());
-        }
         const auto &last = c.closed ? c.pts.front() : c.pts.back();
         cur = geo::Point(last.x, last.y);
         out.push_back(std::move(c));
