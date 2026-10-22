@@ -713,3 +713,80 @@ TEST_CASE("0.10.0: modo de trabajo y material base: modelo, deshacer y proyecto"
     // Un material sin datos (proyectos anteriores) toma los valores por defecto
     CHECK(materialFromJson(QJsonObject{}) == board::WorkMaterial{});
 }
+
+TEST_CASE("0.10.1: trabajo del modo estándar: programas G-code validados, en el proyecto y con deshacer")
+{
+    ProjectModel m;
+    UndoHistory h(&m);
+    m.setWorkMode(board::WorkMode::Standard);
+    board::WorkMaterial mat;
+    mat.width = 100;
+    mat.height = 80;
+    mat.thickness = 12;
+    m.setMaterial(mat);
+    const auto machine = machine::genmitsu3020ProMaxV2();
+    // Sin programas: error (no hay nada que enviar)
+    CHECK_FALSE(buildGcode(m, machine, "x").ok());
+
+    GcodeSource a;
+    a.name = "pieza.nc";
+    a.text = "G90 G21\nT1 M6\nS9000 M3\nG0 X10 Y10\nG0 Z5\nG1 Z-2 F300\nG1 X50 F800\nG0 Z15\nM30\n";
+    GcodeSource b;
+    b.name = "perfil.nc";
+    b.text = "G90 G21\nS9000 M3\nG0 X5 Y5\nG1 Z-13 F200\nG1 X130 F800\nG0 Z15\nM30\n";
+    m.addGcodePrograms({a, b});
+    h.commit();
+    const auto job = buildStandardJob(m, machine);
+    REQUIRE(job.job.files.size() == 2);
+    CHECK(job.job.ok());   // solo advertencias
+    CHECK(job.programs.size() == 2);
+    CHECK(job.toolChanges == std::vector<int>{1, 0});
+    CHECK(job.job.files[0].text.find("M5 M0") != std::string::npos);
+    CHECK(job.job.files[0].text.find("M6") == std::string::npos);
+    CHECK(job.job.files[1].toolChange);      // el segundo archivo: otra herramienta, cero Z de nuevo
+    CHECK(job.job.files[1].recalibrateZ);
+    CHECK(job.job.files[0].side == board::MachiningSide::Top);
+    bool outside = false, named = false;
+    for (const auto &d : job.fileDiagnostics[1])
+        outside |= d.message.find("fuera del material") != std::string::npos;
+    for (const auto &d : job.job.diagnostics)
+        named |= d.message.rfind("«perfil.nc», línea ", 0) == 0;
+    CHECK(outside);
+    CHECK(named);
+    // buildGcode devuelve lo mismo en modo estándar
+    CHECK(buildGcode(m, machine, "x").files.size() == 2);
+
+    // Un comando que GRBL no tiene: error, no se puede enviar
+    GcodeSource bad;
+    bad.name = "malo.nc";
+    bad.text = "G21\nG43 H1 Z15\nM30\n";
+    m.addGcodePrograms({bad});
+    CHECK_FALSE(buildGcode(m, machine, "x").ok());
+    h.commit();
+    h.undo();   // se quita el último programa
+    CHECK(m.gcodePrograms().size() == 2);
+    CHECK(buildGcode(m, machine, "x").ok());
+
+    // Se guarda una copia exacta dentro del proyecto
+    QTemporaryDir tmp;
+    const QString path = tmp.path() + "/programas.adza";
+    REQUIRE(saveProject(path, m, "x"));
+    const auto r = loadProject(path);
+    REQUIRE(r.ok);
+    REQUIRE(r.gcode.size() == 2);
+    CHECK(r.gcode[0].name == "pieza.nc");
+    CHECK(r.gcode[0].text == a.text);
+    CHECK(r.gcode[1].text == b.text);
+    ProjectModel m2;
+    m2.reset(r.layers, r.board, r.placement, r.operations, r.sequence, r.calibration, r.mode, r.material, r.gcode);
+    CHECK(m2.gcodePrograms().size() == 2);
+    CHECK_FALSE(m2.isModified());
+
+    // Orden de ejecución
+    m.moveGcodeProgram(1, 0);
+    CHECK(m.gcodePrograms()[0].name == "perfil.nc");
+    m.removeGcodeProgram(0);
+    CHECK(m.gcodePrograms().size() == 1);
+    m.clearGcodePrograms();
+    CHECK(m.gcodePrograms().isEmpty());
+}

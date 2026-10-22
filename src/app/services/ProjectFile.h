@@ -21,6 +21,7 @@ struct ProjectLoadResult {
     calib::ProjectCalibration calibration;
     board::WorkMode mode = board::WorkMode::Pcb;   ///< proyectos anteriores a la v0.10: PCB
     board::WorkMaterial material;
+    QList<GcodeSource> gcode;       ///< programas G-code del modo estándar
     QString machineName;            ///< máquina activa al guardar (informativo)
     QList<ImportMessage> messages;
     bool ok = false;

@@ -1,4 +1,4 @@
-# Mapa del código — Adza PCB Studio (v0.10.0)
+# Mapa del código — Adza PCB Studio (v0.10.1)
 
 Este documento dice **dónde está cada archivo, qué hace y dónde tocar** para cambiar
 algo. Está pensado para adaptar el programa a tu gusto sin tener que leerlo entero.
@@ -148,6 +148,13 @@ desviación de unión): da los tiempos para la simulación y la estimación de d
 `formatNumber`, `formatDuration`, `asciiComment`.
 **Tocar para:** soportar otra orden en la simulación, o ajustar la estimación de tiempo.
 
+### `src/core/gcode/StandardJob.h/.cpp` — G-code externo (modo Sender estándar)
+`rewriteToolChanges()`: cada M6 pasa a «M5 M0» en la misma línea (pausa para cambiar la herramienta a mano), con aviso.
+`checkAgainstStock()`: advertencias que permiten enviar (corta fuera del material, lo atraviesa, G0 dentro del material,
+avanza con el husillo parado, avance o S por encima de la máquina, programa más grande que su recorrido). Lo que GRBL
+rechazaría lo marca `parseProgram()` como error y bloquea el envío.
+**Tocar para:** cambiar qué se comprueba del G-code externo o el texto de los avisos.
+
 ### `src/core/sim/` — simulación
 | Archivo | Qué hace |
 |---|---|
@@ -218,6 +225,7 @@ desviación de unión): da los tiempos para la simulación y la estimación de d
 | `LayerPanel.h/.cpp` | Lista de capas: visibilidad, función, color, opacidad. |
 | `BoardSetupPanel.h/.cpp` | Material: tamaño, espesor, margen, una/dos caras. |
 | `MaterialPanel.h/.cpp` | Material base del modo Sender estándar: tipo, tamaño, altura, sondas que admite y validación. |
+| `GcodeJobPanel.h/.cpp` | Preparar → Programa G-code (modo estándar): archivos, orden, resumen, avisos por línea y si se puede enviar. |
 | `DesignTransformPanel.h/.cpp` | Rotar/desplazar el diseño sobre el material. |
 | `CenterFrameTool.h/.cpp` | Herramienta para centrar el diseño en el material. |
 
@@ -345,6 +353,7 @@ Ejecutar: en Qt Creator, *Herramientas → Pruebas*, o `ctest` en la carpeta de 
 | Colores de la placa simulada | `ui/SimulationView.cpp` → `cellColor()`. |
 | Modo Sender estándar: color, intensidad y altura del degradado | `ui/Controls.h` → `GradientVeil::color_` (alfa = intensidad), `ui/MainWindow.cpp` → `veil_->setCoverage(1.0 / 6.0)`; duración en `GradientVeil::kShowMs` / `kHideMs`. |
 | Qué secciones de Preparar se ven en cada modo de trabajo | `ui/MainWindow.cpp` → `sections_` (campo `modes`) en `buildPreparePage`. |
+| Modo estándar: de los programas al trabajo (validación, M6, archivos para Simular y Dispositivo) | `services/GcodeExport.cpp` → `buildStandardJob()` (lo usa `buildGcode()` en modo estándar); `ui/MainWindow.cpp` → `refreshStandardJob()`, `importGcode()`; los programas se guardan en `services/ProjectModel` (`gcodePrograms`) y en el `.adza` (`gcode/…`). |
 | Redondeo de los botones | `ui/Theme.cpp` → reglas `QPushButton` y `QToolButton` (`border-radius: 0`). |
 | Tamaño/transparencia del cubo 3D | `ui/ViewCube.cpp` (opacidad) y `SimulationView::cubeArea()` (tamaño). |
 | Rueda del ratón en campos numéricos | `ui/Controls.cpp` → `installWheelGuard()` (clase `WheelGuard`). |

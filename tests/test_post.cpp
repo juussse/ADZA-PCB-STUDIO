@@ -7,10 +7,13 @@
 #include "cam/GrblPost.h"
 #include "cam/Operation.h"
 #include "gcode/GcodeProgram.h"
+#include "gcode/StandardJob.h"
+#include "machine/MachineProfile.h"
 #include "machine/GrblCommands.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <set>
 #include <sstream>
 
@@ -832,4 +835,131 @@ TEST_CASE("0.9.9: el G-code sube entre tramos a la altura de desplazamiento de l
     }
     CHECK(atTravel >= 1);
     CHECK(aboveTravel <= 2);   // solo la subida final (altura segura y de cambio)
+}
+
+
+namespace {
+// Programa al estilo del postprocesador «Grbl» de Fusion: dos herramientas con M6
+const char *kFusionLike = "%\n"
+                          "(T1  D=6 CR=0 - flat end mill)\n"
+                          "G90 G94\n"
+                          "G17\n"
+                          "G21\n"
+                          "T1 M6\n"
+                          "S9000 M3\n"
+                          "G0 X10 Y10\n"
+                          "G0 Z5\n"
+                          "G1 Z-2 F300\n"
+                          "G1 X50 F800\n"
+                          "G2 X60 Y20 I0 J10\n"
+                          "G0 Z15\n"
+                          "T2 M6 (perfil)\n"
+                          "S9500 M3\n"
+                          "G0 X5 Y5\n"
+                          "G1 Z-13 F200\n"
+                          "G1 X130 F800\n"
+                          "G0 Z15\n"
+                          "M30\n"
+                          "%\n";
+
+int countSev(const Diagnostics &d, Severity s)
+{
+    int n = 0;
+    for (const auto &x : d)
+        n += x.severity == s;
+    return n;
+}
+
+bool mentions(const Diagnostics &d, const std::string &text)
+{
+    for (const auto &x : d)
+        if (x.message.find(text) != std::string::npos)
+            return true;
+    return false;
+}
+} // namespace
+
+TEST_CASE("0.10.1: G-code estándar: M6 pasa a pausa M0 en la misma línea")
+{
+    // Sin convertir, GRBL rechazaría los M6
+    CHECK_FALSE(gcode::parseProgram(kFusionLike, {}).ok());
+    const auto rw = gcode::rewriteToolChanges(kFusionLike);
+    REQUIRE(rw.count == 2);
+    CHECK(rw.lines == std::vector<int>{6, 14});
+    CHECK(rw.tools == std::vector<std::string>{"T1", "T2"});
+    CHECK(countSev(rw.diagnostics, Severity::Warning) == 2);
+    CHECK(rw.diagnostics[0].line == 6);
+    // Mismas líneas que el original (los avisos señalan la línea del archivo)
+    CHECK(std::count(rw.text.begin(), rw.text.end(), '\n') == std::count(kFusionLike, kFusionLike + std::strlen(kFusionLike), '\n'));
+    std::istringstream in(rw.text);
+    std::string line;
+    for (int i = 1; std::getline(in, line); ++i) {
+        if (i == 6) {
+            CHECK(line.find("M5 M0") != std::string::npos);
+            CHECK(line.find("M6") == std::string::npos);
+            CHECK(line.find("T1") != std::string::npos);
+        }
+        if (i == 14)
+            CHECK(line.find("(perfil)") != std::string::npos);   // se conservan los comentarios
+    }
+    // Convertido, GRBL lo acepta y hay una pausa por cambio, con el texto del cambio
+    const auto p = gcode::parseProgram(rw.text, {});
+    CHECK(p.ok());
+    CHECK(p.pauseCount == 2);
+    int pauses = 0;
+    for (const auto &e : p.events)
+        if (e.kind == gcode::EventKind::Pause) {
+            ++pauses;
+            CHECK(e.text.find("Cambio de herramienta") != std::string::npos);
+        }
+    CHECK(pauses == 2);
+    // Sin M6 el texto no cambia
+    const std::string plain = "G21\nG0 X1 Y1\nM30\n";
+    CHECK(gcode::rewriteToolChanges(plain).text == plain);
+    CHECK(gcode::rewriteToolChanges(plain).count == 0);
+    // Un M6 dentro de un comentario no cuenta
+    CHECK(gcode::rewriteToolChanges("(cambiar con M6)\nG0 X0\n").count == 0);
+}
+
+TEST_CASE("0.10.1: G-code estándar: advertencias frente al material y la máquina; lo que GRBL rechaza, errores")
+{
+    const auto machine = machine::genmitsu3020ProMaxV2();
+    board::WorkMaterial mat;
+    mat.width = 100;
+    mat.height = 80;
+    mat.thickness = 12;
+    const auto p = gcode::parseProgram(gcode::rewriteToolChanges(kFusionLike).text, {});
+    auto d = gcode::checkAgainstStock(p, mat, &machine);
+    CHECK(countSev(d, Severity::Error) == 0);   // solo advertencias: se puede enviar
+    CHECK(mentions(d, "Corta fuera del material"));      // X130 con el material de 100 mm
+    CHECK(mentions(d, "lo atraviesa"));                  // Z-13 con 12 mm de material
+    CHECK_FALSE(mentions(d, "rápido"));                  // «G0 Z15» desde el fondo es una retirada normal
+    CHECK_FALSE(mentions(d, "husillo parado"));
+    CHECK_FALSE(mentions(d, "por encima del máximo"));   // S9500 < 10000, F800 < 1000
+    // Con un material que lo contiene todo, sin avisos de material
+    mat.width = 200;
+    mat.thickness = 20;
+    CHECK(gcode::checkAgainstStock(p, mat, &machine).empty());
+
+    // Rápido moviéndose dentro del material, avance con el husillo parado, avance y S excesivos
+    const auto q = gcode::parseProgram("G21\nS20000 M3\nG0 X10 Y10\nG1 Z-1 F100\nG0 X20\nG1 X30 F5000\n"
+                                       "M5\nG1 X40 F100\nG0 Z5\nM30\n",
+                                       {});
+    REQUIRE(q.ok());
+    d = gcode::checkAgainstStock(q, mat, &machine);
+    CHECK(mentions(d, "Movimiento rápido (G0) por debajo"));
+    CHECK(mentions(d, "husillo parado"));
+    CHECK(mentions(d, "Avance F5000"));
+    CHECK(mentions(d, "S20000"));
+    for (const auto &x : d)
+        CHECK(x.severity == Severity::Warning);
+    // El programa más grande que la máquina
+    const auto big = gcode::parseProgram("G21\nG0 X0 Y0\nG0 X400 Y10\nM30\n", {});
+    CHECK(mentions(gcode::checkAgainstStock(big, mat, &machine), "no cabe entero"));
+
+    // Lo que GRBL 1.1 no ejecuta sigue siendo un error (bloquea el envío)
+    CHECK_FALSE(gcode::parseProgram("G21\nG43 H1 Z15\n", {}).ok());
+    CHECK_FALSE(gcode::parseProgram("G21\nG0 Z5\nG81 X10 Y10 Z-3 R2 F100\n", {}).ok());
+    CHECK_FALSE(gcode::parseProgram("G21\nG0 X0 Y0\nG1 X10\n", {}).ok());   // sin F
+    CHECK_FALSE(gcode::parseProgram("G21\n#1=5\n", {}).ok());                // variables
 }

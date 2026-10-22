@@ -306,6 +306,42 @@ void ProjectModel::setMaterial(const board::WorkMaterial &m)
     emit materialChanged();
 }
 
+void ProjectModel::addGcodePrograms(const QList<GcodeSource> &files)
+{
+    if (files.isEmpty())
+        return;
+    gcode_.append(files);
+    setModified(true);
+    emit gcodeChanged();
+}
+
+void ProjectModel::removeGcodeProgram(int index)
+{
+    if (index < 0 || index >= gcode_.size())
+        return;
+    gcode_.removeAt(index);
+    setModified(true);
+    emit gcodeChanged();
+}
+
+void ProjectModel::moveGcodeProgram(int from, int to)
+{
+    if (from < 0 || from >= gcode_.size() || to < 0 || to >= gcode_.size() || from == to)
+        return;
+    gcode_.move(from, to);
+    setModified(true);
+    emit gcodeChanged();
+}
+
+void ProjectModel::clearGcodePrograms()
+{
+    if (gcode_.isEmpty())
+        return;
+    gcode_.clear();
+    setModified(true);
+    emit gcodeChanged();
+}
+
 void ProjectModel::setBoard(const board::BoardSetup &b)
 {
     board_ = b;
@@ -632,8 +668,9 @@ void ProjectModel::setModified(bool m)
 void ProjectModel::reset(const QList<LayerItem> &layers, const board::BoardSetup &b,
                          const board::DesignPlacement &placement, const QList<cam::OperationSpec> &ops,
                          const SequenceSettings &settings, const calib::ProjectCalibration &calibration,
-                         board::WorkMode mode, const board::WorkMaterial &material)
+                         board::WorkMode mode, const board::WorkMaterial &material, const QList<GcodeSource> &gcode)
 {
+    gcode_ = gcode;
     const bool modeChanged = mode != mode_;
     mode_ = mode;
     material_ = material;
@@ -654,6 +691,7 @@ void ProjectModel::reset(const QList<LayerItem> &layers, const board::BoardSetup
     emit sequenceSettingsChanged();
     emit calibrationChanged();
     emit materialChanged();
+    emit gcodeChanged();
     if (modeChanged)
         emit workModeChanged(mode_);
     setModified(false);
@@ -662,7 +700,7 @@ void ProjectModel::reset(const QList<LayerItem> &layers, const board::BoardSetup
 
 ProjectSnapshot ProjectModel::snapshot() const
 {
-    return {layers_, board_, placement_, ops_, seq_, calib_, material_};
+    return {layers_, board_, placement_, ops_, seq_, calib_, material_, gcode_};
 }
 
 void ProjectModel::restore(const ProjectSnapshot &s)
@@ -673,6 +711,7 @@ void ProjectModel::restore(const ProjectSnapshot &s)
     seq_ = s.seq;
     calib_ = s.calib;
     material_ = s.material;
+    gcode_ = s.gcode;
     ops_ = s.ops;
     revisionBase_ += 1'000'000;   // por encima de cualquier revisión anterior (incluidas las ediciones)
     quint64 k = 0;
@@ -690,6 +729,7 @@ void ProjectModel::restore(const ProjectSnapshot &s)
     emit sequenceSettingsChanged();
     emit calibrationChanged();
     emit materialChanged();
+    emit gcodeChanged();
     setModified(true);
 }
 

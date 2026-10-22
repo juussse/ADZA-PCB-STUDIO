@@ -82,6 +82,7 @@ PcbViewer::PcbViewer(ProjectModel *model, QWidget *parent)
     connect(model_, &ProjectModel::calibrationChanged, this, [this] { update(); });   // posiciones de los fiduciales
     connect(model_, &ProjectModel::workModeChanged, this, [this] { fitToContent(); });
     connect(model_, &ProjectModel::materialChanged, this, [this] {
+        rebuildStandardPaths();   // lo que sale del material depende de su tamaño
         if (model_->isStandardMode())
             update();
     });
@@ -576,8 +577,11 @@ QPointF PcbViewer::toWorld(const QPointF &s) const
 void PcbViewer::fitToContent()
 {
     QRectF r = model_->visibleBounds();
-    if (model_->isStandardMode())
+    if (model_->isStandardMode()) {
         r = QRectF(0, 0, model_->material().width, model_->material().height);
+        if (!stdBounds_.isNull())
+            r = r.united(stdBounds_);   // también lo que el programa hace fuera del material
+    }
     if (r.isNull() || r.width() <= 0 || r.height() <= 0) {
         r = model_->allBounds();
     }
@@ -658,8 +662,26 @@ void PcbViewer::paintEvent(QPaintEvent *)
         drawMachineArea(p);
     p.setRenderHint(QPainter::Antialiasing, true);
     if (model_->isStandardMode()) {
-        // Sin capas ni operaciones de PCB: solo el material base
+        // Sin capas ni operaciones de PCB: el material base y el programa G-code
         drawWorkMaterial(p);
+        if (!stdPrograms_.empty()) {
+            p.save();
+            p.setWorldTransform(worldToScreen(), true);
+            QPen rapid(QColor(150, 162, 184, 150), 1.0, Qt::DashLine);
+            rapid.setCosmetic(true);
+            QPen feed(QColor(70, 200, 255), 1.3);
+            feed.setCosmetic(true);
+            QPen out(QColor(240, 72, 72), 2.2);
+            out.setCosmetic(true);
+            p.setBrush(Qt::NoBrush);
+            p.setPen(rapid);
+            p.drawPath(stdRapids_);
+            p.setPen(feed);
+            p.drawPath(stdFeeds_);
+            p.setPen(out);
+            p.drawPath(stdOutside_);
+            p.restore();
+        }
         drawMeasurement(p);
         everPainted_ = true;
         return;
@@ -796,6 +818,51 @@ void PcbViewer::drawMachineArea(QPainter &p)
                    .arg(QString::fromStdString(machine_.name),
                         fromWork ? QStringLiteral("desde el origen de trabajo")
                                  : QStringLiteral("desde el origen de los archivos")));
+}
+
+void PcbViewer::setStandardPrograms(std::vector<std::shared_ptr<const gcode::Program>> programs)
+{
+    const bool first = stdPrograms_.empty() && !programs.empty();
+    stdPrograms_ = std::move(programs);
+    rebuildStandardPaths();
+    if (first && model_->isStandardMode())
+        fitToContent();
+    update();
+}
+
+void PcbViewer::rebuildStandardPaths()
+{
+    stdRapids_ = QPainterPath();
+    stdFeeds_ = QPainterPath();
+    stdOutside_ = QPainterPath();
+    stdBounds_ = QRectF();
+    const auto &m = model_->material();
+    const double eps = 1e-3;
+    auto outXY = [&](const cam::Point3 &q) {
+        return q.x < -eps || q.y < -eps || q.x > m.width + eps || q.y > m.height + eps;
+    };
+    // Cada tipo de tramo en su propio trazado: se encadena mientras sea continuo
+    auto add = [](QPainterPath &path, const cam::Point3 &a, const cam::Point3 &b) {
+        const QPointF pa(a.x, a.y), pb(b.x, b.y);
+        if (path.elementCount() == 0 || path.currentPosition() != pa)
+            path.moveTo(pa);
+        path.lineTo(pb);
+    };
+    for (const auto &prog : stdPrograms_) {
+        if (!prog)
+            continue;
+        for (const auto &mv : prog->moves) {
+            const bool inside = std::min(mv.from.z, mv.to.z) < -eps;
+            if (mv.kind == gcode::MoveKind::Rapid)
+                add(stdRapids_, mv.from, mv.to);
+            else if (inside && (outXY(mv.from) || outXY(mv.to)))
+                add(stdOutside_, mv.from, mv.to);
+            else
+                add(stdFeeds_, mv.from, mv.to);
+        }
+        if (prog->hasBounds)
+            stdBounds_ = stdBounds_.united(QRectF(QPointF(prog->minX, prog->minY), QPointF(prog->maxX, prog->maxY)));
+    }
 }
 
 void PcbViewer::drawWorkMaterial(QPainter &p)

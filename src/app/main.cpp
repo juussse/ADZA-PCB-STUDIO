@@ -18,6 +18,7 @@
 //   --seguir                  con --pestana 2: cámara siguiendo la herramienta
 //   --trabajo <pcb|estandar>  modo de trabajo (PCB o Sender estándar)
 //   --velo <0..1>             con --trabajo estandar: momento de la aparición del degradado
+//   --material <AxLxH[:tipo]> con --trabajo estandar: material base en mm (tipo: wood, metal, plastic, other)
 #include "ui/MainWindow.h"
 #include "ui/Theme.h"
 #include "ui/PcbViewer.h"
@@ -33,6 +34,8 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QComboBox>
+#include <QFont>
+#include <QGuiApplication>
 #include <QPalette>
 #include <QPushButton>
 #include <QStyleFactory>
@@ -77,12 +80,18 @@ int main(int argc, char *argv[])
     QCommandLineOption veilOpt(QStringLiteral("velo"), QStringLiteral("Aparición del degradado (0-1)."), QStringLiteral("f"));
     cli.addOption(workOpt);
     cli.addOption(veilOpt);
+    QCommandLineOption materialOpt(QStringLiteral("material"), QStringLiteral("Material base AxLxH[:tipo]."), QStringLiteral("medidas"));
+    cli.addOption(materialOpt);
     cli.addPositionalArgument(QStringLiteral("archivos"), QStringLiteral("Gerber, Excellon o ZIP a importar."));
     cli.process(app);
 
     if (cli.isSet(themeOpt))
         adza::app::theme::apply(app, cli.value(themeOpt) == QLatin1String("oscuro") ? adza::app::theme::Mode::Dark
                                                                                     : adza::app::theme::Mode::Light);
+    // Capturas sin ventana (plataforma «offscreen»): la misma fuente que en Windows (Segoe UI 9),
+    // para que se vean como la aplicación real y no con la primera fuente que encuentre
+    if (cli.isSet(shot) && QGuiApplication::platformName() == QLatin1String("offscreen"))
+        QApplication::setFont(QFont(QStringLiteral("Segoe UI"), 9));
     adza::app::MainWindow w;
     if (cli.isSet(modeOpt))
         w.setExpertMode(cli.value(modeOpt) != QLatin1String("simple"));
@@ -93,6 +102,19 @@ int main(int argc, char *argv[])
                       false);
         if (cli.isSet(veilOpt))
             w.modeVeil()->setProgress(cli.value(veilOpt).toDouble());
+        if (cli.isSet(materialOpt)) {
+            const QStringList kv = cli.value(materialOpt).split(':');
+            const QStringList dims = kv.value(0).split('x');
+            adza::board::WorkMaterial mat = w.model()->material();
+            if (dims.size() == 3) {
+                mat.width = dims[0].toDouble();
+                mat.height = dims[1].toDouble();
+                mat.thickness = dims[2].toDouble();
+            }
+            if (kv.size() > 1)
+                mat.type = adza::board::materialTypeFromKey(kv[1].toUtf8().constData());
+            w.model()->setMaterial(mat);
+        }
     }
     const QStringList files = cli.positionalArguments();
 

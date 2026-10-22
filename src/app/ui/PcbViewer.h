@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ViewerTiles.h"
+#include "gcode/GcodeProgram.h"
 #include "machine/MachineProfile.h"
 
 #include <QFutureWatcher>
@@ -43,6 +44,9 @@ public:
     double sharpFraction() const;
 
     void setMachine(const machine::MachineProfile &m);
+    /// Modo Sender estándar: programas G-code que se dibujan sobre el material (los
+    /// cortes que salen del material, en rojo).
+    void setStandardPrograms(std::vector<std::shared_ptr<const gcode::Program>> programs);
     void setShowGrid(bool on);
     void setShowMachineArea(bool on);
     void setTool(Tool t);
@@ -142,6 +146,11 @@ private:
     ProjectModel *model_;
     machine::MachineProfile machine_;
     bool hasMachine_ = false;
+    // Modo Sender estándar: trayectorias del programa (coordenadas de trabajo)
+    void rebuildStandardPaths();
+    std::vector<std::shared_ptr<const gcode::Program>> stdPrograms_;
+    QPainterPath stdRapids_, stdFeeds_, stdOutside_;
+    QRectF stdBounds_;
     bool showGrid_ = true;
     bool showMachineArea_ = true;
     Tool tool_ = Tool::Pan;

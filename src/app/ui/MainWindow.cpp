@@ -9,6 +9,7 @@
 #include "CenterFrameTool.h"
 #include "LayerPanel.h"
 #include "MaterialPanel.h"
+#include "GcodeJobPanel.h"
 #include "MachineProfileDialog.h"
 #include "MessagesPanel.h"
 #include "Notifications.h"
@@ -150,6 +151,8 @@ MainWindow::MainWindow(QWidget *parent)
     layerPanel_ = new LayerPanel(model_);
     boardPanel_ = new BoardSetupPanel(model_);
     materialPanel_ = new MaterialPanel(model_);
+    gcodePanel_ = new GcodeJobPanel(model_);
+    connect(gcodePanel_, &GcodeJobPanel::openRequested, this, &MainWindow::chooseGcodeFiles);
     transformPanel_ = new DesignTransformPanel(model_);
 
     pages_ = new QStackedWidget;
@@ -201,8 +204,18 @@ MainWindow::MainWindow(QWidget *parent)
     // Modo Sender estándar: velo verde en la sexta parte superior de la ventana
     veil_ = new GradientVeil(this);
     veil_->setCoverage(1.0 / 6.0);
-    connect(model_, &ProjectModel::workModeChanged, this, [this] { applyWorkMode(animateMode_); });
-    connect(simPage_, &SimulationPage::reloadRequested, opsPage_, &OperationsPage::simulate);
+    connect(model_, &ProjectModel::workModeChanged, this, [this] {
+        applyWorkMode(animateMode_);
+        refreshStandardJob();
+    });
+    connect(model_, &ProjectModel::gcodeChanged, this, &MainWindow::refreshStandardJob);
+    connect(model_, &ProjectModel::materialChanged, this, &MainWindow::refreshStandardJob);
+    connect(simPage_, &SimulationPage::reloadRequested, this, [this] {
+        if (model_->isStandardMode())
+            refreshStandardJob();   // vuelve a leer los programas del proyecto
+        else
+            opsPage_->simulate();
+    });
     connect(cncPage_, &CncPage::exportRequested, opsPage_, &OperationsPage::exportGcode);
     connect(cncPage_, &CncPage::editFiducialsRequested, this, &MainWindow::editFiducials);
 
@@ -540,6 +553,8 @@ QWidget *MainWindow::buildPreparePage()
          kBothModes},
         {QStringLiteral("material"), QStringLiteral("Material base"), QStringLiteral("board"), QStringLiteral("Material"),
          materialPanel_, kStandardMode},
+        {QStringLiteral("programa"), QStringLiteral("Programa G-code"), QStringLiteral("code"), QStringLiteral("G-code"),
+         gcodePanel_, kStandardMode},
         {QStringLiteral("placa"), QStringLiteral("Placa y material"), QStringLiteral("board"), QStringLiteral("Placa"),
          boardPanel_, kPcbMode},
         {QStringLiteral("capas"), QStringLiteral("Capas del proyecto"), QStringLiteral("layers"), QStringLiteral("Capas"),
@@ -634,10 +649,12 @@ QWidget *MainWindow::buildViewerPane()
     imp->setPopupMode(QToolButton::InstantPopup);
     imp->setProperty("menuVista", true);
     auto *impMenu = new QMenu(imp);
-    impMenu->addAction(icons::icon(QStringLiteral("file")), QStringLiteral("Archivos de fabricación…"), this,
-                       &MainWindow::chooseFiles);
-    impMenu->addAction(icons::icon(QStringLiteral("folder")), QStringLiteral("ZIP de fabricación…"), this,
-                       &MainWindow::chooseZip);
+    actMenuFab_ = impMenu->addAction(icons::icon(QStringLiteral("file")), QStringLiteral("Archivos de fabricación…"), this,
+                                     &MainWindow::chooseFiles);
+    actMenuZip_ = impMenu->addAction(icons::icon(QStringLiteral("folder")), QStringLiteral("ZIP de fabricación…"), this,
+                                     &MainWindow::chooseZip);
+    actMenuGcode_ = impMenu->addAction(icons::icon(QStringLiteral("code")), QStringLiteral("Programa G-code…"), this,
+                                       &MainWindow::chooseGcodeFiles);
     imp->setMenu(impMenu);
     bl->addWidget(imp);
     auto sep = [bl] {
@@ -970,8 +987,64 @@ void MainWindow::buildMenus()
 }
 
 // ---------------------------------------------------------------------------
+void MainWindow::chooseGcodeFiles()
+{
+    QSettings s;
+    const QStringList files = QFileDialog::getOpenFileNames(
+        this, QStringLiteral("Abrir programa G-code"), s.value(QStringLiteral("rutas/gcode")).toString(),
+        QStringLiteral("G-code (*.nc *.gcode *.ngc *.tap *.cnc *.gc *.txt);;Todos los archivos (*)"));
+    if (files.isEmpty())
+        return;
+    s.setValue(QStringLiteral("rutas/gcode"), QFileInfo(files.first()).absolutePath());
+    importGcode(files);
+}
+
+void MainWindow::importGcode(const QStringList &paths)
+{
+    QList<GcodeSource> add;
+    for (const QString &p : paths) {
+        QFile f(p);
+        if (!f.open(QIODevice::ReadOnly)) {
+            messages_->addMessage(Severity::Error, QFileInfo(p).fileName(), QStringLiteral("No se pudo leer: %1").arg(f.errorString()));
+            continue;
+        }
+        GcodeSource g;
+        g.name = QFileInfo(p).fileName();
+        g.origin = QFileInfo(p).absoluteFilePath();
+        g.text = f.readAll();
+        add.append(g);
+    }
+    if (!add.isEmpty()) {
+        model_->addGcodePrograms(add);
+        showTab(TabPrepare);
+        statusBar()->showMessage(QStringLiteral("Abiertos %1 programa(s) G-code").arg(add.size()), 6000);
+    }
+    emit importFinished();
+}
+
+void MainWindow::refreshStandardJob()
+{
+    if (!model_->isStandardMode()) {
+        if (standardJob_) {
+            standardJob_.reset();
+            viewer_->setStandardPrograms({});
+            simPage_->loadFiles({});
+        }
+        return;
+    }
+    auto job = std::make_shared<StandardJob>(buildStandardJob(*model_, machine_));
+    standardJob_ = job;
+    gcodePanel_->setJob(job);
+    viewer_->setStandardPrograms(job->programs);
+    simPage_->loadFiles(job->job.files);
+}
+
 void MainWindow::chooseFiles()
 {
+    if (model_->isStandardMode()) {
+        chooseGcodeFiles();
+        return;
+    }
     QSettings s;
     const QStringList files = QFileDialog::getOpenFileNames(
         this, QStringLiteral("Importar archivos de fabricación"),
@@ -1008,6 +1081,11 @@ void MainWindow::importPaths(const QStringList &paths)
         if (maybeSave())
             openProject(paths.first());
         emit importFinished();
+        return;
+    }
+    // Modo Sender estándar: los archivos son programas G-code
+    if (model_->isStandardMode()) {
+        importGcode(paths);
         return;
     }
     if (watcher_.isRunning()) {
@@ -1107,6 +1185,7 @@ void MainWindow::setActiveMachine(const QString &name)
     viewer_->setMachine(p);
     boardPanel_->setMachine(p);
     materialPanel_->setMachine(p);
+    refreshStandardJob();
     const auto *probe = p.activeProbeConfig();
     const auto diags = machine::validate(p);
     machineSummary_->setText(
@@ -1202,6 +1281,7 @@ void MainWindow::applyWorkMode(bool animated)
     refreshSectionVisibility();
     if (animated)
         fadeIn(sideStack_, 300);
+    viewer_->update();
 }
 
 void MainWindow::refreshSectionVisibility()
@@ -1219,8 +1299,18 @@ void MainWindow::refreshSectionVisibility()
         if (sec.railButton)
             sec.railButton->setVisible(show);
     }
+    const bool standard = bit == kStandardMode;
     if (railImport_)
-        railImport_->setVisible(bit == kPcbMode);   // importar Gerber/Excellon
+        railImport_->setToolTip(standard ? QStringLiteral("Abrir programa G-code") : QStringLiteral("Importar archivos de fabricación"));
+    if (actMenuGcode_) {
+        actMenuFab_->setVisible(!standard);
+        actMenuZip_->setVisible(!standard);
+        actMenuGcode_->setVisible(standard);
+    }
+    if (actImport_) {
+        actImport_->setText(standard ? QStringLiteral("Abrir programa G-code…") : QStringLiteral("Importar archivos de fabricación…"));
+        actImportZip_->setVisible(!standard);
+    }
 }
 
 void MainWindow::setThemeMode(bool dark)

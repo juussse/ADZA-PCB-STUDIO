@@ -34,6 +34,8 @@ class CalibrationPage;
 class CncPage;
 class DesignTransformPanel;
 class GradientVeil;
+class GcodeJobPanel;
+struct StandardJob;
 class MaterialPanel;
 class FloatingPanel;
 class OperationsPage;
@@ -70,6 +72,10 @@ public:
     board::WorkMode workMode() const;
     /// Velo verde de la parte superior (modo Sender estándar).
     GradientVeil *modeVeil() const { return veil_; }
+    /// Modo Sender estándar: añade programas G-code al proyecto (leídos de disco).
+    void importGcode(const QStringList &paths);
+    /// Último resultado de la validación del trabajo estándar (nulo en modo PCB).
+    std::shared_ptr<const StandardJob> standardJob() const { return standardJob_; }
     void setThemeMode(bool dark);
     /// «Enviar a la CNC…»: prepara el trabajo y abre el diálogo de envío.
     void openSendDialog();
@@ -125,6 +131,9 @@ private:
     void applyWorkMode(bool animated);
     /// Secciones de Preparar visibles según el modo de trabajo y el modo experto.
     void refreshSectionVisibility();
+    /// Vuelve a validar el trabajo del modo estándar y lo pasa al panel, al visor y a Simular.
+    void refreshStandardJob();
+    void chooseGcodeFiles();
     void returnFloatingSection();
     void updateViewMenuText();
     QWidget *buildPlaceholder(const QString &title, const QString &stage, const QString &body);
@@ -158,6 +167,9 @@ private:
     QPushButton *btnGenerate_ = nullptr;
     QToolButton *railImport_ = nullptr;
     GradientVeil *veil_ = nullptr;
+    GcodeJobPanel *gcodePanel_ = nullptr;
+    std::shared_ptr<const StandardJob> standardJob_;
+    QAction *actMenuFab_ = nullptr, *actMenuZip_ = nullptr, *actMenuGcode_ = nullptr;
     bool animateMode_ = true;
     QAction *actDark_ = nullptr;
     // Preparar: panel lateral, riel y ventana flotante
@@ -209,8 +221,8 @@ private:
     class UndoHistory *history_ = nullptr;
     NotificationCenter *notifications_ = nullptr;
     QAction *actUndo_ = nullptr, *actRedo_ = nullptr;
-    QAction *actImport_;
-    QAction *actImportZip_;
+    QAction *actImport_ = nullptr;
+    QAction *actImportZip_ = nullptr;
 
     QFutureWatcher<ImportResult> watcher_;
     std::shared_ptr<std::atomic_bool> cancel_;

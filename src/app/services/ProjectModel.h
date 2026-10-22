@@ -70,6 +70,13 @@ QTransform toQTransform(const geo::Transform2D &t);
 
 /// Estado completo del proyecto en un instante (para deshacer). Copiarlo es barato:
 /// la geometría y los resultados se comparten.
+/// Programa G-code importado (modo Sender estándar): copia exacta del archivo.
+struct GcodeSource {
+    QString name;                   ///< nombre del archivo (sin carpeta)
+    QString origin;                 ///< ruta original (informativa)
+    QByteArray text;
+};
+
 struct ProjectSnapshot {
     QList<LayerItem> layers;
     board::BoardSetup board;
@@ -78,6 +85,7 @@ struct ProjectSnapshot {
     SequenceSettings seq;
     calib::ProjectCalibration calib;
     board::WorkMaterial material;
+    QList<GcodeSource> gcode;
 };
 
 class ProjectModel : public QObject {
@@ -125,6 +133,12 @@ public:
     bool isStandardMode() const { return mode_ == board::WorkMode::Standard; }
     const board::WorkMaterial &material() const { return material_; }
     void setMaterial(const board::WorkMaterial &m);
+    /// Programas G-code del modo estándar, en el orden en que se ejecutan.
+    const QList<GcodeSource> &gcodePrograms() const { return gcode_; }
+    void addGcodePrograms(const QList<GcodeSource> &files);
+    void removeGcodeProgram(int index);
+    void moveGcodeProgram(int from, int to);
+    void clearGcodePrograms();
 
     // --- Transformaciones del diseño (no son operaciones) -----------------
     const board::DesignPlacement &placement() const { return placement_; }
@@ -187,7 +201,8 @@ public:
     void reset(const QList<LayerItem> &layers, const board::BoardSetup &b,
                const board::DesignPlacement &placement = {}, const QList<cam::OperationSpec> &ops = {},
                const SequenceSettings &settings = {}, const calib::ProjectCalibration &calibration = calib::ProjectCalibration(),
-               board::WorkMode mode = board::WorkMode::Pcb, const board::WorkMaterial &material = {});
+               board::WorkMode mode = board::WorkMode::Pcb, const board::WorkMaterial &material = {},
+               const QList<GcodeSource> &gcode = {});
 
 signals:
     void layersReset();
@@ -200,6 +215,7 @@ signals:
     void calibrationChanged();
     void workModeChanged(board::WorkMode mode);
     void materialChanged();
+    void gcodeChanged();
     void modifiedChanged(bool modified);
     /// Proyecto nuevo o abierto (el historial de deshacer empieza de cero).
     void documentReset();
@@ -222,6 +238,7 @@ private:
     calib::ProjectCalibration calib_;
     board::WorkMode mode_ = board::WorkMode::Pcb;
     board::WorkMaterial material_;
+    QList<GcodeSource> gcode_;
     bool modified_ = false;
     QString filePath_;
     quint64 revisionBase_ = 1'000'000;   ///< revisiones nuevas al restaurar (los cálculos en curso se descartan)

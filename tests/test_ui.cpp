@@ -35,6 +35,7 @@
 #include "services/MachineLink.h"
 #include "gcode/GcodeProgram.h"
 #include "services/ProjectModel.h"
+#include "services/GcodeExport.h"
 #include "services/ToolLibraryStore.h"
 
 #include <QAction>
@@ -2647,4 +2648,71 @@ TEST_CASE("0.10.0: interruptor PCB / Sender estándar, degradado verde y botones
     CHECK(qss.contains(QRegularExpression(QStringLiteral(R"(QToolButton \{[^}]*border-radius: 0;)"))));
     CHECK_FALSE(qss.contains(QRegularExpression(QStringLiteral(R"(QPushButton \{[^}]*border-radius: [1-9])"))));
     m->setModified(false);
+}
+
+TEST_CASE("0.10.1: modo estándar: abrir G-code, verlo en Preparar y Simular, y bloquear el envío con errores de GRBL")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.width = 120;
+    mat.height = 80;
+    mat.thickness = 12;
+    m->setMaterial(mat);
+    auto write = [&](const QString &name, const QByteArray &text) {
+        QFile f(tmp.path() + "/" + name);
+        REQUIRE(f.open(QIODevice::WriteOnly));
+        f.write(text);
+        return f.fileName();
+    };
+    const QString good = write("pieza.nc", "%\n(T1 D=6)\nG90 G94\nG21\nT1 M6\nS9000 M3\nG0 X20 Y20\nG0 Z5\nG1 Z-2 F300\n"
+                                           "G1 X80 F800\nG2 X90 Y30 I0 J10\nG0 Z15\nM30\n%\n");
+    // Arrastrar o abrir en modo estándar: son programas G-code (no capas Gerber)
+    w.importPaths({good});
+    REQUIRE(m->gcodePrograms().size() == 1);
+    CHECK(m->count() == 0);
+    auto job = w.standardJob();
+    REQUIRE(job);
+    CHECK(job->job.ok());
+    auto *list = w.findChild<QTreeWidget *>("listaGcode");
+    auto *notes = w.findChild<QListWidget *>("avisosGcode");
+    REQUIRE(list);
+    REQUIRE(notes);
+    CHECK(list->topLevelItemCount() == 1);
+    CHECK(list->topLevelItem(0)->text(3).contains("aviso"));   // el M6 convertido
+    bool m6 = false;
+    for (int i = 0; i < notes->count(); ++i)
+        m6 |= notes->item(i)->text().contains("M6");
+    CHECK(m6);
+    CHECK(w.findChild<QLabel *>("estadoGcode")->text().contains("se puede enviar igual"));
+    // Simular tiene el programa (con la pausa del cambio de herramienta)
+    REQUIRE(w.simulationPage()->fileCount() == 1);
+    REQUIRE(w.simulationPage()->program());
+    CHECK(w.simulationPage()->program()->pauseCount == 1);
+    // Dispositivo carga el trabajo del proyecto desde los programas
+    auto *cnc = w.cncPage();
+    CHECK(cnc->loadProjectJob());
+    CHECK(cnc->sender()->fileCount() == 1);
+    CHECK(QString::fromStdString(cnc->sender()->file(0).text).contains("M5 M0"));
+
+    // Con un comando que GRBL no tiene, no se puede cargar para enviar
+    w.importGcode({write("malo.nc", "G21\nG0 Z5\nG81 X10 Y10 Z-3 R2 F100\nM30\n")});
+    REQUIRE(m->gcodePrograms().size() == 2);
+    CHECK_FALSE(w.standardJob()->job.ok());
+    CHECK(w.findChild<QLabel *>("estadoGcode")->text().contains("no se puede enviar"));
+    popup::lastMessages().clear();
+    CHECK_FALSE(cnc->loadProjectJob());
+    CHECK(popup::lastMessages().join("\n").contains("GRBL no ejecutaría"));
+
+    // En modo PCB, el visor y Simular dejan los programas
+    w.setWorkMode(board::WorkMode::Pcb, false);
+    CHECK_FALSE(w.standardJob());
+    CHECK(w.simulationPage()->fileCount() == 0);
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
 }

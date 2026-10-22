@@ -6,15 +6,36 @@
 
 #include "calib/Calibration.h"
 #include "cam/GrblPost.h"
+#include "gcode/GcodeProgram.h"
 #include "machine/MachineProfile.h"
 
 #include <QString>
 #include <QStringList>
 
+#include <memory>
+#include <vector>
+
 namespace adza::app {
+
+/// Trabajo del modo Sender estándar: los programas G-code importados, preparados para
+/// GRBL (M6 convertidos en pausas) y comprobados contra GRBL, el material y la máquina.
+struct StandardJob {
+    cam::PostResult job;            ///< un archivo por programa; avisos de todos (con el nombre delante)
+    std::vector<std::shared_ptr<const gcode::Program>> programs;   ///< uno por archivo
+    std::vector<Diagnostics> fileDiagnostics;   ///< avisos de cada archivo (línea = la del archivo)
+    std::vector<int> toolChanges;   ///< cambios de herramienta (M6) convertidos en cada archivo
+};
+
+/// Prepara el trabajo del modo estándar a partir de los programas del proyecto. Lo que GRBL
+/// rechazaría es un error (no se puede enviar); lo demás, advertencias que no impiden enviar.
+StandardJob buildStandardJob(const ProjectModel &model, const machine::MachineProfile &machine);
+
+/// Límites del planificador (simulación y tiempos) a partir del perfil de la máquina.
+gcode::MotionLimits motionLimits(const machine::MachineProfile &m);
 
 /// Genera el G-code de la secuencia del proyecto en su orden: un archivo por
 /// tramo (se separa en cada pausa y en cada cambio de herramienta o de cara).
+/// En modo Sender estándar devuelve los programas importados (buildStandardJob).
 /// Las operaciones sin generar, desactualizadas o en cálculo producen un error
 /// (no se exporta nada a medias). `programName` se usa en la cabecera y en los nombres.
 cam::PostResult buildGcode(const ProjectModel &model, const machine::MachineProfile &machine,

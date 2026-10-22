@@ -23,6 +23,7 @@ UndoHistory::UndoHistory(ProjectModel *model, QObject *parent) : QObject(parent)
     connect(model_, &ProjectModel::sequenceSettingsChanged, this, [this] { touched(QStringLiteral("secuencia")); });
     connect(model_, &ProjectModel::calibrationChanged, this, [this] { touched(QStringLiteral("calibración")); });
     connect(model_, &ProjectModel::materialChanged, this, [this] { touched(QStringLiteral("material")); });
+    connect(model_, &ProjectModel::gcodeChanged, this, [this] { touched(QStringLiteral("programas G-code")); });
     connect(model_, &ProjectModel::documentReset, this, &UndoHistory::clear);
     clear();
 }
@@ -71,13 +72,17 @@ QByteArray UndoHistory::keyOf(const ProjectSnapshot &s) const
     QJsonArray ops;
     for (const auto &o : s.ops)
         ops.append(operationToJson(o.spec));
+    QJsonArray gcode;
+    for (const auto &g : s.gcode)
+        gcode.append(QJsonObject{{"n", g.name}, {"h", QString::number(qHash(g.text))}, {"s", g.text.size()}});
     const QJsonObject root{{"layers", layers},
                            {"board", boardToJson(s.board)},
                            {"placement", placementToJson(s.placement)},
                            {"ops", ops},
                            {"autoPauses", s.seq.autoPauses},
                            {"calib", calibrationToJson(s.calib)},
-                           {"material", materialToJson(s.material)}};
+                           {"material", materialToJson(s.material)},
+                           {"gcode", gcode}};
     return QJsonDocument(root).toJson(QJsonDocument::Compact);
 }
 

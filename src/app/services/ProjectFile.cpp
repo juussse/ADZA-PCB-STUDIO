@@ -432,6 +432,14 @@ bool saveProject(const QString &path, const ProjectModel &model, const QString &
     QJsonArray ops; // en orden de ejecución
     for (const auto &o : model.operations())
         ops.append(operationToJson(o.spec));
+    // Programas G-code del modo estándar: copia exacta dentro del proyecto
+    QJsonArray gcode;
+    for (int i = 0; i < model.gcodePrograms().size(); ++i) {
+        const auto &g = model.gcodePrograms()[i];
+        const QString entry = QStringLiteral("gcode/") + safeEntryName(i, g.name);
+        entries.append({entry, g.text});
+        gcode.append(QJsonObject{{"name", g.name}, {"originalPath", g.origin}, {"source", entry}});
+    }
     const QJsonObject root{
         {"format", kFormatTag},
         {"schemaVersion", kSchema},
@@ -439,6 +447,7 @@ bool saveProject(const QString &path, const ProjectModel &model, const QString &
         {"machine", machineName},
         {"mode", model.isStandardMode() ? "standard" : "pcb"},
         {"material", materialToJson(model.material())},
+        {"gcode", gcode},
         {"board", boardToJson(model.board())},
         {"placement", placementToJson(model.placement())},
         {"operations", ops},
@@ -522,6 +531,19 @@ ProjectLoadResult loadProject(const QString &path)
     r.mode = root.value("mode").toString() == QLatin1String("standard") ? board::WorkMode::Standard : board::WorkMode::Pcb;
     if (root.contains("material"))
         r.material = materialFromJson(root.value("material").toObject());
+    for (const auto &v : root.value("gcode").toArray()) {
+        const QJsonObject o = v.toObject();
+        const QString entry = o.value("source").toString();
+        GcodeSource g;
+        g.name = o.value("name").toString();
+        g.origin = o.value("originalPath").toString();
+        if (!byName.contains(entry)) {
+            r.messages.append({Severity::Error, g.name, 0, QStringLiteral("Falta el programa G-code dentro del proyecto")});
+            continue;
+        }
+        g.text = byName.value(entry);
+        r.gcode.append(g);
+    }
     r.board = boardFromJson(root.value("board").toObject());
     r.placement = placementFromJson(root.value("placement").toObject());
     for (const auto &v : root.value("operations").toArray()) {

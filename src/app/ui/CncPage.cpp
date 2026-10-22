@@ -1297,8 +1297,15 @@ bool CncPage::loadProjectJob()
         for (const auto &d : r.diagnostics)
             if (d.severity == Severity::Error)
                 errs << QString::fromStdString(d.message);
+        const int total = static_cast<int>(errs.size());
+        if (total > 12) {
+            errs = errs.mid(0, 12);
+            errs << QStringLiteral("… y %1 más (todos en Preparar → Programa G-code)").arg(total - 12);
+        }
         popup::warning(this, QStringLiteral("Cargar el trabajo"),
-                       QStringLiteral("No se puede generar el G-code:\n• %1").arg(errs.join(QStringLiteral("\n• "))));
+                       (model_->isStandardMode() ? QStringLiteral("El programa G-code tiene errores que GRBL no ejecutaría:\n• %1")
+                                                 : QStringLiteral("No se puede generar el G-code:\n• %1"))
+                           .arg(errs.join(QStringLiteral("\n• "))));
         return false;
     }
     const int corrected = applyCalibration(r, *model_);
@@ -1390,12 +1397,16 @@ bool CncPage::openSendDialog()
         popup::warning(this, QStringLiteral("Enviar a la CNC"), QStringLiteral("La máquina está en alarma: desbloquéela ($X) y revise la posición."));
         return false;
     }
-    // El trabajo del proyecto se vuelve a generar (correcciones y secuencia al día)
-    if (model_->operationCount() > 0 && (projectJob_ || sender_->fileCount() == 0) && !loadProjectJob())
+    // El trabajo del proyecto se vuelve a generar (correcciones y secuencia al día). En modo
+    // Sender estándar son los programas G-code del proyecto (con errores de GRBL no se carga).
+    const bool projectWork = model_->isStandardMode() ? !model_->gcodePrograms().isEmpty() : model_->operationCount() > 0;
+    if (projectWork && (projectJob_ || sender_->fileCount() == 0) && !loadProjectJob())
         return false;
     if (sender_->fileCount() == 0) {
         popup::info(this, QStringLiteral("Enviar a la CNC"),
-                    QStringLiteral("No hay trabajo: cree operaciones en la pestaña Operaciones o abra un archivo de G-code."));
+                    model_->isStandardMode()
+                        ? QStringLiteral("No hay trabajo: abra el programa G-code en Preparar → Programa G-code.")
+                        : QStringLiteral("No hay trabajo: cree operaciones en la pestaña Operaciones o abra un archivo de G-code."));
         return false;
     }
     SendJobDialog::Job job;

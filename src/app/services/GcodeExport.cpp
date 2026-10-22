@@ -5,8 +5,10 @@
 
 #include "calib/GcodeCorrector.h"
 #include "gcode/GcodeProgram.h"
+#include "gcode/StandardJob.h"
 
 #include <algorithm>
+#include <climits>
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -20,8 +22,79 @@
 
 namespace adza::app {
 
+gcode::MotionLimits motionLimits(const machine::MachineProfile &m)
+{
+    gcode::MotionLimits l;
+    l.maxRateXY = m.maxFeedXY;
+    l.maxRateZ = m.maxFeedZ;
+    l.accelXY = m.accelXY;
+    l.accelZ = m.accelZ;
+    l.junctionDeviation = m.junctionDeviation;
+    return l;
+}
+
+StandardJob buildStandardJob(const ProjectModel &model, const machine::MachineProfile &machine)
+{
+    StandardJob s;
+    for (const auto &d : board::validate(model.material(), &machine))
+        if (d.severity == Severity::Error)
+            s.job.diagnostics.push_back({Severity::Error, 0, "Material: " + d.message});
+    const auto &files = model.gcodePrograms();
+    if (files.isEmpty()) {
+        s.job.diagnostics.push_back(
+            {Severity::Error, 0, "No hay ningún programa G-code: ábralo en Preparar → Programa G-code"});
+        return s;
+    }
+    const auto lim = motionLimits(machine);
+    const int n = static_cast<int>(files.size());
+    for (int i = 0; i < n; ++i) {
+        const auto &src = files[i];
+        const std::string name = src.name.toStdString();
+        const gcode::ToolChangeRewrite rw = gcode::rewriteToolChanges(src.text.toStdString());
+        auto prog = std::make_shared<gcode::Program>(gcode::parseProgram(rw.text, lim));
+        Diagnostics d = rw.diagnostics;
+        d.insert(d.end(), prog->diagnostics.begin(), prog->diagnostics.end());
+        const Diagnostics st = gcode::checkAgainstStock(*prog, model.material(), &machine);
+        d.insert(d.end(), st.begin(), st.end());
+        // Por línea; los avisos generales (línea 0) al final
+        std::stable_sort(d.begin(), d.end(), [](const Diagnostic &a, const Diagnostic &b) {
+            const int la = a.line > 0 ? a.line : INT_MAX, lb = b.line > 0 ? b.line : INT_MAX;
+            return la < lb;
+        });
+
+        cam::GcodeFile f;
+        f.name = name;
+        f.title = n > 1 ? "Archivo " + std::to_string(i + 1) + " de " + std::to_string(n) : std::string("Programa G-code");
+        f.text = rw.text;
+        f.index = i;
+        f.count = n;
+        f.side = board::MachiningSide::Top;
+        f.estimatedSeconds = prog->totalSeconds;
+        f.lines = prog->lineCount;
+        if (i > 0) {
+            // Cada archivo suele ser de otra herramienta (Fusion exporta uno por herramienta)
+            f.toolChange = true;
+            f.recalibrateZ = true;
+            f.pauseTitle = "Cambio de archivo";
+            f.beforeRunning = "Monte la herramienta de «" + name + "» y vuelva a fijar el cero Z";
+        }
+        s.job.files.push_back(f);
+        for (auto x : d) {
+            x.message = "«" + name + "»" + (x.line > 0 ? ", línea " + std::to_string(x.line) : std::string()) + ": " + x.message;
+            s.job.diagnostics.push_back(std::move(x));
+        }
+        s.fileDiagnostics.push_back(std::move(d));
+        s.programs.push_back(prog);
+        s.toolChanges.push_back(rw.count);
+    }
+    s.job.pauses = n - 1;
+    return s;
+}
+
 cam::PostResult buildGcode(const ProjectModel &model, const machine::MachineProfile &machine, const QString &programName)
 {
+    if (model.isStandardMode())
+        return buildStandardJob(model, machine).job;
     std::vector<cam::PostStep> steps;
     for (int i = 0; i < model.operationCount(); ++i) {
         const auto &op = model.operation(i);
