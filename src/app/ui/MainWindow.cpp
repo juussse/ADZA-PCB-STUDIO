@@ -8,6 +8,7 @@
 #include "OperationsPage.h"
 #include "CenterFrameTool.h"
 #include "LayerPanel.h"
+#include "MaterialPanel.h"
 #include "MachineProfileDialog.h"
 #include "MessagesPanel.h"
 #include "Notifications.h"
@@ -38,6 +39,8 @@
 #include <QDragEnterEvent>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QGraphicsOpacityEffect>
+#include <QPropertyAnimation>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -71,6 +74,56 @@ const char *kFileFilter =
     "*.txt *.nc *.zip);;Gerber (*.gbr *.ger *.gbx *.g*);;Excellon (*.drl *.xln *.exc *.drd *.txt);;"
     "ZIP (*.zip);;Todos los archivos (*)";
 
+/// Muestra u oculta un control de una barra encogiendo o estirando su ancho.
+void animateVisible(QWidget *w, bool show, bool animated)
+{
+    if (auto *old = w->findChild<QPropertyAnimation *>(QStringLiteral("animacionAncho"), Qt::FindDirectChildrenOnly))
+        old->stop();   // se borra sola (DeleteWhenStopped)
+    if (!animated || !w->window()->isVisible()) {
+        w->setMaximumWidth(QWIDGETSIZE_MAX);
+        w->setVisible(show);
+        return;
+    }
+    if (show == w->isVisible() && w->maximumWidth() == QWIDGETSIZE_MAX)
+        return;
+    auto *a = new QPropertyAnimation(w, "maximumWidth", w);
+    a->setObjectName(QStringLiteral("animacionAncho"));
+    a->setDuration(320);
+    a->setEasingCurve(QEasingCurve::InOutCubic);
+    const int full = std::max(1, w->sizeHint().width());
+    if (show) {
+        w->setMaximumWidth(0);
+        w->setVisible(true);
+        a->setStartValue(0);
+        a->setEndValue(full);
+    } else {
+        a->setStartValue(std::max(1, w->width()));
+        a->setEndValue(0);
+    }
+    QObject::connect(a, &QPropertyAnimation::finished, w, [w, show] {
+        w->setVisible(show);
+        w->setMaximumWidth(QWIDGETSIZE_MAX);
+    });
+    a->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+/// Aparición suave de un panel (opacidad de 0 a 1); el efecto se quita al terminar.
+void fadeIn(QWidget *w, int ms)
+{
+    if (!w->isVisible())
+        return;
+    auto *eff = new QGraphicsOpacityEffect(w);
+    eff->setOpacity(0.0);
+    w->setGraphicsEffect(eff);
+    auto *a = new QPropertyAnimation(eff, "opacity", w);
+    a->setDuration(ms);
+    a->setStartValue(0.0);
+    a->setEndValue(1.0);
+    a->setEasingCurve(QEasingCurve::OutCubic);
+    QObject::connect(a, &QPropertyAnimation::finished, w, [w] { w->setGraphicsEffect(nullptr); });
+    a->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
 QLabel *note(const QString &html)
 {
     auto *l = new QLabel(html);
@@ -96,6 +149,7 @@ MainWindow::MainWindow(QWidget *parent)
     viewer3d_ = new PcbViewer3D(model_);
     layerPanel_ = new LayerPanel(model_);
     boardPanel_ = new BoardSetupPanel(model_);
+    materialPanel_ = new MaterialPanel(model_);
     transformPanel_ = new DesignTransformPanel(model_);
 
     pages_ = new QStackedWidget;
@@ -104,6 +158,16 @@ MainWindow::MainWindow(QWidget *parent)
     simPage_ = new SimulationPage([this] { return machine_; },
                                   [this] {
                                       SimulationPage::Stock s;
+                                      if (model_->isStandardMode()) {
+                                          // Material base: sin cobre; Z = 0 en su superficie
+                                          const auto &m = model_->material();
+                                          s.width = m.width;
+                                          s.height = m.height;
+                                          s.thickness = m.thickness;
+                                          s.copper = 0;
+                                          s.copperOnTopSide = false;
+                                          return s;
+                                      }
                                       s.width = model_->board().stockWidth;
                                       s.height = model_->board().stockHeight;
                                       s.thickness = model_->board().thickness;
@@ -134,6 +198,10 @@ MainWindow::MainWindow(QWidget *parent)
     cl->addWidget(buildTopBar());
     cl->addWidget(pages_, 1);
     setCentralWidget(central);
+    // Modo Sender estándar: velo verde en la sexta parte superior de la ventana
+    veil_ = new GradientVeil(this);
+    veil_->setCoverage(1.0 / 6.0);
+    connect(model_, &ProjectModel::workModeChanged, this, [this] { applyWorkMode(animateMode_); });
     connect(simPage_, &SimulationPage::reloadRequested, opsPage_, &OperationsPage::simulate);
     connect(cncPage_, &CncPage::exportRequested, opsPage_, &OperationsPage::exportGcode);
     connect(cncPage_, &CncPage::editFiducialsRequested, this, &MainWindow::editFiducials);
@@ -220,6 +288,7 @@ MainWindow::MainWindow(QWidget *parent)
     refreshToolSummary();
     updateTitle();
     setExpertMode(QSettings().value(QStringLiteral("interfaz/experto"), true).toBool());
+    applyWorkMode(false);
     if (QSettings().value(QStringLiteral("interfaz/panelContraido"), false).toBool())
         setSidebarCollapsed(true);
 
@@ -301,6 +370,26 @@ QWidget *MainWindow::buildTopBar()
         h->addWidget(rec);
         h->addSpacing(4);
     }
+    // Modo de trabajo: PCB o Sender estándar
+    auto *workGroup = new QButtonGroup(bar);
+    btnPcb_ = new QPushButton(QStringLiteral("PCB"));
+    btnStandard_ = new QPushButton(QStringLiteral("Sender estándar"));
+    btnPcb_->setObjectName(QStringLiteral("modoPcb"));
+    btnStandard_->setObjectName(QStringLiteral("modoSender"));
+    btnPcb_->setToolTip(QStringLiteral("Modo PCB: capas Gerber y Excellon, placa, operaciones y trayectorias."));
+    btnStandard_->setToolTip(QStringLiteral(
+        "Modo Sender estándar: G-code ya generado (Fusion y similares) sobre un material base de madera, metal o plástico,\n"
+        "con la misma calibración, nivelación, simulación y envío."));
+    for (auto *b : {btnPcb_, btnStandard_}) {
+        b->setCheckable(true);
+        workGroup->addButton(b);
+        theme::setRole(b, theme::Role::TopBar);
+        h->addWidget(b);
+    }
+    h->addSpacing(10);
+    connect(btnPcb_, &QPushButton::clicked, this, [this] { setWorkMode(board::WorkMode::Pcb); });
+    connect(btnStandard_, &QPushButton::clicked, this, [this] { setWorkMode(board::WorkMode::Standard); });
+
     btnSimple_ = new QPushButton(QStringLiteral("Simple"));
     btnExpert_ = new QPushButton(QStringLiteral("Experto"));
     btnSimple_->setObjectName(QStringLiteral("modoSimple"));
@@ -318,6 +407,7 @@ QWidget *MainWindow::buildTopBar()
     connect(btnExpert_, &QPushButton::clicked, this, [this] { setExpertMode(true); });
 
     auto *gen = new QPushButton(icons::icon(QStringLiteral("play"), Qt::white), QStringLiteral("Generar"));
+    btnGenerate_ = gen;
     gen->setObjectName(QStringLiteral("generarBarra"));
     gen->setToolTip(QStringLiteral("Generar trayectorias: genera todas las operaciones activas de la secuencia."));
     theme::setRole(gen, theme::Role::Primary);
@@ -446,11 +536,18 @@ QWidget *MainWindow::buildPreparePage()
     });
 
     sections_ = {
-        {QStringLiteral("maquina"), QStringLiteral("Máquina"), QStringLiteral("machine"), gMachine},
-        {QStringLiteral("placa"), QStringLiteral("Placa y material"), QStringLiteral("board"), boardPanel_},
-        {QStringLiteral("capas"), QStringLiteral("Capas del proyecto"), QStringLiteral("layers"), gLayers},
-        {QStringLiteral("colocacion"), QStringLiteral("Colocación del diseño"), QStringLiteral("move"), transformPanel_},
-        {QStringLiteral("archivos"), QStringLiteral("Archivos importados"), QStringLiteral("file"), gFiles},
+        {QStringLiteral("maquina"), QStringLiteral("Máquina"), QStringLiteral("machine"), QStringLiteral("Máquina"), gMachine,
+         kBothModes},
+        {QStringLiteral("material"), QStringLiteral("Material base"), QStringLiteral("board"), QStringLiteral("Material"),
+         materialPanel_, kStandardMode},
+        {QStringLiteral("placa"), QStringLiteral("Placa y material"), QStringLiteral("board"), QStringLiteral("Placa"),
+         boardPanel_, kPcbMode},
+        {QStringLiteral("capas"), QStringLiteral("Capas del proyecto"), QStringLiteral("layers"), QStringLiteral("Capas"),
+         gLayers, kPcbMode},
+        {QStringLiteral("colocacion"), QStringLiteral("Colocación del diseño"), QStringLiteral("move"),
+         QStringLiteral("Colocar"), transformPanel_, kPcbMode},
+        {QStringLiteral("archivos"), QStringLiteral("Archivos importados"), QStringLiteral("file"), QStringLiteral("Archivos"),
+         gFiles, kPcbMode},
     };
     for (const auto &sec : sections_)
         sideLayout_->addWidget(sec.widget);
@@ -493,13 +590,12 @@ QWidget *MainWindow::buildRail()
         return b;
     };
     auto *imp = make(QStringLiteral("plus"), QStringLiteral("Importar"), QStringLiteral("rielImportar"));
+    railImport_ = imp;
     imp->setToolTip(QStringLiteral("Importar archivos de fabricación"));
     connect(imp, &QToolButton::clicked, this, &MainWindow::chooseFiles);
-    const QStringList shortNames = {QStringLiteral("Máquina"), QStringLiteral("Placa"), QStringLiteral("Capas"),
-                                    QStringLiteral("Colocar"), QStringLiteral("Archivos")};
     for (int i = 0; i < sections_.size(); ++i) {
         auto &sec = sections_[i];
-        auto *b = make(sec.icon, shortNames.value(i), QStringLiteral("riel_%1").arg(sec.key));
+        auto *b = make(sec.icon, sec.shortName, QStringLiteral("riel_%1").arg(sec.key));
         b->setCheckable(true);
         b->setToolTip(sec.title);
         if (theme::isExpertOnly(sec.widget))
@@ -701,8 +797,8 @@ void MainWindow::returnFloatingSection()
         if (auto *g = qobject_cast<QGroupBox *>(w); g && g->property("tituloOriginal").isValid())
             g->setTitle(g->property("tituloOriginal").toString());
         sideLayout_->insertWidget(floating_, w);
-        if (theme::isExpertOnly(w))
-            w->setVisible(expert_);
+        const int bit = model_->isStandardMode() ? kStandardMode : kPcbMode;
+        w->setVisible((sec.modes & bit) && (expert_ || !theme::isExpertOnly(w)));
     }
     if (sec.railButton)
         sec.railButton->setChecked(false);
@@ -1010,6 +1106,7 @@ void MainWindow::setActiveMachine(const QString &name)
         cal->refresh();   // sondas del perfil en Dispositivo → Calibración
     viewer_->setMachine(p);
     boardPanel_->setMachine(p);
+    materialPanel_->setMachine(p);
     const auto *probe = p.activeProbeConfig();
     const auto diags = machine::validate(p);
     machineSummary_->setText(
@@ -1064,9 +1161,66 @@ void MainWindow::setExpertMode(bool expert)
         b->update();
     }
     theme::applyExpertMode(this, expert);
+    refreshSectionVisibility();
     if (opsPage_)
         opsPage_->setSimpleMode(!expert);
     QSettings().setValue(QStringLiteral("interfaz/experto"), expert);
+}
+
+void MainWindow::setWorkMode(board::WorkMode m, bool animated)
+{
+    animateMode_ = animated;
+    if (m == model_->workMode())
+        applyWorkMode(animated);   // p. ej. botón pulsado otra vez: deja la interfaz coherente
+    else
+        model_->setWorkMode(m);
+    animateMode_ = true;
+}
+
+board::WorkMode MainWindow::workMode() const
+{
+    return model_->workMode();
+}
+
+void MainWindow::applyWorkMode(bool animated)
+{
+    const bool standard = model_->isStandardMode();
+    (standard ? btnStandard_ : btnPcb_)->setChecked(true);
+    for (auto *b : {btnPcb_, btnStandard_}) {   // el estado marcado cambia el estilo
+        b->style()->unpolish(b);
+        b->style()->polish(b);
+        b->update();
+    }
+    veil_->setShown(standard, animated);
+    // El modo estándar trabaja con G-code ya generado: sin operaciones ni «Generar»
+    animateVisible(tabButtons_[TabOperations], !standard, animated);
+    animateVisible(btnGenerate_, !standard, animated);
+    if (standard && currentTab() == TabOperations)
+        showTab(TabPrepare);
+    if (standard && viewStack_->currentWidget() == viewer3d_)
+        setView(View::Top);   // la vista 3D muestra la placa
+    refreshSectionVisibility();
+    if (animated)
+        fadeIn(sideStack_, 300);
+}
+
+void MainWindow::refreshSectionVisibility()
+{
+    if (!model_ || sections_.isEmpty())
+        return;
+    const int bit = model_->isStandardMode() ? kStandardMode : kPcbMode;
+    for (int i = 0; i < sections_.size(); ++i) {
+        auto &sec = sections_[i];
+        const bool show = (sec.modes & bit) && (expert_ || !theme::isExpertOnly(sec.widget));
+        if (!show && floating_ == i)
+            returnFloatingSection();
+        if (floating_ != i)
+            sec.widget->setVisible(show);
+        if (sec.railButton)
+            sec.railButton->setVisible(show);
+    }
+    if (railImport_)
+        railImport_->setVisible(bit == kPcbMode);   // importar Gerber/Excellon
 }
 
 void MainWindow::setThemeMode(bool dark)
@@ -1219,7 +1373,8 @@ void MainWindow::newProject()
 {
     if (!maybeSave())
         return;
-    model_->reset({}, board::BoardSetup{});
+    // El proyecto nuevo sigue en el modo de trabajo en que se estaba
+    model_->reset({}, board::BoardSetup{}, {}, {}, {}, calib::ProjectCalibration(), model_->workMode());
     model_->setFilePath({});
     messages_->clear();
     updateTitle();
@@ -1251,7 +1406,7 @@ bool MainWindow::openProject(const QString &path)
     }
     messages_->clear();
     messages_->addMessages(r.messages);
-    model_->reset(r.layers, r.board, r.placement, r.operations, r.sequence, r.calibration);
+    model_->reset(r.layers, r.board, r.placement, r.operations, r.sequence, r.calibration, r.mode, r.material);
     model_->setFilePath(path);
     model_->setModified(false);
     if (!r.machineName.isEmpty() && r.machineName != QString::fromStdString(machine_.name))

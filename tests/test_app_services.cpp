@@ -659,3 +659,57 @@ TEST_CASE("0.9.8: el corte del área de trabajo se guarda con su radio de esquin
     CHECK(loaded.operations[0].type == cam::OperationType::WorkAreaCut);
     CHECK(loaded.operations[0].cornerRadius == doctest::Approx(7.25));
 }
+
+#include "services/UndoHistory.h"
+
+TEST_CASE("0.10.0: modo de trabajo y material base: modelo, deshacer y proyecto")
+{
+    ProjectModel m;
+    UndoHistory h(&m);
+    CHECK(m.workMode() == board::WorkMode::Pcb);
+    int modeSignals = 0, materialSignals = 0;
+    QObject::connect(&m, &ProjectModel::workModeChanged, [&](board::WorkMode) { ++modeSignals; });
+    QObject::connect(&m, &ProjectModel::materialChanged, [&] { ++materialSignals; });
+    m.setModified(false);
+    m.setWorkMode(board::WorkMode::Standard);
+    CHECK(m.isStandardMode());
+    CHECK(modeSignals == 1);
+    CHECK(m.isModified());
+    m.setWorkMode(board::WorkMode::Standard);   // sin cambio: sin señal
+    CHECK(modeSignals == 1);
+
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Metal;
+    mat.width = 120;
+    mat.height = 80;
+    mat.thickness = 6;
+    m.setMaterial(mat);
+    CHECK(materialSignals == 1);
+    h.commit();
+    // Deshacer devuelve el material anterior
+    REQUIRE(h.canUndo());
+    h.undo();
+    CHECK(m.material() == board::WorkMaterial{});
+    h.redo();
+    CHECK(m.material() == mat);
+
+    // Se guarda con el proyecto
+    QTemporaryDir tmp;
+    const QString path = tmp.path() + "/estandar.adza";
+    REQUIRE(saveProject(path, m, "x"));
+    const auto r = loadProject(path);
+    REQUIRE(r.ok);
+    CHECK(r.mode == board::WorkMode::Standard);
+    CHECK(r.material == mat);
+    // Al abrirlo, el modelo recupera el modo y el material sin quedar modificado
+    ProjectModel m2;
+    int m2Mode = 0;
+    QObject::connect(&m2, &ProjectModel::workModeChanged, [&](board::WorkMode) { ++m2Mode; });
+    m2.reset(r.layers, r.board, r.placement, r.operations, r.sequence, r.calibration, r.mode, r.material);
+    CHECK(m2.isStandardMode());
+    CHECK(m2Mode == 1);
+    CHECK(m2.material() == mat);
+    CHECK_FALSE(m2.isModified());
+    // Un material sin datos (proyectos anteriores) toma los valores por defecto
+    CHECK(materialFromJson(QJsonObject{}) == board::WorkMaterial{});
+}

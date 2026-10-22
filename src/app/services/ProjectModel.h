@@ -8,6 +8,7 @@
 
 #include "board/BoardSetup.h"
 #include "board/Placement.h"
+#include "board/WorkMaterial.h"
 #include "cam/Operation.h"
 #include "calib/Calibration.h"
 
@@ -76,6 +77,7 @@ struct ProjectSnapshot {
     QList<OperationItem> ops;
     SequenceSettings seq;
     calib::ProjectCalibration calib;
+    board::WorkMaterial material;
 };
 
 class ProjectModel : public QObject {
@@ -115,6 +117,14 @@ public:
     bool hasOutline() const;
     bool isFabricated(int index) const;
     QString notFabricatedReason(int index) const;
+
+    // --- Modo de trabajo y material base (modo Sender estándar) ------------
+    /// PCB (capas → operaciones) o Sender estándar (G-code ya generado sobre un material).
+    board::WorkMode workMode() const { return mode_; }
+    void setWorkMode(board::WorkMode m);
+    bool isStandardMode() const { return mode_ == board::WorkMode::Standard; }
+    const board::WorkMaterial &material() const { return material_; }
+    void setMaterial(const board::WorkMaterial &m);
 
     // --- Transformaciones del diseño (no son operaciones) -----------------
     const board::DesignPlacement &placement() const { return placement_; }
@@ -176,7 +186,8 @@ public:
     void restore(const ProjectSnapshot &s);
     void reset(const QList<LayerItem> &layers, const board::BoardSetup &b,
                const board::DesignPlacement &placement = {}, const QList<cam::OperationSpec> &ops = {},
-               const SequenceSettings &settings = {}, const calib::ProjectCalibration &calibration = calib::ProjectCalibration());
+               const SequenceSettings &settings = {}, const calib::ProjectCalibration &calibration = calib::ProjectCalibration(),
+               board::WorkMode mode = board::WorkMode::Pcb, const board::WorkMaterial &material = {});
 
 signals:
     void layersReset();
@@ -187,6 +198,8 @@ signals:
     void operationChanged(int index);  ///< especificación, estado o resultado
     void sequenceSettingsChanged();
     void calibrationChanged();
+    void workModeChanged(board::WorkMode mode);
+    void materialChanged();
     void modifiedChanged(bool modified);
     /// Proyecto nuevo o abierto (el historial de deshacer empieza de cero).
     void documentReset();
@@ -207,6 +220,8 @@ private:
     QList<OperationItem> ops_;
     SequenceSettings seq_;
     calib::ProjectCalibration calib_;
+    board::WorkMode mode_ = board::WorkMode::Pcb;
+    board::WorkMaterial material_;
     bool modified_ = false;
     QString filePath_;
     quint64 revisionBase_ = 1'000'000;   ///< revisiones nuevas al restaurar (los cálculos en curso se descartan)

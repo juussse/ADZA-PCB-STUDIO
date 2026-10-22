@@ -12,6 +12,7 @@ add_library(adza_core STATIC
     board/BoardSetup.h             board/BoardSetup.cpp
     board/Placement.h              board/Placement.cpp
     board/Fiducials.h              board/Fiducials.cpp
+    board/WorkMaterial.h           board/WorkMaterial.cpp
     cam/Toolpath.h                 cam/Toolpath.cpp
     cam/Operation.h                cam/Operations.cpp
     cam/GrblPost.h                 cam/GrblPost.cpp

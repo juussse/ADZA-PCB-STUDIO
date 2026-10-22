@@ -16,6 +16,8 @@
 //   --momento <0..1>          con --pestana 2: instante de la simulación para la captura
 //   --archivo <n>             con --pestana 2: archivo del trabajo (0 = primero)
 //   --seguir                  con --pestana 2: cámara siguiendo la herramienta
+//   --trabajo <pcb|estandar>  modo de trabajo (PCB o Sender estándar)
+//   --velo <0..1>             con --trabajo estandar: momento de la aparición del degradado
 #include "ui/MainWindow.h"
 #include "ui/Theme.h"
 #include "ui/PcbViewer.h"
@@ -24,6 +26,7 @@
 #include "ui/SimulationPage.h"
 #include "ui/SafetyDialogs.h"
 #include "ui/ToolChangeDialog.h"
+#include "ui/Controls.h"
 #include "services/MachineLink.h"
 #include "services/GcodeExport.h"
 
@@ -70,6 +73,10 @@ int main(int argc, char *argv[])
     QCommandLineOption modeOpt(QStringLiteral("modo"), QStringLiteral("Interfaz: simple o experto."), QStringLiteral("modo"));
     cli.addOption(themeOpt);
     cli.addOption(modeOpt);
+    QCommandLineOption workOpt(QStringLiteral("trabajo"), QStringLiteral("Modo de trabajo: pcb o estandar."), QStringLiteral("modo"));
+    QCommandLineOption veilOpt(QStringLiteral("velo"), QStringLiteral("Aparición del degradado (0-1)."), QStringLiteral("f"));
+    cli.addOption(workOpt);
+    cli.addOption(veilOpt);
     cli.addPositionalArgument(QStringLiteral("archivos"), QStringLiteral("Gerber, Excellon o ZIP a importar."));
     cli.process(app);
 
@@ -80,6 +87,13 @@ int main(int argc, char *argv[])
     if (cli.isSet(modeOpt))
         w.setExpertMode(cli.value(modeOpt) != QLatin1String("simple"));
     w.show();
+    if (cli.isSet(workOpt)) {
+        w.setWorkMode(cli.value(workOpt) == QLatin1String("estandar") ? adza::board::WorkMode::Standard
+                                                                     : adza::board::WorkMode::Pcb,
+                      false);
+        if (cli.isSet(veilOpt))
+            w.modeVeil()->setProgress(cli.value(veilOpt).toDouble());
+    }
     const QStringList files = cli.positionalArguments();
 
     if (cli.isSet(shot)) {

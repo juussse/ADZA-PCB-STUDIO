@@ -301,6 +301,24 @@ QJsonObject calibrationToJson(const calib::ProjectCalibration &c)
     };
 }
 
+QJsonObject materialToJson(const board::WorkMaterial &m)
+{
+    return QJsonObject{{"type", board::materialTypeKey(m.type)},
+                       {"width", m.width},
+                       {"height", m.height},
+                       {"thickness", m.thickness}};
+}
+
+board::WorkMaterial materialFromJson(const QJsonObject &o)
+{
+    board::WorkMaterial m;
+    m.type = board::materialTypeFromKey(o.value("type").toString("wood").toUtf8().constData());
+    m.width = o.value("width").toDouble(m.width);
+    m.height = o.value("height").toDouble(m.height);
+    m.thickness = o.value("thickness").toDouble(m.thickness);
+    return m;
+}
+
 calib::ProjectCalibration calibrationFromJson(const QJsonObject &o, const board::BoardSetup &b)
 {
     calib::ProjectCalibration c;
@@ -419,6 +437,8 @@ bool saveProject(const QString &path, const ProjectModel &model, const QString &
         {"schemaVersion", kSchema},
         {"savedAt", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)},
         {"machine", machineName},
+        {"mode", model.isStandardMode() ? "standard" : "pcb"},
+        {"material", materialToJson(model.material())},
         {"board", boardToJson(model.board())},
         {"placement", placementToJson(model.placement())},
         {"operations", ops},
@@ -499,6 +519,9 @@ ProjectLoadResult loadProject(const QString &path)
     if (root.value("schemaVersion").toInt() > kSchema)
         r.messages.append({Severity::Warning, QString(), 0,
                            QStringLiteral("El proyecto se guardó con una versión más reciente; puede faltar información")});
+    r.mode = root.value("mode").toString() == QLatin1String("standard") ? board::WorkMode::Standard : board::WorkMode::Pcb;
+    if (root.contains("material"))
+        r.material = materialFromJson(root.value("material").toObject());
     r.board = boardFromJson(root.value("board").toObject());
     r.placement = placementFromJson(root.value("placement").toObject());
     for (const auto &v : root.value("operations").toArray()) {

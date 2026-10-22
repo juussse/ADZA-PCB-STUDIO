@@ -288,6 +288,24 @@ QList<int> ProjectModel::drawingOrder() const
 // ---------------------------------------------------------------------------
 // Placa y colocación
 // ---------------------------------------------------------------------------
+void ProjectModel::setWorkMode(board::WorkMode m)
+{
+    if (m == mode_)
+        return;
+    mode_ = m;
+    setModified(true);
+    emit workModeChanged(m);
+}
+
+void ProjectModel::setMaterial(const board::WorkMaterial &m)
+{
+    if (m == material_)
+        return;
+    material_ = m;
+    setModified(true);
+    emit materialChanged();
+}
+
 void ProjectModel::setBoard(const board::BoardSetup &b)
 {
     board_ = b;
@@ -613,8 +631,12 @@ void ProjectModel::setModified(bool m)
 
 void ProjectModel::reset(const QList<LayerItem> &layers, const board::BoardSetup &b,
                          const board::DesignPlacement &placement, const QList<cam::OperationSpec> &ops,
-                         const SequenceSettings &settings, const calib::ProjectCalibration &calibration)
+                         const SequenceSettings &settings, const calib::ProjectCalibration &calibration,
+                         board::WorkMode mode, const board::WorkMaterial &material)
 {
+    const bool modeChanged = mode != mode_;
+    mode_ = mode;
+    material_ = material;
     layers_ = layers;
     calib_ = calibration;
     board_ = b;
@@ -631,13 +653,16 @@ void ProjectModel::reset(const QList<LayerItem> &layers, const board::BoardSetup
     emit operationsChanged();
     emit sequenceSettingsChanged();
     emit calibrationChanged();
+    emit materialChanged();
+    if (modeChanged)
+        emit workModeChanged(mode_);
     setModified(false);
     emit documentReset();
 }
 
 ProjectSnapshot ProjectModel::snapshot() const
 {
-    return {layers_, board_, placement_, ops_, seq_, calib_};
+    return {layers_, board_, placement_, ops_, seq_, calib_, material_};
 }
 
 void ProjectModel::restore(const ProjectSnapshot &s)
@@ -647,6 +672,7 @@ void ProjectModel::restore(const ProjectSnapshot &s)
     placement_ = s.placement;
     seq_ = s.seq;
     calib_ = s.calib;
+    material_ = s.material;
     ops_ = s.ops;
     revisionBase_ += 1'000'000;   // por encima de cualquier revisión anterior (incluidas las ediciones)
     quint64 k = 0;
@@ -663,6 +689,7 @@ void ProjectModel::restore(const ProjectSnapshot &s)
     emit operationsChanged();
     emit sequenceSettingsChanged();
     emit calibrationChanged();
+    emit materialChanged();
     setModified(true);
 }
 

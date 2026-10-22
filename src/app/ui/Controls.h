@@ -3,7 +3,9 @@
 //   * JogPad: rejilla de botones para mover X, Y y Z, con el origen (casa) en el centro;
 //   * StepIndicator: pasos numerados de un asistente (hecho / actual / pendiente);
 //   * JobTimeline: línea de tiempo del trabajo, un tramo por archivo, con los
-//     cambios de herramienta y de cara marcados.
+//     cambios de herramienta y de cara marcados;
+//   * GradientVeil: velo de color en degradado sobre la parte superior de la ventana,
+//     que aparece y desaparece de forma progresiva (modo Sender estándar).
 #pragma once
 
 #include <QColor>
@@ -16,6 +18,7 @@
 #include <vector>
 
 class QLabel;
+class QPropertyAnimation;
 class QPushButton;
 class QScrollArea;
 class QToolButton;
@@ -186,6 +189,40 @@ private:
     bool anchored_ = false;
     Qt::Corner anchor_ = Qt::TopRightCorner;
     int margin_ = 12;
+};
+
+/// Velo de color en degradado vertical sobre la parte superior de su ventana: de `color`
+/// arriba a transparente abajo, en una franja de `coverage` de la altura. No recibe el
+/// ratón ni el foco: la interfaz de debajo funciona igual. Al mostrarse, el degradado
+/// baja desde el borde superior mientras gana intensidad; al ocultarse, sube y se apaga.
+class GradientVeil : public QWidget {
+    Q_OBJECT
+    Q_PROPERTY(qreal progress READ progress WRITE setProgress)
+public:
+    explicit GradientVeil(QWidget *window);
+    void setColor(const QColor &c);
+    void setCoverage(double fraction);
+    double coverage() const { return coverage_; }
+    /// Muestra u oculta el velo (con animación, o al instante).
+    void setShown(bool on, bool animated = true);
+    bool isShownTarget() const { return target_; }
+    bool isAnimating() const;
+    qreal progress() const { return progress_; }
+    void setProgress(qreal p);
+    static constexpr int kShowMs = 650, kHideMs = 380;
+
+protected:
+    void paintEvent(QPaintEvent *) override;
+    bool eventFilter(QObject *o, QEvent *e) override;
+
+private:
+    void relayout();
+
+    QColor color_{46, 204, 113, 64};
+    double coverage_ = 1.0 / 6.0;
+    qreal progress_ = 0;
+    bool target_ = false;
+    QPropertyAnimation *anim_;
 };
 
 } // namespace adza::app

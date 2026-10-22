@@ -57,6 +57,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTableWidget>
 #include <QLocale>
@@ -2558,4 +2559,92 @@ TEST_CASE("0.9.11: modo láser: interfaz adaptada, puntero y cambio automático 
     CHECK_FALSE(cnc->laserMode());
     CHECK(label->text() == "Husillo:");
     popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("0.10.0: interruptor PCB / Sender estándar, degradado verde y botones sin redondeo")
+{
+    QTemporaryDir tmp;
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    QApplication::processEvents();
+    auto *m = w.model();
+    auto *veil = w.modeVeil();
+    REQUIRE(veil);
+    auto *opsTab = w.findChild<QPushButton *>("pestana1");
+    auto *gen = w.findChild<QPushButton *>("generarBarra");
+    auto *pcbBtn = w.findChild<QPushButton *>("modoPcb");
+    auto *stdBtn = w.findChild<QPushButton *>("modoSender");
+    REQUIRE(opsTab);
+    REQUIRE(gen);
+    REQUIRE(pcbBtn);
+    REQUIRE(stdBtn);
+    auto *material = w.findChild<QWidget *>("panelMaterial");
+    auto *boardPanel = w.findChild<BoardSetupPanel *>();
+    REQUIRE(material);
+    REQUIRE(boardPanel);
+    // Modo PCB (por defecto): sin velo, con Operaciones y la placa
+    CHECK(m->workMode() == board::WorkMode::Pcb);
+    CHECK(pcbBtn->isChecked());
+    CHECK_FALSE(veil->isVisible());
+    CHECK(opsTab->isVisible());
+    CHECK(gen->isVisible());
+    CHECK(boardPanel->isVisible());
+    CHECK_FALSE(material->isVisible());
+
+    // Al pasar a Sender estándar el degradado aparece poco a poco
+    w.showTab(MainWindow::TabOperations);
+    stdBtn->click();
+    CHECK(m->isStandardMode());
+    CHECK(veil->isVisible());
+    CHECK(veil->isAnimating());
+    CHECK(veil->progress() < 0.5);
+    REQUIRE(QTest_wait([&] { return !veil->isAnimating(); }, 3000));
+    CHECK(veil->progress() == doctest::Approx(1.0));
+    // Cubre la sexta parte superior de la ventana, sin tapar el ratón
+    CHECK(veil->geometry().top() == 0);
+    CHECK(veil->height() == doctest::Approx(w.height() / 6.0).epsilon(0.02));
+    CHECK(veil->width() == w.width());
+    CHECK(veil->testAttribute(Qt::WA_TransparentForMouseEvents));
+    // Sin Operaciones ni Generar; Preparar muestra el material y no la placa
+    REQUIRE(QTest_wait([&] { return !opsTab->isVisible() && !gen->isVisible(); }, 3000));
+    CHECK(w.currentTab() == MainWindow::TabPrepare);
+    CHECK(material->isVisible());
+    CHECK_FALSE(boardPanel->isVisible());
+    // El modo experto no vuelve a mostrar las secciones de PCB
+    w.setExpertMode(false);
+    w.setExpertMode(true);
+    CHECK_FALSE(boardPanel->isVisible());
+    CHECK(material->isVisible());
+    // El panel cambia el material del proyecto y la simulación lo usa
+    auto *type = w.findChild<QComboBox *>("tipoMaterial");
+    auto *thick = w.findChild<QDoubleSpinBox *>("alturaMaterialBase");
+    REQUIRE(type);
+    REQUIRE(thick);
+    type->setCurrentIndex(type->findData(static_cast<int>(board::MaterialType::Metal)));
+    emit type->activated(type->currentIndex());
+    thick->setValue(6.35);
+    CHECK(m->material().type == board::MaterialType::Metal);
+    CHECK(m->material().thickness == doctest::Approx(6.35));
+    CHECK(w.findChild<QLabel *>("sondasMaterial")->text().contains("continuidad"));
+    // La resize de la ventana mantiene la sexta parte
+    w.resize(1200, 720);
+    QApplication::processEvents();
+    CHECK(veil->height() == doctest::Approx(720 / 6.0).epsilon(0.03));
+
+    // De vuelta a PCB: el degradado se apaga y todo vuelve
+    pcbBtn->click();
+    CHECK(veil->isAnimating());
+    REQUIRE(QTest_wait([&] { return !veil->isVisible(); }, 3000));
+    REQUIRE(QTest_wait([&] { return opsTab->isVisible() && gen->isVisible(); }, 3000));
+    CHECK(boardPanel->isVisible());
+    CHECK_FALSE(material->isVisible());
+
+    // Botones sin redondeo
+    theme::apply(*qApp, theme::current());
+    const QString qss = qApp->styleSheet();
+    CHECK(qss.contains(QRegularExpression(QStringLiteral(R"(QPushButton \{[^}]*border-radius: 0;)"))));
+    CHECK(qss.contains(QRegularExpression(QStringLiteral(R"(QToolButton \{[^}]*border-radius: 0;)"))));
+    CHECK_FALSE(qss.contains(QRegularExpression(QStringLiteral(R"(QPushButton \{[^}]*border-radius: [1-9])"))));
+    m->setModified(false);
 }

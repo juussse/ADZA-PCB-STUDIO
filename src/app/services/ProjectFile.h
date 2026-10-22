@@ -19,6 +19,8 @@ struct ProjectLoadResult {
     QList<cam::OperationSpec> operations;
     SequenceSettings sequence;
     calib::ProjectCalibration calibration;
+    board::WorkMode mode = board::WorkMode::Pcb;   ///< proyectos anteriores a la v0.10: PCB
+    board::WorkMaterial material;
     QString machineName;            ///< máquina activa al guardar (informativo)
     QList<ImportMessage> messages;
     bool ok = false;
@@ -37,6 +39,8 @@ QJsonObject placementToJson(const board::DesignPlacement &p);
 board::DesignPlacement placementFromJson(const QJsonObject &o);
 QJsonObject operationToJson(const cam::OperationSpec &s);
 cam::OperationSpec operationFromJson(const QJsonObject &o, QString *error = nullptr);
+QJsonObject materialToJson(const board::WorkMaterial &m);
+board::WorkMaterial materialFromJson(const QJsonObject &o);
 QJsonObject calibrationToJson(const calib::ProjectCalibration &c);
 calib::ProjectCalibration calibrationFromJson(const QJsonObject &o, const board::BoardSetup &b);
 

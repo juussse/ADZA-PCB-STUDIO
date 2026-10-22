@@ -36,6 +36,7 @@ add_library(adza_app_ui STATIC
     ui/MachineProfileDialog.h  ui/MachineProfileDialog.cpp
     ui/CenterFrameTool.h       ui/CenterFrameTool.cpp
     ui/BoardSetupPanel.h       ui/BoardSetupPanel.cpp
+    ui/MaterialPanel.h         ui/MaterialPanel.cpp
     ui/PcbViewer3D.h           ui/PcbViewer3D.cpp
     ui/ViewCube.h              ui/ViewCube.cpp
     ui/Render3D.h              ui/Render3D.cpp

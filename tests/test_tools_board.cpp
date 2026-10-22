@@ -2,6 +2,7 @@
 #include <doctest.h>
 
 #include "board/BoardSetup.h"
+#include "board/WorkMaterial.h"
 #include "machine/MachineProfile.h"
 #include "tools/Tool.h"
 
@@ -145,4 +146,37 @@ TEST_CASE("Material bruto: ajustar al diseño, transformación y validación")
     board::BoardSetup c;
     c.thickness = 0;
     CHECK(errors(validate(c, {}, nullptr)) >= 1);
+}
+
+TEST_CASE("0.10.0: material base del modo Sender estándar: sondas y validación")
+{
+    using namespace adza::board;
+    // Madera, plástico y otros no conducen: solo la sonda 3D; el metal admite las dos
+    CHECK_FALSE(probesFor(MaterialType::Wood).continuity);
+    CHECK(probesFor(MaterialType::Wood).probe3d);
+    CHECK_FALSE(probesFor(MaterialType::Plastic).continuity);
+    CHECK_FALSE(probesFor(MaterialType::Other).continuity);
+    CHECK(probesFor(MaterialType::Metal).continuity);
+    CHECK(probesFor(MaterialType::Metal).probe3d);
+    for (MaterialType t : {MaterialType::Wood, MaterialType::Metal, MaterialType::Plastic, MaterialType::Other})
+        CHECK(materialTypeFromKey(materialTypeKey(t)) == t);
+    CHECK(materialTypeFromKey("desconocido") == MaterialType::Wood);
+
+    const auto m3020 = adza::machine::genmitsu3020ProMaxV2();
+    WorkMaterial m;   // 200 × 150 × 18 mm de madera
+    CHECK(validate(m, &m3020).empty());
+    m.width = 0;
+    CHECK(adza::hasErrors(validate(m, nullptr)));
+    m = WorkMaterial{};
+    m.width = 400;   // más ancho que el recorrido X (300 mm): aviso, no error
+    auto d = validate(m, &m3020);
+    REQUIRE(d.size() == 1);
+    CHECK(d[0].severity == adza::Severity::Warning);
+    m = WorkMaterial{};
+    m.thickness = m3020.travelZ;   // sin sitio para la herramienta
+    CHECK(adza::hasErrors(validate(m, &m3020)));
+    m.thickness = m3020.travelZ * 0.7;   // alto: aviso
+    d = validate(m, &m3020);
+    REQUIRE(d.size() == 1);
+    CHECK(d[0].severity == adza::Severity::Warning);
 }

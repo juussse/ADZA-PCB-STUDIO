@@ -22,6 +22,8 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPropertyAnimation>
+#include <QEasingCurve>
 #include <QPushButton>
 #include <QGraphicsDropShadowEffect>
 #include <QHBoxLayout>
@@ -718,6 +720,106 @@ bool FloatingPanel::eventFilter(QObject *o, QEvent *e)
         break;
     }
     return QFrame::eventFilter(o, e);
+}
+
+// ===========================================================================
+// GradientVeil
+// ===========================================================================
+GradientVeil::GradientVeil(QWidget *window) : QWidget(window)
+{
+    setObjectName(QStringLiteral("veloModo"));
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    setAttribute(Qt::WA_NoSystemBackground);
+    setFocusPolicy(Qt::NoFocus);
+    anim_ = new QPropertyAnimation(this, "progress", this);
+    connect(anim_, &QPropertyAnimation::finished, this, [this] {
+        if (!target_)
+            hide();   // oculto no cuesta nada al repintar lo de debajo
+    });
+    window->installEventFilter(this);
+    hide();
+    relayout();
+}
+
+void GradientVeil::setColor(const QColor &c)
+{
+    color_ = c;
+    update();
+}
+
+void GradientVeil::setCoverage(double fraction)
+{
+    coverage_ = std::clamp(fraction, 0.01, 1.0);
+    relayout();
+}
+
+bool GradientVeil::isAnimating() const
+{
+    return anim_->state() == QAbstractAnimation::Running;
+}
+
+void GradientVeil::setShown(bool on, bool animated)
+{
+    target_ = on;
+    anim_->stop();
+    if (on) {
+        relayout();
+        show();
+        raise();
+    }
+    const qreal end = on ? 1.0 : 0.0;
+    if (!animated || !isVisible()) {
+        setProgress(end);
+        if (!on)
+            hide();
+        return;
+    }
+    anim_->setDuration(on ? kShowMs : kHideMs);
+    anim_->setEasingCurve(on ? QEasingCurve::OutCubic : QEasingCurve::InCubic);
+    anim_->setStartValue(progress_);
+    anim_->setEndValue(end);
+    anim_->start();
+}
+
+void GradientVeil::setProgress(qreal p)
+{
+    progress_ = std::clamp(p, 0.0, 1.0);
+    update();
+}
+
+void GradientVeil::relayout()
+{
+    if (QWidget *w = parentWidget())
+        setGeometry(0, 0, w->width(), std::max(1, static_cast<int>(std::lround(w->height() * coverage_))));
+}
+
+bool GradientVeil::eventFilter(QObject *o, QEvent *e)
+{
+    if (o == parentWidget() && e->type() == QEvent::Resize)
+        relayout();
+    if (o == parentWidget() && e->type() == QEvent::ChildAdded && target_)
+        raise();   // siempre por encima de lo que se añada después
+    return QWidget::eventFilter(o, e);
+}
+
+void GradientVeil::paintEvent(QPaintEvent *)
+{
+    if (progress_ <= 0)
+        return;
+    QPainter p(this);
+    // El degradado baja desde arriba (su largo crece) mientras gana intensidad
+    const double reach = std::max(1.0, height() * progress_);
+    QColor top = color_;
+    top.setAlphaF(color_.alphaF() * progress_);
+    QColor mid = top;
+    mid.setAlphaF(top.alphaF() * 0.45);
+    QColor end = color_;
+    end.setAlpha(0);
+    QLinearGradient g(0, 0, 0, reach);
+    g.setColorAt(0.0, top);
+    g.setColorAt(0.5, mid);
+    g.setColorAt(1.0, end);
+    p.fillRect(QRectF(0, 0, width(), reach), g);
 }
 
 } // namespace adza::app

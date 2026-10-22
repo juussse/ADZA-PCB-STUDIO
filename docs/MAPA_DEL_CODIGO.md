@@ -1,4 +1,4 @@
-# Mapa del código — Adza PCB Studio (v0.9.15)
+# Mapa del código — Adza PCB Studio (v0.10.0)
 
 Este documento dice **dónde está cada archivo, qué hace y dónde tocar** para cambiar
 algo. Está pensado para adaptar el programa a tu gusto sin tener que leerlo entero.
@@ -118,6 +118,7 @@ extensiones dentro del `.cpp` y la función `classify`).
 | Archivo | Qué hace | Tocar para… |
 |---|---|---|
 | `BoardSetup.h/.cpp` | Material bruto (tamaño, espesor, margen, origen), una o dos caras, cara de cobre, eje de volteo; `validate()` contra la máquina. Explica los **sistemas de coordenadas**. | Valores por defecto del material o nuevas comprobaciones. |
+| `WorkMaterial.h/.cpp` | **Modo de trabajo** (`WorkMode`: PCB o Sender estándar) y **material base** del modo estándar (`WorkMaterial`: tipo, ancho, largo, altura; X0 Y0 en la esquina inferior izquierda, Z = 0 en la superficie); `probesFor()` (madera, plástico y otros: solo sonda 3D; metal: continuidad y 3D); `validate()` contra el recorrido de la máquina. | Tipos de material, valores por defecto, qué sondas admite cada tipo. |
 | `Placement.h/.cpp` | Rotación/desplazamiento del diseño y `machiningTransform()` (espejo de la cara inferior + origen en la esquina del material). Contiene el diagrama de la cadena de coordenadas. | Cambiar dónde queda el origen de trabajo (X0 Y0). |
 | `Fiducials.h/.cpp` | Agujeros fiduciales: `suggestFiducials()` (posiciones sugeridas, asimétricas a propósito), diámetros por defecto finos/anchos. | Otra disposición sugerida o diámetros por defecto. |
 
@@ -198,10 +199,10 @@ desviación de unión): da los tiempos para la simulación y la estimación de d
 
 | Archivo | Qué hace | Tocar para… |
 |---|---|---|
-| `MainWindow.h/.cpp` | **Ventana principal**. `buildTopBar` (barra azul con las pestañas Preparar / Operaciones / Simular / Dispositivo y el selector de máquina), `buildPreparePage`, `buildOperationsPage`, `buildRail` (barra lateral), `buildViewerPane`, **`buildMenus`** (Archivo, Edición, Ver… y sus atajos), barra de estado (en el constructor: coordenadas, medida, máquina, CNC y el botón de notificaciones), importar, abrir/guardar, deshacer, tema, modo simple/experto, arrastrar y soltar archivos. | Menús y atajos; orden o nombre de las pestañas (`titles` en `buildTopBar`); qué hay en la barra de estado; tamaño inicial de la ventana. |
+| `MainWindow.h/.cpp` | **Ventana principal**. `buildTopBar` (barra azul con las pestañas Preparar / Operaciones / Simular / Dispositivo y el selector de máquina), `buildPreparePage`, `buildOperationsPage`, `buildRail` (barra lateral), `buildViewerPane`, **`buildMenus`** (Archivo, Edición, Ver… y sus atajos), barra de estado (en el constructor: coordenadas, medida, máquina, CNC y el botón de notificaciones), importar, abrir/guardar, deshacer, tema, modo simple/experto, **modo de trabajo** (`setWorkMode`, `applyWorkMode`: interruptor PCB / Sender estándar, velo verde, secciones de Preparar según el modo con `SideSection::modes` y `refreshSectionVisibility`, animaciones `animateVisible` y `fadeIn`), arrastrar y soltar archivos. | Menús y atajos; orden o nombre de las pestañas (`titles` en `buildTopBar`); qué hay en la barra de estado; tamaño inicial de la ventana. |
 | `Theme.h/.cpp` | **Colores y estilo de toda la aplicación.** `light()` y `dark()` = paletas (tokens `@panel`, `@text`, `@accent`, `@border`…); `styleSheet()` = hoja de estilos QSS con todos los selectores (`QPushButton[rol="primario"]`, `QFrame#notificacion`, `QPushButton[jog="true"]`…). Funciones de color para lo que se dibuja a mano (`viewportBackground()`, `track()`…). `setRole()` y `markExpert()`. | **Cambiar colores, bordes, tamaños de letra, redondeos de cualquier control.** Un color cambiado en `light()`/`dark()` afecta a todo lo que usa ese token. |
 | `Icons.h/.cpp` | Iconos lineales dibujados con trazos tipo SVG (tabla de nombres → trazo en 24×24). | Añadir un icono: una línea en la tabla, p. ej. `{"bell", "M6 16V11…"}`. |
-| `Controls.h/.cpp` | Controles propios: `installWheelGuard()` (la rueda solo cambia un campo si antes se hizo clic; ventanas emergentes que caben en la pantalla), `GeometryShield`, `FitScrollArea`, **`JogPad`** (botones de mover con las casas *home* y *work*), `StepIndicator`, `JobTimeline` (línea de tiempo del trabajo), `FloatingPanel`. | Disposición o tamaño de los botones de mover (`JogPad`); comportamiento de la rueda del ratón. |
+| `Controls.h/.cpp` | Controles propios: `installWheelGuard()` (la rueda solo cambia un campo si antes se hizo clic; ventanas emergentes que caben en la pantalla), `GeometryShield`, `FitScrollArea`, **`JogPad`** (botones de mover con las casas *home* y *work*), `StepIndicator`, `JobTimeline` (línea de tiempo del trabajo), `FloatingPanel`, **`GradientVeil`** (velo en degradado de la parte superior de la ventana, con aparición animada; modo Sender estándar). | Disposición o tamaño de los botones de mover (`JogPad`); comportamiento de la rueda del ratón. |
 | `Notifications.h/.cpp` | **Notificaciones** estilo Qt Creator: tarjetas abajo a la derecha con barra de gravedad. `Notification` (una tarjeta), `NotificationCenter` (la columna), `NotificationBar`. Duración en el constructor de `Notification` (`lifeMs_`: info 6 s, aviso 12 s, error fijo); colores en `severityColor()`; ancho y máximo en `kWidth` y `kMax` (`.h`); agrupación de mensajes en `notifyMessages()`. | Duración, ancho, colores, posición (`place()`), cuántas se ven a la vez. |
 | `MessagesPanel.h/.cpp` | Historial de mensajes (Ver → Historial de mensajes). | Columnas o filtro del historial. |
 | `SafetyDialogs.h/.cpp` | Ventanas de seguridad: `SafetyChecklistDialog` (lista de comprobaciones antes de enviar) y otras confirmaciones modales. `popup::setAutomaticAnswers` para pruebas. | **Textos de la lista de seguridad** y avisos obligatorios. |
@@ -216,6 +217,7 @@ desviación de unión): da los tiempos para la simulación y la estimación de d
 | `ViewCube.h/.cpp` | Cubo de orientación de las vistas 3D (tamaño, transparencia, arrastre). |
 | `LayerPanel.h/.cpp` | Lista de capas: visibilidad, función, color, opacidad. |
 | `BoardSetupPanel.h/.cpp` | Material: tamaño, espesor, margen, una/dos caras. |
+| `MaterialPanel.h/.cpp` | Material base del modo Sender estándar: tipo, tamaño, altura, sondas que admite y validación. |
 | `DesignTransformPanel.h/.cpp` | Rotar/desplazar el diseño sobre el material. |
 | `CenterFrameTool.h/.cpp` | Herramienta para centrar el diseño en el material. |
 
@@ -341,6 +343,9 @@ Ejecutar: en Qt Creator, *Herramientas → Pruebas*, o `ctest` en la carpeta de 
 | Modo láser de GRBL, puntero y husillo en % | `core/machine/MachineProfile.h` (`laserSharesSpindleMax`, `laserPointerS`, `autoLaserMode`, `effectiveLaserMaxS()`), `ui/MachineProfileDialog.cpp`, `ui/CncPage.cpp` → `laserMode()`, `setLaserMode()`, `ensureModeFor()` (lo llaman `beginFile` y `continuePending`), `setLaserPointer()`, `refreshSpindleUi()`, `toggleSpindle()`; `ui/ToolChangeDialog.cpp` → `setLaserPointer`/`setPointer` (se apaga en `done`). |
 | Botón para volver al valor de la herramienta | `ui/OperationEditor.cpp` → `withReset()` y `markDifferent()` (propiedad `valorGuardado`). |
 | Colores de la placa simulada | `ui/SimulationView.cpp` → `cellColor()`. |
+| Modo Sender estándar: color, intensidad y altura del degradado | `ui/Controls.h` → `GradientVeil::color_` (alfa = intensidad), `ui/MainWindow.cpp` → `veil_->setCoverage(1.0 / 6.0)`; duración en `GradientVeil::kShowMs` / `kHideMs`. |
+| Qué secciones de Preparar se ven en cada modo de trabajo | `ui/MainWindow.cpp` → `sections_` (campo `modes`) en `buildPreparePage`. |
+| Redondeo de los botones | `ui/Theme.cpp` → reglas `QPushButton` y `QToolButton` (`border-radius: 0`). |
 | Tamaño/transparencia del cubo 3D | `ui/ViewCube.cpp` (opacidad) y `SimulationView::cubeArea()` (tamaño). |
 | Rueda del ratón en campos numéricos | `ui/Controls.cpp` → `installWheelGuard()` (clase `WheelGuard`). |
 | Versión del programa | `CMakeLists.txt` (raíz) → `project(... VERSION x.y.z ...)`. |

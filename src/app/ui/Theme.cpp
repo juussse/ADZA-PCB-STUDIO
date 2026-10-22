@@ -114,11 +114,11 @@ QPushButton[rol="barra"] { background: @topButton; color: @topText; border: 1px 
 QPushButton[rol="barra"]:hover { background: @topHover; border-color: @tabLine; }
 QPushButton[rol="barra"]:checked { background: @topText; color: @top; border-color: @topText; }
 QPushButton[rol="barra"]:disabled { color: @topMuted; background: @top; }
-QToolButton#recuperarMapas { background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 4px; }
+QToolButton#recuperarMapas { background: transparent; border: 1px solid transparent; border-radius: 0; padding: 4px; }
 QToolButton#recuperarMapas:hover { background: @topHover; border-color: @topBorder; }
 QToolButton#recuperarMapas::menu-indicator { image: none; width: 0; }
 
-QPushButton { background: @panel; border: 1px solid @border2; border-radius: 6px; padding: 6px 14px; color: @text; }
+QPushButton { background: @panel; border: 1px solid @border2; border-radius: 0; padding: 6px 14px; color: @text; }
 QPushButton:hover { border-color: @sel; }
 QPushButton:pressed { background: @selLight; }
 QPushButton:checked { background: @selLight; border-color: @primary; color: @primaryText; font-weight: 600; }
@@ -145,7 +145,7 @@ QWidget#cabeceraFlotante { background: @header; border: none; border-bottom: 1px
 QLabel#tituloFlotante { font-weight: 700; }
 QFrame#ventanaFlotante QScrollArea > QWidget > QWidget { background: @panel; }
 QWidget#rielLateral { background: #16274A; }
-QToolButton[riel="true"] { color: @topMuted; border: none; border-radius: 8px; padding: 7px 2px; font-size: 8pt;
+QToolButton[riel="true"] { color: @topMuted; border: none; border-radius: 0; padding: 7px 2px; font-size: 8pt;
     font-weight: 600; min-width: 62px; }
 QToolButton[riel="true"]:hover { background: @topHover; color: @topText; }
 QToolButton[riel="true"]:checked { background: @sel; color: #FFFFFF; }
@@ -174,7 +174,7 @@ QFrame#notificacion QLabel#tituloNotificacion { font-weight: 700; font-size: 8.5
 QFrame#notificacion QLabel#lineaNotificacion { color: @muted; font-size: 8pt; }
 QFrame#notificacion QLabel#detalleNotificacion { font-size: 8pt; }
 QToolButton#botonNotificaciones { border: none; padding: 0 6px; font-size: 8.5pt; }
-QToolButton#botonNotificaciones:hover { background: @selLight; border-radius: 4px; }
+QToolButton#botonNotificaciones:hover { background: @selLight; border-radius: 0; }
 QDoubleSpinBox[valorDistinto="true"] { color: #D9901A; font-weight: 700; }
 QPushButton[compacto="true"] { padding: 3px 8px; font-size: 8.5pt; min-height: 0; }
 QWidget#panelOperacion { background: @panel; border-left: 1px solid @border; }
@@ -208,10 +208,10 @@ QScrollArea { border: none; background: transparent; }
 QScrollArea > QWidget > QWidget { background: transparent; }
 QWidget#barraLateral { background: @ground; }
 QToolBar { background: @panel; border: none; border-bottom: 1px solid @border; spacing: 4px; padding: 4px; }
-QToolButton { border: 1px solid transparent; border-radius: 5px; padding: 4px 10px; color: @text; background: transparent; }
+QToolButton { border: 1px solid transparent; border-radius: 0; padding: 4px 10px; color: @text; background: transparent; }
 QToolButton:hover { background: @selLight; }
 QToolButton:checked { background: @selLight; border-color: @sel; color: @primaryText; font-weight: 600; }
-QToolButton[restaurar="true"] { padding: 2px; border-radius: 4px; }
+QToolButton[restaurar="true"] { padding: 2px; border-radius: 0; }
 QToolButton[rol="primario"] { background: @primary; border: 1px solid @primary; color: #FFFFFF; font-weight: 600; padding: 5px 12px; }
 QToolButton[rol="primario"]:hover { background: @primaryHover; border-color: @primaryHover; }
 QStatusBar { background: @panel; border-top: 1px solid @border; color: @muted; }

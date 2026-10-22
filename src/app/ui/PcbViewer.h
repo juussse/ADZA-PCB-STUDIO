@@ -87,6 +87,8 @@ private:
     void drawGrid(QPainter &p);
     void drawMachineArea(QPainter &p);
     void drawStock(QPainter &p);
+    /// Modo Sender estándar: el material base con su origen y sus medidas.
+    void drawWorkMaterial(QPainter &p);
     double mirror() const { return side_ == ViewSide::Bottom ? -1.0 : 1.0; }
     void drawMeasurement(QPainter &p);
     void drawOverlay(QPainter &p);

@@ -27,6 +27,18 @@ const QColor kGridMajor(255, 255, 255, 34);
 const QColor kAxisX(220, 80, 80, 170);
 const QColor kAxisY(80, 200, 120, 170);
 const QColor kMachine(120, 170, 255);
+
+/// Color del material base según su tipo (modo Sender estándar).
+QColor materialColor(board::MaterialType t)
+{
+    switch (t) {
+    case board::MaterialType::Wood: return QColor(196, 150, 96);
+    case board::MaterialType::Metal: return QColor(170, 178, 190);
+    case board::MaterialType::Plastic: return QColor(120, 176, 210);
+    case board::MaterialType::Other: break;
+    }
+    return QColor(160, 160, 160);
+}
 const QColor kMeasure(255, 220, 90);
 
 QString mm(double v, int dec = 3) { return QString::number(v, 'f', dec); }
@@ -68,6 +80,11 @@ PcbViewer::PcbViewer(ProjectModel *model, QWidget *parent)
     connect(model_, &ProjectModel::operationsChanged, this, [this] { invalidateScene(); });
     connect(model_, &ProjectModel::operationChanged, this, [this](int) { invalidateScene(); });
     connect(model_, &ProjectModel::calibrationChanged, this, [this] { update(); });   // posiciones de los fiduciales
+    connect(model_, &ProjectModel::workModeChanged, this, [this] { fitToContent(); });
+    connect(model_, &ProjectModel::materialChanged, this, [this] {
+        if (model_->isStandardMode())
+            update();
+    });
 }
 
 PcbViewer::~PcbViewer()
@@ -559,6 +576,8 @@ QPointF PcbViewer::toWorld(const QPointF &s) const
 void PcbViewer::fitToContent()
 {
     QRectF r = model_->visibleBounds();
+    if (model_->isStandardMode())
+        r = QRectF(0, 0, model_->material().width, model_->material().height);
     if (r.isNull() || r.width() <= 0 || r.height() <= 0) {
         r = model_->allBounds();
     }
@@ -609,13 +628,22 @@ void PcbViewer::paintEvent(QPaintEvent *)
         const QColor machineFill(kMachine.red(), kMachine.green(), kMachine.blue(), 10);
         const QColor stockFill(150, 120, 60, 30);
         const auto &b = model_->board();
+        const bool standard = model_->isStandardMode();
         QRectF ma;
         if (showMachineArea_ && hasMachine_) {
-            const QPointF o = b.stockDefined ? QPointF(b.stockOrigin.x, b.stockOrigin.y) : QPointF(0, 0);
+            const QPointF o = !standard && b.stockDefined ? QPointF(b.stockOrigin.x, b.stockOrigin.y) : QPointF(0, 0);
             ma = worldToScreen().mapRect(QRectF(o.x(), o.y(), machine_.travelX, machine_.travelY));
             p.fillRect(ma, over(bg, machineFill));
         }
-        if (b.stockDefined) {
+        if (standard) {
+            const auto &m = model_->material();
+            QColor fill = materialColor(m.type);
+            fill.setAlpha(105);
+            const QRectF st = worldToScreen().mapRect(QRectF(0, 0, m.width, m.height));
+            p.fillRect(st, over(bg, fill));
+            if (!ma.isNull())
+                p.fillRect(st.intersected(ma), over(over(bg, machineFill), fill));
+        } else if (b.stockDefined) {
             const QRectF st = worldToScreen().mapRect(QRectF(b.stockOrigin.x, b.stockOrigin.y, b.stockWidth, b.stockHeight));
             p.fillRect(st, over(bg, stockFill));
             if (!ma.isNull())
@@ -629,6 +657,13 @@ void PcbViewer::paintEvent(QPaintEvent *)
     if (showMachineArea_ && hasMachine_)
         drawMachineArea(p);
     p.setRenderHint(QPainter::Antialiasing, true);
+    if (model_->isStandardMode()) {
+        // Sin capas ni operaciones de PCB: solo el material base
+        drawWorkMaterial(p);
+        drawMeasurement(p);
+        everPainted_ = true;
+        return;
+    }
     drawStock(p);
     // Capas y trayectorias: mosaicos (ver ViewerTiles.h)
     if (sceneDirty_)
@@ -744,7 +779,8 @@ void PcbViewer::drawMachineArea(QPainter &p)
     // Referencia: si hay material definido, el área útil se dibuja desde el
     // origen de trabajo (suponiendo que coincide con el origen de la máquina).
     const auto &b = model_->board();
-    const QPointF o = b.stockDefined ? QPointF(b.stockOrigin.x, b.stockOrigin.y) : QPointF(0, 0);
+    const bool fromWork = b.stockDefined || model_->isStandardMode();
+    const QPointF o = b.stockDefined && !model_->isStandardMode() ? QPointF(b.stockOrigin.x, b.stockOrigin.y) : QPointF(0, 0);
     const QRectF area(o.x(), o.y(), machine_.travelX, machine_.travelY);
     const QRectF s = worldToScreen().mapRect(area);
     QPen pen(kMachine, 1.2, Qt::DashLine);
@@ -758,8 +794,31 @@ void PcbViewer::drawMachineArea(QPainter &p)
                    .arg(machine_.travelX)
                    .arg(machine_.travelY)
                    .arg(QString::fromStdString(machine_.name),
-                        b.stockDefined ? QStringLiteral("desde el origen de trabajo")
-                                       : QStringLiteral("desde el origen de los archivos")));
+                        fromWork ? QStringLiteral("desde el origen de trabajo")
+                                 : QStringLiteral("desde el origen de los archivos")));
+}
+
+void PcbViewer::drawWorkMaterial(QPainter &p)
+{
+    const auto &m = model_->material();
+    const QRectF s = worldToScreen().mapRect(QRectF(0, 0, m.width, m.height));
+    p.setPen(QPen(materialColor(m.type).lighter(115), 1.4));
+    p.setBrush(Qt::NoBrush);   // el fondo ya se pintó (paintEvent)
+    p.drawRect(s);
+    // Origen de trabajo: esquina inferior izquierda del material, Z = 0 en su superficie
+    const QPointF o = worldToScreen().map(QPointF(0, 0));
+    p.setPen(QPen(QColor(255, 255, 255, 220), 1.6));
+    p.drawEllipse(o, 6, 6);
+    p.drawLine(o + QPointF(-10, 0), o + QPointF(10, 0));
+    p.drawLine(o + QPointF(0, -10), o + QPointF(0, 10));
+    p.drawText(o + QPointF(mirror() > 0 ? 10 : -170, 18), QStringLiteral("X0 Y0 · Z0 en la superficie"));
+    p.setPen(materialColor(m.type).lighter(130));
+    p.drawText(QRectF(s.left(), s.top() - 22, std::max(320.0, s.width()), 18), Qt::AlignLeft | Qt::AlignBottom,
+               QStringLiteral("%1 · %2 × %3 mm · altura %4 mm")
+                   .arg(QString::fromUtf8(board::materialTypeName(m.type)))
+                   .arg(m.width, 0, 'f', 1)
+                   .arg(m.height, 0, 'f', 1)
+                   .arg(m.thickness, 0, 'f', 2));
 }
 
 void PcbViewer::drawStock(QPainter &p)

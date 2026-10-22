@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "board/WorkMaterial.h"
 #include "machine/MachineProfile.h"
 #include "services/ImportService.h"
 
@@ -32,6 +33,8 @@ class BoardSetupPanel;
 class CalibrationPage;
 class CncPage;
 class DesignTransformPanel;
+class GradientVeil;
+class MaterialPanel;
 class FloatingPanel;
 class OperationsPage;
 class SimulationPage;
@@ -61,6 +64,12 @@ public:
     /// Modo simple (solo lo esencial) o experto (todos los ajustes).
     void setExpertMode(bool expert);
     bool isExpertMode() const { return expert_; }
+    /// Modo de trabajo: PCB o Sender estándar (G-code ya generado sobre un material base).
+    /// Se guarda con el proyecto. Al cambiarlo, la interfaz se adapta con una transición.
+    void setWorkMode(board::WorkMode m, bool animated = true);
+    board::WorkMode workMode() const;
+    /// Velo verde de la parte superior (modo Sender estándar).
+    GradientVeil *modeVeil() const { return veil_; }
     void setThemeMode(bool dark);
     /// «Enviar a la CNC…»: prepara el trabajo y abre el diálogo de envío.
     void openSendDialog();
@@ -112,6 +121,10 @@ private:
     QWidget *buildPreparePage();
     QWidget *buildViewerPane();
     QWidget *buildRail();
+    /// Adapta la interfaz al modo de trabajo del proyecto.
+    void applyWorkMode(bool animated);
+    /// Secciones de Preparar visibles según el modo de trabajo y el modo experto.
+    void refreshSectionVisibility();
     void returnFloatingSection();
     void updateViewMenuText();
     QWidget *buildPlaceholder(const QString &title, const QString &stage, const QString &body);
@@ -141,13 +154,20 @@ private:
     QList<QPushButton *> tabButtons_;
     QLabel *projectLabel_ = nullptr;
     QPushButton *btnSimple_ = nullptr, *btnExpert_ = nullptr;
+    QPushButton *btnPcb_ = nullptr, *btnStandard_ = nullptr;
+    QPushButton *btnGenerate_ = nullptr;
+    QToolButton *railImport_ = nullptr;
+    GradientVeil *veil_ = nullptr;
+    bool animateMode_ = true;
     QAction *actDark_ = nullptr;
     // Preparar: panel lateral, riel y ventana flotante
     struct SideSection {
-        QString key, title, icon;
+        QString key, title, icon, shortName;
         QWidget *widget = nullptr;
+        int modes = kBothModes;     ///< modos de trabajo en los que se muestra
         QToolButton *railButton = nullptr;
     };
+    static constexpr int kPcbMode = 1, kStandardMode = 2, kBothModes = 3;
     QList<SideSection> sections_;
     QVBoxLayout *sideLayout_ = nullptr;
     QStackedWidget *sideStack_ = nullptr;
@@ -162,6 +182,7 @@ private:
     PcbViewer3D *viewer3d_;
     QStackedWidget *viewStack_;
     BoardSetupPanel *boardPanel_;
+    MaterialPanel *materialPanel_;
     std::unique_ptr<ToolLibraryStore> toolStore_;
     QTreeWidget *toolSummary_ = nullptr;
     OperationsPage *opsPage_ = nullptr;
