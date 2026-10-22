@@ -1,4 +1,4 @@
-# Mapa del código — Adza PCB Studio (v0.10.2)
+# Mapa del código — Adza PCB Studio (v0.10.3)
 
 Este documento dice **dónde está cada archivo, qué hace y dónde tocar** para cambiar
 algo. Está pensado para adaptar el programa a tu gusto sin tener que leerlo entero.
@@ -358,6 +358,7 @@ Ejecutar: en Qt Creator, *Herramientas → Pruebas*, o `ctest` en la carpeta de 
 | Colores de la placa simulada | `ui/SimulationView.cpp` → `cellColor()`. |
 | Modo Sender estándar: color, intensidad y altura del degradado | `ui/Controls.h` → `GradientVeil::color_` (alfa = intensidad), `ui/MainWindow.cpp` → `veil_->setCoverage(1.0 / 6.0)`; duración en `GradientVeil::kShowMs` / `kHideMs`. |
 | Qué secciones de Preparar se ven en cada modo de trabajo | `ui/MainWindow.cpp` → `sections_` (campo `modes`) en `buildPreparePage`. |
+| Modo estándar: calibración sobre el material (placa de trabajo, sondas según el material, mapa ajustado al programa) | `services/ProjectModel.cpp` → `workBoard()` (la usan Calibración, Dispositivo, Enviar y los avisos); `ui/CalibrationPage.cpp` → `applyWorkMode()`, `onWorkAreaChanged()`, `syncProbes()` (desactiva la de continuidad si el material no conduce, con `board::probesFor()`), `fitHeightMapToPcb()` (en modo estándar, lo que corta el programa) y `resetSimulatedBoard()`. |
 | Modo estándar: de los programas al trabajo (validación, M6, archivos para Simular y Dispositivo) | `services/GcodeExport.cpp` → `buildStandardJob()` (lo usa `buildGcode()` en modo estándar; aplica `ProjectModel::jobTransform()` alrededor del centro de lo que cortan los programas); `ui/MainWindow.cpp` → `refreshStandardJob()`, `importGcode()`; los programas se guardan en `services/ProjectModel` (`gcodePrograms`) y en el `.adza` (`gcode/…`). |
 | Redondeo de los botones | `ui/Theme.cpp` → reglas `QPushButton` y `QToolButton` (`border-radius: 0`). |
 | Tamaño/transparencia del cubo 3D | `ui/ViewCube.cpp` (opacidad) y `SimulationView::cubeArea()` (tamaño). |

@@ -112,7 +112,7 @@ void FiducialEditor::refresh()
         msgs << QStringLiteral("<span style='color:#b9770e'>Los fiduciales anchos deben medir al menos %1 mm para que "
                                "entre la bola de la sonda.</span>")
                     .arg(QLocale().toString(board::kWideFiducialMin, 'f', 1));
-    const auto &b = model_->board();
+    const auto &b = model_->workBoard();
     for (size_t i = 0; i < f.positions.size(); ++i) {
         const auto &p = f.positions[i];
         if (b.stockDefined
@@ -129,7 +129,7 @@ void FiducialEditor::refresh()
 void FiducialEditor::suggest()
 {
     auto f = model_->calibration().fiducials;
-    f.positions = board::suggestFiducials(model_->board(), count_->value(), f.diameter);
+    f.positions = board::suggestFiducials(model_->workBoard(), count_->value(), f.diameter);
     updating_ = true;
     model_->defineFiducials(f);
     updating_ = false;
@@ -142,7 +142,7 @@ void FiducialEditor::setKind(int index)
     f.kind = index == 0 ? board::FiducialKind::Fine : board::FiducialKind::Wide;
     f.diameter = board::defaultFiducialDiameter(f.kind);
     if (f.positions.empty())
-        f.positions = board::suggestFiducials(model_->board(), count_->value(), f.diameter);
+        f.positions = board::suggestFiducials(model_->workBoard(), count_->value(), f.diameter);
     updating_ = true;
     model_->defineFiducials(f);
     updating_ = false;

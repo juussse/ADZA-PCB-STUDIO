@@ -351,6 +351,23 @@ void ProjectModel::setJobTransform(const gcode::JobTransform &t)
     emit jobTransformChanged();
 }
 
+board::BoardSetup ProjectModel::workBoard() const
+{
+    if (!isStandardMode())
+        return board_;
+    board::BoardSetup b;
+    b.sides = board::Sides::Single;
+    b.singleSidedCopper = board::CopperSide::Top;
+    b.stockWidth = material_.width;
+    b.stockHeight = material_.height;
+    b.stockOrigin = geo::Point(0, 0);
+    b.stockDefined = true;
+    b.thickness = material_.thickness;
+    b.copperThickness = 0;
+    b.margin = 0;
+    return b;
+}
+
 void ProjectModel::setBoard(const board::BoardSetup &b)
 {
     board_ = b;

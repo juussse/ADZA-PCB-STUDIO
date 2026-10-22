@@ -66,7 +66,7 @@ void FlipDiagram::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
-    const auto &b = model_->board();
+    const auto &b = model_->workBoard();
     const auto &f = model_->calibration().fiducials;
     const double W = std::max(1.0, b.stockWidth), H = std::max(1.0, b.stockHeight);
     const double gap = 70, margin = 14;
@@ -146,7 +146,7 @@ FlipDialog::FlipDialog(ProjectModel *model, CalibrationPage *calib, MachineLink 
     setWindowTitle(QStringLiteral("Voltear la placa (doble cara)"));
     resize(920, 860);
     auto *v = new QVBoxLayout(this);
-    const auto &b = model_->board();
+    const auto &b = model_->workBoard();
     auto *head = new QLabel(QStringLiteral(
         "<b>La cara superior está terminada.</b> Antes de seguir con la cara inferior hay que voltear la placa y "
         "volver a encontrar los fiduciales desde abajo."));
@@ -361,13 +361,13 @@ FlipDialog::FlipDialog(ProjectModel *model, CalibrationPage *calib, MachineLink 
 calib::FlipCheck FlipDialog::check() const
 {
     const auto &c = model_->calibration();
-    return calib::checkFlip(c.fiducials, model_->board(), c.side(MachiningSide::Bottom).fiducials);
+    return calib::checkFlip(c.fiducials, model_->workBoard(), c.side(MachiningSide::Bottom).fiducials);
 }
 
 void FlipDialog::refresh()
 {
     const auto &c = model_->calibration();
-    const auto nominal = calib::nominalFiducials(c.fiducials, model_->board(), MachiningSide::Bottom);
+    const auto nominal = calib::nominalFiducials(c.fiducials, model_->workBoard(), MachiningSide::Bottom);
     const auto &meas = c.side(MachiningSide::Bottom).fiducials;
     const calib::FlipCheck chk = check();
     const bool fixedEarly = fixed_->isChecked();

@@ -173,7 +173,7 @@ std::vector<calib::Notice> calibrationNotices(const cam::PostResult &r, const Pr
     auto out = calib::correctionNotices(model.calibration(), jobAreas(r));
     // Doble cara (Etapa H): fiduciales taladrados desde arriba antes del volteo, alineación, patrón
     calib::DoubleSidePlan p;
-    p.doubleSided = model.board().sides == board::Sides::Double;
+    p.doubleSided = model.workBoard().sides == board::Sides::Double;
     p.fiducialCount = static_cast<int>(model.calibration().fiducials.positions.size());
     p.align = model.calibration().settings.align;
     p.shareAlignment = model.calibration().settings.shareAlignment;
@@ -191,7 +191,7 @@ std::vector<calib::Notice> calibrationNotices(const cam::PostResult &r, const Pr
     }
     p.fiducialsDrilledFromTop = fiducialTop >= 0;
     p.fiducialsBeforeFlip = fiducialTop < 0 || firstBottom < 0 || fiducialTop < firstBottom;
-    const auto ds = calib::doubleSideNotices(p, model.calibration().fiducials, model.board());
+    const auto ds = calib::doubleSideNotices(p, model.calibration().fiducials, model.workBoard());
     out.insert(out.end(), ds.begin(), ds.end());
     return out;
 }

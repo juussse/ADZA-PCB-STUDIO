@@ -121,6 +121,10 @@ public:
     // --- Placa --------------------------------------------------------------
     const board::BoardSetup &board() const { return board_; }
     void setBoard(const board::BoardSetup &b);
+    /// Placa sobre la que se calibra, se simula y se envía: en modo PCB la del proyecto; en
+    /// modo Sender estándar, una equivalente al material base (una cara, la superior; X0 Y0
+    /// en su esquina inferior izquierda; espesor = altura del material; sin cobre).
+    board::BoardSetup workBoard() const;
     /// Caja del diseño (colocado): la del contorno de placa (línea central)
     /// si existe; si no, la de todas las capas.
     QRectF designBounds() const;

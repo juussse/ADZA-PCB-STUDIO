@@ -1241,7 +1241,7 @@ void CncPage::setSimulationSpeed(double f)
 
 void CncPage::pushJobToView()
 {
-    const auto &bd = model_->board();
+    const auto &bd = model_->workBoard();
     SimBoard b;
     b.width = bd.stockWidth;
     b.height = bd.stockHeight;
@@ -1466,7 +1466,7 @@ bool CncPage::laserRefHoleWork(board::MachiningSide side, double &x, double &y) 
     for (const auto &op : model_->operations()) {
         if (!op.spec.enabled || op.spec.type != cam::OperationType::LaserRefHole)
             continue;
-        const auto &b = model_->board();
+        const auto &b = model_->workBoard();
         geo::Point p = board::machiningTransform(b, side).apply(cam::laserRefHolePosition(op.spec, b));
         // El agujero se taladró con el G-code corregido: su posición real lleva la alineación
         const auto &cal = model_->calibration();
@@ -1599,7 +1599,7 @@ void CncPage::continuePending()
                 model_->setSideCalibration(side, sc);
             }
             pendingLaserFresh_ = false;
-            const auto &b = model_->board();
+            const auto &b = model_->workBoard();
             const calib::EdgeResult prev = model_->calibration().side(side).laserEdges;
             dlg.setLaserEdges(b.stockWidth, b.stockHeight, nf.tool.tipDiameter,
                               [this, side](const calib::EdgeResult &r) {

@@ -189,6 +189,14 @@ private:
 
     StepIndicator *steps_ = nullptr;
     QTabWidget *methods_ = nullptr;
+    QPushButton *fitPcbButton_ = nullptr;   ///< «Ajustar a espacio PCB» / «Ajustar al programa»
+    QLabel *edgesNote_ = nullptr;
+    QLabel *heightNote_ = nullptr;
+    int fiducialTab_ = -1;
+    /// Modo Sender estándar: sin fiduciales, «material» en lugar de «placa», sondas según el material.
+    void applyWorkMode();
+    /// La placa de trabajo cambió (placa del proyecto o material base): zonas y máquina simulada.
+    void onWorkAreaChanged();
     bool zZero_ = false;          ///< se fijó el cero Z con la sonda en esta sesión
     QComboBox *probe_;
     QLabel *sideLabel_ = nullptr;

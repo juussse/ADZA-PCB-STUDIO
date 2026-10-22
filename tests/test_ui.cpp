@@ -2788,3 +2788,75 @@ TEST_CASE("0.10.2: colocar el programa en el material desde Preparar y recuperar
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }
+
+TEST_CASE("0.10.3: calibración del material en modo estándar: sondas según el material, bordes, mapa y correcciones")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 120;
+    mat.height = 80;
+    mat.thickness = 12;
+    m->setMaterial(mat);
+    QFile f(tmp.path() + "/hueco.nc");
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write("G90 G21\nS9000 M3\nG0 X30 Y20\nG0 Z5\nG1 Z-2 F300\nG1 X90 F800\nG1 Y60\nG1 X30\nG1 Y20\nG0 Z15\nM30\n");
+    f.close();
+    w.importGcode({f.fileName()});
+    auto *cal = w.calibrationPage();
+    auto *cnc = w.cncPage();
+    // La placa de trabajo es el material: una cara (la superior), origen en su esquina
+    const auto wb = m->workBoard();
+    CHECK(wb.stockWidth == doctest::Approx(120));
+    CHECK(wb.stockHeight == doctest::Approx(80));
+    CHECK(wb.thickness == doctest::Approx(12));
+    CHECK(w.findChild<QDoubleSpinBox *>("anchoBordes")->value() == doctest::Approx(120));
+    CHECK(w.findChild<QDoubleSpinBox *>("altoBordes")->value() == doctest::Approx(80));
+
+    // Madera: la sonda de continuidad no detecta nada, no se puede usar
+    cal->selectProbe(0);
+    popup::lastMessages().clear();
+    CHECK_FALSE(cal->measureHeightMap());
+    CHECK(popup::lastMessages().join("\n").contains("Elija una sonda"));
+    cal->selectProbe(1);   // sonda 3D
+
+    // Bordes del material: el real está desplazado y girado 0,5° (máquina simulada)
+    REQUIRE(cal->measureEdges());
+    const auto &ed = m->calibration().side(board::MachiningSide::Top).edges;
+    REQUIRE(ed.measured);
+    CHECK(ed.angleDeg == doctest::Approx(0.5).epsilon(0.02));
+
+    // Mapa de alturas ajustado a lo que corta el programa, medido con la sonda 3D
+    REQUIRE(cal->fitHeightMapToPcb());
+    {
+        const auto g = cal->heightMapGrid();
+        CHECK(g.x0 > 25);
+        CHECK(g.x1 < 95);
+        CHECK(g.y0 > 15);
+        CHECK(g.y1 < 65);
+    }
+    REQUIRE(cal->measureHeightMap());
+    const auto &hm = m->calibration().side(board::MachiningSide::Top).heightMap;
+    REQUIRE(hm.measured());
+    CHECK(hm.maxZ() - hm.minZ() > 0.005);   // el material simulado no es plano
+
+    // Dispositivo: el programa se envía con las correcciones (mapa y alineación de los bordes)
+    cnc->setHeightMapEnabled(true);
+    REQUIRE(cnc->loadProjectJob());
+    const QString text = QString::fromStdString(cnc->sender()->file(0).text);
+    CHECK(text.contains("ADZA CORRECCIONES APLICADAS"));
+
+    // Metal: también vale la sonda de continuidad (el material conduce)
+    mat.type = board::MaterialType::Metal;
+    m->setMaterial(mat);
+    cal->selectProbe(0);
+    REQUIRE(cal->measureHeightMap());
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}

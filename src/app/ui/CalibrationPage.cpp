@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "CalibrationPage.h"
+#include "services/GcodeExport.h"
+#include "gcode/Transform.h"
 #include "Controls.h"
 #include "Icons.h"
 
@@ -33,6 +35,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QVBoxLayout>
@@ -122,17 +125,13 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
     auto *tabs = new QTabWidget;
     methods_ = tabs;
     tabs->setObjectName(QStringLiteral("metodosCalibracion"));
-    const double W = model_->board().stockWidth, H = model_->board().stockHeight;
+    const double W = model_->workBoard().stockWidth, H = model_->workBoard().stockHeight;
     // Mapa de alturas
     {
         auto *w = new QWidget;
         auto *v = new QVBoxLayout(w);
-        v->addWidget(note(QStringLiteral(
-            "La sonda toca el cobre en una rejilla de puntos y se guarda la altura de cada uno. Primero mide el "
-            "<b>punto de referencia</b> (por defecto, el centro de la placa): con la sonda de <b>continuidad</b> la "
-            "propia herramienta es la sonda y el cero Z se fija ahí; con la <b>3D</b>, fije después el cero Z de la "
-            "herramienta en ese punto.<br>"
-            "La corrección se activa en la pestaña <b>Correcciones</b>.")));
+        heightNote_ = note(QString());
+        v->addWidget(heightNote_);
         auto *f = new QFormLayout;
         // Zona por su centro y su tamaño (6 mm dentro del borde: fuera de los fiduciales
         // sugeridos). Así, para dejar fuera las orillas, basta reducir el ancho o el alto.
@@ -243,6 +242,7 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         connect(hView_, &QComboBox::currentIndexChanged, this, [this] { emit overlayChanged(); });
         connect(hExag_, &QDoubleSpinBox::valueChanged, this, [this] { emit overlayChanged(); });
         auto *bArea = new QPushButton(QStringLiteral("Ajustar a espacio PCB"));
+        fitPcbButton_ = bArea;
         bArea->setObjectName(QStringLiteral("ajustarMapaPcb"));
         bArea->setToolTip(QStringLiteral("La zona cubre solo la placa final: el G-code del contorneado (el mayor de la "
                                          "placa), sin los fiduciales ni el corte del área de trabajo"));
@@ -267,6 +267,7 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         v->addStretch();
         tabs->addTab(w, QStringLiteral("Mapa de alturas"));
     }
+    fiducialTab_ = tabs->count();   // la siguiente
     // Fiduciales
     {
         auto *w = new QWidget;
@@ -334,12 +335,13 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
     {
         auto *w = new QWidget;
         auto *v = new QVBoxLayout(w);
-        v->addWidget(note(QStringLiteral(
+        edgesNote_ = note(QStringLiteral(
             "Sin fiduciales: la sonda 3D busca el <b>borde superior</b> y el <b>derecho</b> de la placa (sondea en Z "
             "avanzando hasta que ya no hay placa, baja junto al canto y lo toca en horizontal) en varios puntos, por el "
             "centro de cada borde y lejos de las esquinas (sujeciones). Con las dos rectas calcula el giro, la esquina y el "
             "centro. Supone una placa rectangular de las medidas indicadas. Con «Medir los cuatro bordes» mide también el "
-            "inferior y el izquierdo y centra el diseño entre los bordes opuestos (más preciso en doble cara).")));
+            "inferior y el izquierdo y centra el diseño entre los bordes opuestos (más preciso en doble cara)."));
+        v->addWidget(edgesNote_);
         auto *f = new QFormLayout;
         eX_ = spin(-500, 500, 0, 2);
         eY_ = spin(-500, 500, 0, 2);
@@ -438,22 +440,18 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         if (!updating_)
             refresh();
     });
-    connect(model_, &ProjectModel::boardChanged, this, [this] {
-        const auto &b = model_->board();
-        if (refCentered_)
-            setReferenceCenter();
-        eW_->setValue(b.stockWidth);
-        eH_->setValue(b.stockHeight);
-        hcx_->setValue(b.stockWidth / 2);
-        hcy_->setValue(b.stockHeight / 2);
-        hw_->setValue(std::max(1.0, b.stockWidth - 12));
-        hh_->setValue(std::max(1.0, b.stockHeight - 12));
-        hnx_->setValue(std::clamp(static_cast<int>(std::round(b.stockWidth / 15)) + 1, 2, 12));
-        hny_->setValue(std::clamp(static_cast<int>(std::round(b.stockHeight / 15)) + 1, 2, 12));
-        resetSimulatedBoard();
-        refresh();
+    connect(model_, &ProjectModel::boardChanged, this, &CalibrationPage::onWorkAreaChanged);
+    // Modo Sender estándar: el material base hace de placa
+    connect(model_, &ProjectModel::materialChanged, this, [this] {
+        if (model_->isStandardMode())
+            onWorkAreaChanged();
+    });
+    connect(model_, &ProjectModel::workModeChanged, this, [this] {
+        applyWorkMode();
+        onWorkAreaChanged();
     });
 
+    applyWorkMode();
     syncProbes();
     refreshMachineInfo();
     resetSimulatedBoard();
@@ -495,7 +493,7 @@ void CalibrationPage::paintOverlay(QPainter &p, const std::function<bool(double,
         }
         p.drawPolygon(c);
     };
-    const double W = model_->board().stockWidth, H = model_->board().stockHeight;
+    const double W = model_->workBoard().stockWidth, H = model_->workBoard().stockHeight;
     const std::vector<geo::Point> nominalRect = {geo::Point(0.0, 0.0), geo::Point(W, 0.0), geo::Point(W, H), geo::Point(0.0, H)};
     QPolygonF q;
     // Placa real (solo en la simulación): contorno y agujeros
@@ -794,7 +792,7 @@ double CalibrationPage::probeClearance() const
 std::vector<calib::HoleMark> CalibrationPage::holesForSide() const
 {
     std::vector<calib::HoleMark> out;
-    const auto T = board::machiningTransform(model_->board(), side());
+    const auto T = board::machiningTransform(model_->workBoard(), side());
     const calib::Rigid2D *fit = currentFit();
     auto add = [&](const geo::Point &placed, double d) {
         geo::Point w = T.apply(placed);
@@ -802,6 +800,8 @@ std::vector<calib::HoleMark> CalibrationPage::holesForSide() const
             w = fit->apply(w);   // posición real si la placa ya está alineada
         out.push_back({w.x, w.y, d / 2});
     };
+    if (model_->isStandardMode())
+        return out;   // sin taladros ni fiduciales de PCB
     for (const auto &h : placedHoles(*model_))
         add(h.pos, h.diameter);
     const auto &f = model_->calibration().fiducials;
@@ -826,7 +826,7 @@ void CalibrationPage::updatePlan()
 
 geo::BBox CalibrationPage::boardArea(double offset) const
 {
-    const auto &b = model_->board();
+    const auto &b = model_->workBoard();
     const calib::Rigid2D *fit = currentFit();
     geo::BBox bb;
     for (const auto &c : {geo::Point(0.0, 0.0), geo::Point(b.stockWidth, 0.0), geo::Point(b.stockWidth, b.stockHeight),
@@ -898,9 +898,29 @@ bool CalibrationPage::fitHeightMapToPcb()
 {
     // El G-code mayor de la placa: el del contorneado final (corte pasante: vale para
     // las dos caras, cada una con su transformación)
-    const auto T = board::machiningTransform(model_->board(), side());
+    const auto T = board::machiningTransform(model_->workBoard(), side());
     geo::BBox b;
+    QString source = QStringLiteral("el contorneado");
+    if (model_->isStandardMode()) {
+        // Modo estándar: lo que corta el programa ya colocado (coordenadas de trabajo)
+        const StandardJob job = buildStandardJob(*model_, machine_);
+        for (const auto &p : job.programs) {
+            double x0, y0, x1, y1;
+            if (p && gcode::feedBounds(*p, x0, y0, x1, y1)) {
+                b.extend(geo::Point(x0, y0));
+                b.extend(geo::Point(x1, y1));
+            }
+        }
+        source = QStringLiteral("lo que corta el programa");
+        if (!b.valid) {
+            popup::info(this, QStringLiteral("Mapa de alturas"),
+                        QStringLiteral("No hay programa G-code que corte: ábralo en Preparar → Programa G-code."));
+            return false;
+        }
+    }
     for (const auto &op : model_->operations()) {
+        if (model_->isStandardMode())
+            break;
         if (!op.spec.enabled || op.spec.type != cam::OperationType::Contour || !op.result)
             continue;
         for (const auto &tp : op.result->toolpaths)
@@ -908,7 +928,6 @@ bool CalibrationPage::fitHeightMapToPcb()
                 for (const auto &q : c.pts)
                     b.extend(T.apply(geo::Point(q.x, q.y)));
     }
-    QString source = QStringLiteral("el contorneado");
     if (!b.valid) {
         // Sin contorneado generado: el contorno de la placa más el radio de una fresa de contorno típica
         const auto in = buildCamContext(*model_, machine_, {});
@@ -935,8 +954,10 @@ bool CalibrationPage::fitHeightMapToPcb()
     }
     const calib::GridSpec g = gridFor(area, heightMapGrid());
     setHeightMapGrid(g);
-    result_->setText(QStringLiteral("Zona del mapa ajustada al espacio de la PCB (%1): X %2 a %3, Y %4 a %5 mm "
-                                    "(%6 × %7 puntos). Los fiduciales y el corte del área de trabajo quedan fuera.%8")
+    result_->setText((model_->isStandardMode()
+                          ? QStringLiteral("Zona del mapa ajustada a %1: X %2 a %3, Y %4 a %5 mm (%6 × %7 puntos).%8")
+                          : QStringLiteral("Zona del mapa ajustada al espacio de la PCB (%1): X %2 a %3, Y %4 a %5 mm "
+                                           "(%6 × %7 puntos). Los fiduciales y el corte del área de trabajo quedan fuera.%8"))
                          .arg(source)
                          .arg(num(g.x0, 2), num(g.x1, 2), num(g.y0, 2), num(g.y1, 2))
                          .arg(g.nx)
@@ -1081,10 +1102,12 @@ MachiningSide CalibrationPage::side() const
 
 MachiningSide CalibrationPage::sequenceSide() const
 {
+    if (model_->isStandardMode())
+        return MachiningSide::Top;   // el G-code se ejecuta sobre la cara de arriba del material
     for (const auto &op : model_->operations())
         if (op.spec.enabled && !op.spec.isPause())
             return op.spec.side;
-    const auto &b = model_->board();
+    const auto &b = model_->workBoard();
     return b.sides == board::Sides::Single && b.singleSidedCopper == board::CopperSide::Bottom ? MachiningSide::Bottom
                                                                                                : MachiningSide::Top;
 }
@@ -1096,8 +1119,9 @@ void CalibrationPage::updateSideLabel()
     const bool top = sideValue_ == MachiningSide::Top;
     sideLabel_->setText(QStringLiteral("Cara: <b>%1</b> <span style='color:gray'>(%2)</span>")
                             .arg(top ? QStringLiteral("superior") : QStringLiteral("inferior"),
-                                 autoSide_ ? QStringLiteral("la primera de la secuencia")
-                                           : QStringLiteral("la del archivo en curso")));
+                                 model_->isStandardMode() ? QStringLiteral("la superficie del material")
+                                 : autoSide_              ? QStringLiteral("la primera de la secuencia")
+                                                          : QStringLiteral("la del archivo en curso")));
 }
 
 void CalibrationPage::setSide(MachiningSide s)
@@ -1130,11 +1154,100 @@ void CalibrationPage::selectProbe(int index)
     probe_->setCurrentIndex(index);
 }
 
+void CalibrationPage::onWorkAreaChanged()
+{
+    const auto b = model_->workBoard();
+    if (refCentered_)
+        setReferenceCenter();
+    eW_->setValue(b.stockWidth);
+    eH_->setValue(b.stockHeight);
+    hcx_->setValue(b.stockWidth / 2);
+    hcy_->setValue(b.stockHeight / 2);
+    hw_->setValue(std::max(1.0, b.stockWidth - 12));
+    hh_->setValue(std::max(1.0, b.stockHeight - 12));
+    hnx_->setValue(std::clamp(static_cast<int>(std::round(b.stockWidth / 15)) + 1, 2, 12));
+    hny_->setValue(std::clamp(static_cast<int>(std::round(b.stockHeight / 15)) + 1, 2, 12));
+    syncProbes();   // el tipo de material decide qué sondas sirven
+    if (autoSide_ && sequenceSide() != sideValue_)
+        sideValue_ = sequenceSide();   // al cambiar de modo, la cara también puede cambiar
+    updateSideLabel();
+    resetSimulatedBoard();
+    refresh();
+}
+
+void CalibrationPage::applyWorkMode()
+{
+    const bool standard = model_->isStandardMode();
+    if (methods_ && fiducialTab_ >= 0) {
+        methods_->setTabVisible(fiducialTab_, !standard);   // los fiduciales son de la PCB
+        if (standard && methods_->currentIndex() == fiducialTab_)
+            methods_->setCurrentIndex(0);
+    }
+    if (fitPcbButton_) {
+        fitPcbButton_->setText(standard ? QStringLiteral("Ajustar a lo que corta el programa")
+                                        : QStringLiteral("Ajustar a espacio PCB"));
+        fitPcbButton_->setToolTip(standard ? QStringLiteral("La zona cubre lo que corta el programa G-code (ya colocado en el "
+                                                            "material), sin los desplazamientos en vacío")
+                                           : QStringLiteral("La zona cubre solo la placa final: el G-code del contorneado (el "
+                                                            "mayor de la placa), sin los fiduciales ni el corte del área de trabajo"));
+    }
+    auto relabel = [](QWidget *field, const QString &text) {
+        if (!field || !field->parentWidget())
+            return;
+        for (auto *f : field->parentWidget()->findChildren<QFormLayout *>())
+            if (auto *l = qobject_cast<QLabel *>(f->labelForField(field)))
+                l->setText(text);
+    };
+    relabel(eW_, standard ? QStringLiteral("Ancho del material:") : QStringLiteral("Ancho de la placa:"));
+    relabel(eH_, standard ? QStringLiteral("Largo del material:") : QStringLiteral("Alto de la placa:"));
+    if (heightNote_)
+        heightNote_->setText(standard
+                                 ? QStringLiteral("La sonda toca la superficie del material en una rejilla de puntos y se guarda "
+                                                  "la altura de cada uno. Primero mide el <b>punto de referencia</b> (por defecto, "
+                                                  "el centro del material): con la <b>3D</b> (cualquier material), fije después el "
+                                                  "cero Z de la herramienta en ese punto; con la de <b>continuidad</b> (solo metal) "
+                                                  "la propia herramienta es la sonda y el cero Z se fija ahí.<br>"
+                                                  "La corrección se activa en la pestaña <b>Correcciones</b>.")
+                                 : QStringLiteral("La sonda toca el cobre en una rejilla de puntos y se guarda la altura de cada "
+                                                  "uno. Primero mide el <b>punto de referencia</b> (por defecto, el centro de la "
+                                                  "placa): con la sonda de <b>continuidad</b> la propia herramienta es la sonda y "
+                                                  "el cero Z se fija ahí; con la <b>3D</b>, fije después el cero Z de la "
+                                                  "herramienta en ese punto.<br>"
+                                                  "La corrección se activa en la pestaña <b>Correcciones</b>."));
+    updateSideLabel();
+    if (edgesNote_)
+        edgesNote_->setText(standard
+                                ? QStringLiteral("La sonda 3D busca el <b>borde superior</b> y el <b>derecho</b> del material "
+                                                 "(sondea en Z avanzando hasta que ya no hay material, baja junto al canto y lo "
+                                                 "toca en horizontal) en varios puntos, lejos de las esquinas (sujeciones). Con "
+                                                 "las dos rectas calcula el giro y la esquina, y el programa se corrige para "
+                                                 "seguir al material real. Con «Medir los cuatro bordes» mide también el inferior "
+                                                 "y el izquierdo, centra el trabajo entre los bordes opuestos y obtiene el tamaño "
+                                                 "real del material.")
+                                : QStringLiteral("Sin fiduciales: la sonda 3D busca el <b>borde superior</b> y el <b>derecho</b> "
+                                                 "de la placa (sondea en Z avanzando hasta que ya no hay placa, baja junto al canto "
+                                                 "y lo toca en horizontal) en varios puntos, por el centro de cada borde y lejos de "
+                                                 "las esquinas (sujeciones). Con las dos rectas calcula el giro, la esquina y el "
+                                                 "centro. Supone una placa rectangular de las medidas indicadas. Con «Medir los "
+                                                 "cuatro bordes» mide también el inferior y el izquierdo y centra el diseño entre "
+                                                 "los bordes opuestos (más preciso en doble cara)."));
+    syncProbes();
+}
+
 void CalibrationPage::syncProbes()
 {
+    // Modo estándar: un material que no conduce (madera, plástico) solo admite la sonda 3D
+    const bool standard = model_->isStandardMode();
+    const auto use = board::probesFor(model_->material().type);
+    auto allowed = [&](const machine::ProbeConfig &p) {
+        return !standard || !p.requiresConductiveTarget() || use.continuity;
+    };
     QStringList names;
     for (const auto &p : machine_.probes)
-        names << QString::fromStdString(p.name) + (p.enabled ? QString() : QStringLiteral(" (no disponible)"));
+        names << QString::fromStdString(p.name) + (p.enabled ? QString() : QStringLiteral(" (no disponible)"))
+                     + (allowed(p) ? QString()
+                                   : QStringLiteral(" (no sirve: %1 no conduce)")
+                                         .arg(QString::fromUtf8(board::materialTypeName(model_->material().type)).toLower()));
     QStringList have;
     for (int i = 0; i < probe_->count(); ++i)
         have << probe_->itemText(i);
@@ -1149,6 +1262,18 @@ void CalibrationPage::syncProbes()
     int idx = names.indexOf(current);
     if (idx < 0)
         idx = std::clamp(machine_.activeProbe, -1, static_cast<int>(names.size()) - 1);
+    // Las sondas que no sirven con el material no se pueden elegir
+    if (auto *m = qobject_cast<QStandardItemModel *>(probe_->model()))
+        for (int i = 0; i < static_cast<int>(machine_.probes.size()) && i < m->rowCount(); ++i)
+            m->item(i)->setEnabled(allowed(machine_.probes[static_cast<size_t>(i)]));
+    if (idx >= 0 && idx < static_cast<int>(machine_.probes.size()) && !allowed(machine_.probes[static_cast<size_t>(idx)])) {
+        idx = -1;
+        for (int i = 0; i < static_cast<int>(machine_.probes.size()); ++i)
+            if (allowed(machine_.probes[static_cast<size_t>(i)]) && machine_.probes[static_cast<size_t>(i)].enabled) {
+                idx = i;
+                break;
+            }
+    }
     probe_->setCurrentIndex(idx);
 }
 
@@ -1163,7 +1288,13 @@ void CalibrationPage::showEvent(QShowEvent *e)
 const machine::ProbeConfig *CalibrationPage::probe() const
 {
     const int i = probe_->currentIndex();
-    return i >= 0 && i < static_cast<int>(machine_.probes.size()) ? &machine_.probes[static_cast<size_t>(i)] : nullptr;
+    if (i < 0 || i >= static_cast<int>(machine_.probes.size()))
+        return nullptr;
+    const auto &p = machine_.probes[static_cast<size_t>(i)];
+    // Modo estándar: la sonda de continuidad no detecta un material que no conduce
+    if (model_->isStandardMode() && p.requiresConductiveTarget() && !board::probesFor(model_->material().type).continuity)
+        return nullptr;
+    return &p;
 }
 
 calib::SideCalibration CalibrationPage::sideData() const
@@ -1183,14 +1314,14 @@ void CalibrationPage::commit(const calib::SideCalibration &sc)
 
 std::vector<geo::Point> CalibrationPage::nominalFiducials() const
 {
-    return calib::nominalFiducials(model_->calibration().fiducials, model_->board(), side());
+    return calib::nominalFiducials(model_->calibration().fiducials, model_->workBoard(), side());
 }
 
 calib::RoutineContext CalibrationPage::context()
 {
     calib::RoutineContext c;
     c.probe = probe() ? *probe() : machine::defaultContinuityProbe();
-    c.boardThickness = model_->board().thickness;
+    c.boardThickness = model_->workBoard().thickness;
     c.startZ = std::max(5.0, machine_.safeZ);
     return c;
 }
@@ -1307,12 +1438,16 @@ bool CalibrationPage::confirmStart(const QString &what, bool needs3D)
     }
     return popup::question(
         this, what,
-        QStringLiteral("Antes de empezar:\n• La zona de trabajo está despejada y la placa bien sujeta.\n"
+        QStringLiteral("Antes de empezar:\n• La zona de trabajo está despejada y %4 bien sujeta.\n"
                        "• Está montada «%1»%2.\n• El cero Z aproximado está fijado (la máquina baja como mucho %3 mm "
                        "para buscar la superficie).\n• El paro de emergencia está a mi alcance.\n\n¿Empezar?")
             .arg(QString::fromStdString(p->name))
-            .arg(p->type == machine::ProbeType::Continuity ? QStringLiteral(" y la pinza conectada al cobre") : QString())
-            .arg(num(context().startZ + p->maxTravel, 1)),
+            .arg(p->type == machine::ProbeType::Continuity
+                     ? (model_->isStandardMode() ? QStringLiteral(" y la pinza conectada al material")
+                                                 : QStringLiteral(" y la pinza conectada al cobre"))
+                     : QString())
+            .arg(num(context().startZ + p->maxTravel, 1))
+            .arg(model_->isStandardMode() ? QStringLiteral("el material") : QStringLiteral("la placa")),
         true);
 }
 
@@ -1481,7 +1616,7 @@ void CalibrationPage::setReferenceHere()
 
 void CalibrationPage::setReferenceCenter()
 {
-    const auto &b = model_->board();
+    const auto &b = model_->workBoard();
     settingRef_ = true;
     refX_->setValue(b.stockWidth / 2);
     refY_->setValue(b.stockHeight / 2);
@@ -1505,7 +1640,7 @@ void CalibrationPage::suggestFiducials()
 {
     auto f = model_->calibration().fiducials;
     const int n = f.positions.size() >= static_cast<size_t>(board::kMinFiducials) ? static_cast<int>(f.positions.size()) : 3;
-    f.positions = board::suggestFiducials(model_->board(), n, f.diameter);
+    f.positions = board::suggestFiducials(model_->workBoard(), n, f.diameter);
     model_->defineFiducials(f);   // borra las mediciones que ya no corresponden
 }
 
@@ -1515,7 +1650,7 @@ void CalibrationPage::setFiducialKind(board::FiducialKind k)
     f.kind = k;
     f.diameter = board::defaultFiducialDiameter(k);
     if (f.positions.empty())
-        f.positions = board::suggestFiducials(model_->board(), 3, f.diameter);
+        f.positions = board::suggestFiducials(model_->workBoard(), 3, f.diameter);
     model_->defineFiducials(f);
 }
 
@@ -1605,8 +1740,8 @@ bool CalibrationPage::probeFiducial(int index)
     calib::HoleParams hp;
     hp.x = start.x, hp.y = start.y;
     hp.diameter = model_->calibration().fiducials.diameter;
-    hp.towardX = model_->board().stockWidth / 2 - nominal[static_cast<size_t>(index)].x;
-    hp.towardY = model_->board().stockHeight / 2 - nominal[static_cast<size_t>(index)].y;
+    hp.towardX = model_->workBoard().stockWidth / 2 - nominal[static_cast<size_t>(index)].x;
+    hp.towardY = model_->workBoard().stockHeight / 2 - nominal[static_cast<size_t>(index)].y;
     LinkGrblIO io(link_);
     auto ctx = context();
     ctx.io = &io;
@@ -1721,7 +1856,7 @@ void CalibrationPage::resetSimulatedBoard()
 {
     if (!sim_)
         return;
-    const auto &b = model_->board();
+    const auto &b = model_->workBoard();
     sim::VirtualWorld w;
     w.width = b.stockWidth;
     w.height = b.stockHeight;
@@ -1740,6 +1875,8 @@ void CalibrationPage::resetSimulatedBoard()
     const bool topCopper = b.sides == board::Sides::Double || b.singleSidedCopper == board::CopperSide::Top;
     const bool bottomCopper = b.sides == board::Sides::Double || b.singleSidedCopper == board::CopperSide::Bottom;
     w.copperOnTop = side() == MachiningSide::Top ? topCopper : bottomCopper;
+    if (model_->isStandardMode())
+        w.copperOnTop = board::probesFor(model_->material().type).continuity;   // metal: conduce; madera: no
     // Fiduciales ya taladrados (pasantes: se ven igual desde las dos caras)
     for (const auto &p : nominalFiducials())
         w.holes.push_back({p.x, p.y, model_->calibration().fiducials.diameter});

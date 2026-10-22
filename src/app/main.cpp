@@ -20,6 +20,7 @@
 //   --velo <0..1>             con --trabajo estandar: momento de la aparición del degradado
 //   --material <AxLxH[:tipo]> con --trabajo estandar: material base en mm (tipo: wood, metal, plastic, other)
 //   --colocar <dx,dy,giro>    con --trabajo estandar: colocación del programa (mm, mm, grados)
+//   --subpestana <nombre>     pestaña interna que se muestra (p. ej. "Calibración" en Dispositivo)
 #include "ui/MainWindow.h"
 #include "ui/Theme.h"
 #include "ui/PcbViewer.h"
@@ -39,6 +40,7 @@
 #include <QGuiApplication>
 #include <QPalette>
 #include <QPushButton>
+#include <QTabWidget>
 #include <QStyleFactory>
 #include <QTimer>
 
@@ -85,6 +87,8 @@ int main(int argc, char *argv[])
     cli.addOption(materialOpt);
     QCommandLineOption placeOpt(QStringLiteral("colocar"), QStringLiteral("Colocación dx,dy,giro."), QStringLiteral("valores"));
     cli.addOption(placeOpt);
+    QCommandLineOption subTabOpt(QStringLiteral("subpestana"), QStringLiteral("Pestaña interna para la captura."), QStringLiteral("nombre"));
+    cli.addOption(subTabOpt);
     cli.addPositionalArgument(QStringLiteral("archivos"), QStringLiteral("Gerber, Excellon o ZIP a importar."));
     cli.process(app);
 
@@ -137,7 +141,8 @@ int main(int argc, char *argv[])
         const double mom = cli.value(moment).toDouble();
         const int fileIdx = cli.value(fileOpt).toInt();
         const bool follow = cli.isSet(followOpt);
-        auto grab = [&w, out, t, v, mom, fileIdx, follow] {
+        const QString subTab = cli.value(subTabOpt);
+        auto grab = [&w, out, t, v, mom, fileIdx, follow, subTab] {
             if (t == 8) {
                 w.grabToolDialog().save(out);
                 w.model()->setModified(false); // modo captura: salir sin preguntar
@@ -189,6 +194,11 @@ int main(int argc, char *argv[])
                 w.setView(v == QLatin1String("3d") ? V::ThreeD : v == QLatin1String("inferior") ? V::Bottom : V::Top);
                 w.viewer()->fitToContent();
             }
+            if (!subTab.isEmpty())
+                for (auto *tw : w.findChildren<QTabWidget *>())
+                    for (int i = 0; i < tw->count(); ++i)
+                        if (tw->tabText(i) == subTab)
+                            tw->setCurrentIndex(i);
             QTimer::singleShot(300, &w, [&w, out] {
                 w.grab().save(out);
                 w.model()->setModified(false); // modo captura: salir sin preguntar

@@ -209,7 +209,7 @@ void SendJobDialog::refresh()
                     .arg(QString::fromStdString(gcode::formatDuration(f.estimatedSeconds)))
                     .arg(QString::fromUtf8(sideWord(f.side)));
     }
-    const auto &b = model_->board();
+    const auto &b = model_->workBoard();
     summary_->setText(QStringLiteral("<p style='font-size:12pt'><b>%1</b></p>"
                                      "<p>%2 archivo(s) · %3 cambio(s) de herramienta%4<br>"
                                      "Tiempo estimado <b>%5</b><br>Material %6 × %7 mm</p>"
