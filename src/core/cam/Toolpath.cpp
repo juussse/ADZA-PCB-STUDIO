@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <queue>
 
 namespace adza::cam {
 
@@ -268,6 +269,186 @@ void orderDrills(std::vector<DrillHole> &holes, geo::Point start)
 }
 
 
+namespace {
+
+/// Minutos de un movimiento de `d` mm a `feed` mm/min con aceleración `accel` mm/s² (arranca y frena).
+double moveMinutes(double d, double feed, double accel)
+{
+    if (d <= 0 || feed <= 0)
+        return 0;
+    const double v = feed / 60.0;
+    double t;
+    if (accel <= 0)
+        t = d / v;
+    else if (d >= v * v / accel)
+        t = d / v + v / accel;
+    else
+        t = 2 * std::sqrt(d / accel);
+    return t / 60.0;
+}
+
+} // namespace
+
+std::vector<geo::Point> routeInside(const geo::Point &a, const geo::Point &b, const geo::Paths &allowed, double r,
+                                    double maxLen, double tol)
+{
+    const double L = std::hypot(b.x - a.x, b.y - a.y);
+    if (maxLen <= L || allowed.empty())
+        return {};
+    // Ventana: cualquier camino de longitud ≤ maxLen está en la elipse de focos a y b
+    const double margin = (maxLen - L) / 2 + r + tol;
+    geo::BBox w;
+    w.extend(a);
+    w.extend(b);
+    w.minX -= margin, w.minY -= margin, w.maxX += margin, w.maxY += margin;
+    double cell = std::max(0.01, r / 3);
+    int nx = 0, ny = 0;
+    for (;;) {
+        nx = std::max(1, static_cast<int>(std::ceil((w.maxX - w.minX) / cell)));
+        ny = std::max(1, static_cast<int>(std::ceil((w.maxY - w.minY) / cell)));
+        if (static_cast<long long>(nx) * ny <= 250000)
+            break;
+        cell *= 1.5;
+    }
+    const geo::Paths box = {geo::Path{geo::Point(w.minX, w.minY), geo::Point(w.maxX, w.minY), geo::Point(w.maxX, w.maxY),
+                                      geo::Point(w.minX, w.maxY)}};
+    const geo::Paths local = geo::intersect(allowed, box);
+    if (local.empty())
+        return {};
+    // Centros válidos: la herramienta entera dentro de lo permitido
+    const geo::Paths centers = geo::offsetRound(local, -r, tol);
+    if (centers.empty())
+        return {};
+    // Rejilla: celda libre si su centro es un centro válido (relleno por filas, par-impar)
+    std::vector<uint8_t> freeCell(static_cast<size_t>(nx) * ny, 0);
+    std::vector<double> xs;
+    for (int j = 0; j < ny; ++j) {
+        const double yc = w.minY + (j + 0.5) * cell;
+        xs.clear();
+        for (const auto &path : centers) {
+            const size_t n = path.size();
+            for (size_t k = 0; k < n; ++k) {
+                const auto &p = path[k], &q = path[(k + 1) % n];
+                if ((p.y <= yc) != (q.y <= yc))
+                    xs.push_back(p.x + (yc - p.y) * (q.x - p.x) / (q.y - p.y));
+            }
+        }
+        std::sort(xs.begin(), xs.end());
+        for (size_t k = 0; k + 1 < xs.size(); k += 2) {
+            const int i0 = std::max(0, static_cast<int>(std::ceil((xs[k] - w.minX) / cell - 0.5)));
+            const int i1 = std::min(nx - 1, static_cast<int>(std::floor((xs[k + 1] - w.minX) / cell - 0.5)));
+            for (int i = i0; i <= i1; ++i)
+                freeCell[static_cast<size_t>(j) * nx + i] = 1;
+        }
+    }
+    auto centerOf = [&](int idx) {
+        return geo::Point(w.minX + (idx % nx + 0.5) * cell, w.minY + (idx / nx + 0.5) * cell);
+    };
+    // Celda libre más cercana a un punto (puede caer justo en el borde de lo permitido)
+    auto nearestFree = [&](const geo::Point &p) {
+        const int ci = static_cast<int>(std::floor((p.x - w.minX) / cell));
+        const int cj = static_cast<int>(std::floor((p.y - w.minY) / cell));
+        int best = -1;
+        double bd = std::numeric_limits<double>::max();
+        for (int dj = -3; dj <= 3; ++dj)
+            for (int di = -3; di <= 3; ++di) {
+                const int i = ci + di, j = cj + dj;
+                if (i < 0 || j < 0 || i >= nx || j >= ny || !freeCell[static_cast<size_t>(j) * nx + i])
+                    continue;
+                const geo::Point q = centerOf(j * nx + i);
+                const double d = std::hypot(q.x - p.x, q.y - p.y);
+                if (d < bd) {
+                    bd = d;
+                    best = j * nx + i;
+                }
+            }
+        return best;
+    };
+    const int s0 = nearestFree(a), g0 = nearestFree(b);
+    if (s0 < 0 || g0 < 0)
+        return {};
+    // A* con 8 vecinos; se poda lo que no puede quedar por debajo de maxLen
+    const geo::Point gp = centerOf(g0), sp = centerOf(s0);
+    const double extra = std::hypot(sp.x - a.x, sp.y - a.y) + std::hypot(gp.x - b.x, gp.y - b.y);
+    std::vector<float> g(freeCell.size(), std::numeric_limits<float>::max());
+    std::vector<int> parent(freeCell.size(), -1);
+    using Node = std::pair<float, int>;
+    std::priority_queue<Node, std::vector<Node>, std::greater<Node>> open;
+    auto h = [&](int idx) {
+        const geo::Point q = centerOf(idx);
+        return static_cast<float>(std::hypot(q.x - gp.x, q.y - gp.y));
+    };
+    g[static_cast<size_t>(s0)] = 0;
+    open.push({h(s0), s0});
+    const int di[8] = {1, -1, 0, 0, 1, 1, -1, -1}, dj[8] = {0, 0, 1, -1, 1, -1, 1, -1};
+    const float cost[8] = {1, 1, 1, 1, 1.41421356f, 1.41421356f, 1.41421356f, 1.41421356f};
+    bool found = false;
+    while (!open.empty()) {
+        const auto [f, idx] = open.top();
+        open.pop();
+        if (idx == g0) {
+            found = true;
+            break;
+        }
+        if (f > g[static_cast<size_t>(idx)] + h(idx) + 1e-4f)
+            continue;   // entrada antigua
+        const int i = idx % nx, j = idx / nx;
+        for (int k = 0; k < 8; ++k) {
+            const int ni = i + di[k], nj = j + dj[k];
+            if (ni < 0 || nj < 0 || ni >= nx || nj >= ny)
+                continue;
+            const int nidx = nj * nx + ni;
+            if (!freeCell[static_cast<size_t>(nidx)])
+                continue;
+            const float ng = g[static_cast<size_t>(idx)] + cost[k] * static_cast<float>(cell);
+            if (ng >= g[static_cast<size_t>(nidx)] || ng + h(nidx) + extra > maxLen)
+                continue;
+            g[static_cast<size_t>(nidx)] = ng;
+            parent[static_cast<size_t>(nidx)] = idx;
+            open.push({ng + h(nidx), nidx});
+        }
+    }
+    if (!found)
+        return {};
+    std::vector<geo::Point> poly;
+    for (int idx = g0; idx >= 0; idx = parent[static_cast<size_t>(idx)])
+        poly.push_back(centerOf(idx));
+    poly.push_back(a);
+    std::reverse(poly.begin(), poly.end());
+    poly.push_back(b);
+    // Suavizado: del punto actual al más lejano que se pueda alcanzar en recto. Cada tramo se
+    // comprueba con la geometría exacta (la rejilla solo guía).
+    auto straight = [&](const geo::Point &p, const geo::Point &q) {
+        const geo::Paths sw = {geo::stadium(p, q, r, tol)};
+        return std::fabs(geo::area(geo::subtract(sw, local))) < 1e-4;
+    };
+    std::vector<geo::Point> out{poly.front()};
+    size_t i = 0;
+    while (i + 1 < poly.size()) {
+        size_t j = poly.size() - 1;
+        bool ok = false;
+        for (;;) {
+            if (straight(poly[i], poly[j])) {
+                ok = true;
+                break;
+            }
+            if (j == i + 1)
+                break;
+            j = i + (j - i) / 2;
+        }
+        if (!ok)
+            return {};
+        out.push_back(poly[j]);
+        i = j;
+    }
+    double len = 0;
+    for (size_t k = 1; k < out.size(); ++k)
+        len += std::hypot(out[k].x - out[k - 1].x, out[k].y - out[k - 1].y);
+    if (len > maxLen)
+        return {};
+    return out;
+}
+
 int linkChains(Toolpath &tp, const LinkParams &p)
 {
     if (tp.chains.size() < 2 || !tp.tool.isMechanical())
@@ -319,19 +500,34 @@ int linkChains(Toolpath &tp, const LinkParams &p)
         const double zLink = std::max(end.z, start.z);
         const double depth = -zLink;
         bool ok = depth > 1e-9;
+        std::vector<geo::Point> route;   // puntos intermedios del enlace (vacío = recto)
         if (ok) {
-            // Tiempo de subir, desplazarse y bajar frente a seguir cortando
+            // Tiempo de subir, desplazarse y bajar (cada tramo arranca y frena) frente a seguir cortando
             const double travel = std::max(p.travelZ, 0.0);
             const double clear = std::min(p.plungeClearance, travel);
-            const double lift = (travel - end.z) / rz + L / rxy + (travel - clear) / rz + (clear - start.z) / fz;
-            const double stay = L / fxy + std::max(0.0, zLink - start.z) / fz;
-            ok = stay <= lift;
-        }
-        if (ok && L > 1e-9) {
+            const double lift = moveMinutes(travel - end.z, rz, p.accelZ) + moveMinutes(L, rxy, p.accelXY)
+                                + moveMinutes(travel - clear, rz, p.accelZ) + moveMinutes(clear - start.z, fz, p.accelZ);
+            const double budget = lift * std::max(1.0, p.preferDown);
+            const double dz = std::max(0.0, zLink - start.z) / fz;
             const double r = sweptRadius(tp.tool, depth);
-            const geo::Paths link = {geo::stadium(geo::Point(end.x, end.y), geo::Point(start.x, start.y), r, tol)};
-            const geo::Paths outside = geo::subtract(link, removedAt(depth));
-            ok = std::fabs(geo::area(outside)) < 1e-4;
+            ok = L / fxy + dz <= budget;
+            if (ok && L > 1e-9) {
+                const geo::Paths link = {geo::stadium(geo::Point(end.x, end.y), geo::Point(start.x, start.y), r, tol)};
+                const geo::Paths outside = geo::subtract(link, removedAt(depth));
+                ok = std::fabs(geo::area(outside)) < 1e-4;
+            }
+            if (!ok && p.route && L > 1e-9) {
+                // En recto toca algo que debe quedar: rodeo por lo retirado, si compensa
+                const double maxLen = (budget - dz) * fxy;
+                if (maxLen > L) {
+                    auto path = routeInside(geo::Point(end.x, end.y), geo::Point(start.x, start.y), removedAt(depth), r,
+                                            maxLen, tol);
+                    if (path.size() >= 2) {
+                        route.assign(path.begin() + 1, path.end() - 1);
+                        ok = true;
+                    }
+                }
+            }
         }
         if (!ok) {
             out.push_back(std::move(c));
@@ -342,6 +538,8 @@ int linkChains(Toolpath &tp, const LinkParams &p)
         if (prev.closed && prev.pts.size() > 2)
             prev.pts.push_back(prev.pts.front());
         prev.closed = false;
+        for (const auto &q : route)
+            prev.pts.push_back({q.x, q.y, zLink});
         if (std::fabs(start.z - zLink) > 1e-9)
             prev.pts.push_back({start.x, start.y, zLink});
         const bool closed = c.closed && c.pts.size() > 2;

@@ -496,26 +496,49 @@ public:
         // más cercano del nivel anterior; los repasos, del anillo más cercano) y se recorre
         // en profundidad: una rama se termina antes de volver a la siguiente. Cada anillo
         // se empieza por el punto de su contorno más cercano a donde acabó el anterior.
+        //
+        // Evitar pasadas innecesarias: lo que falta por retirar tras las operaciones anteriores
+        // se trata como una geometría nueva. Cada zona que queda (con un margen hacia lo ya
+        // despejado, para que ese borde no frene a la herramienta) se vacía igual que una zona
+        // normal: entera, antes de pasar a la siguiente.
         struct Ring {
             Path path;
             int parent = -1;
             std::vector<int> kids;
-            bool whole = true;          ///< se recorre entero (lazo cerrado)
-            std::vector<Path> pieces;   ///< si no: los tramos que quedan tras omitir lo ya despejado
         };
-        // Evitar pasadas innecesarias: los anillos se recortan por lo que ya despejó una operación anterior
-        Paths keepRegion;
+        const double d0 = rad + tol; // + tol: nunca más cerca del cobre de lo calculado
+        Paths work = removal;
+        Paths cleared;
         bool skipping = false;
         int priorUsed = 0;
-        double skippedLen = 0, totalLen = 0;
+        double needArea = 0;
         if (s.skipCleared) {
-            const Paths cleared = clearedByPrior(s, ctx, priorUsed);
+            cleared = clearedByPrior(s, ctx, priorUsed);
             if (!cleared.empty()) {
-                keepRegion = keepRegionFor(cleared, rad, ctx.board.stockRect(), tol);
                 skipping = true;
+                const double cover = std::max(0.01, 3 * tol);
+                // Lo que esta herramienta puede barrer menos lo ya despejado
+                const Paths reach = geo::offsetRound(geo::offsetRound(removal, -d0, tol), rad, tol);
+                Paths need = geo::subtract(reach, geo::offsetRound(cleared, cover, tol));
+                // Sin las astillas más finas que 2·cover que dejan los redondeos entre las dos fresas
+                need = geo::offsetRound(geo::offsetRound(need, -cover, tol), cover, tol);
+                Paths kept;
+                for (auto &isl : geo::splitIslands(need)) {
+                    const double a = std::fabs(geo::area(isl));
+                    if (a > 1e-3) {
+                        needArea += a;
+                        kept.insert(kept.end(), isl.begin(), isl.end());
+                    }
+                }
+                // Cada centro que barre algo de lo que falta cabe en la zona ampliada 2·rad
+                work = kept.empty() ? Paths{} : geo::intersect(removal, geo::offsetRound(kept, 2 * rad + 3 * tol, tol));
             }
         }
-        const double d0 = rad + tol; // + tol: nunca más cerca del cobre de lo calculado
+        if (work.empty()) {
+            warn(r, "Evitar pasadas innecesarias: las operaciones anteriores ya retiraron todo el cobre que alcanza "
+                    "esta herramienta; no queda nada que vaciar");
+            return r;
+        }
         int passes = 0, cleanups = 0;
         bool limitHit = false;
         Point cur(ctx.board.stockOrigin.x, ctx.board.stockOrigin.y);
@@ -535,17 +558,6 @@ public:
         auto addRing = [&](std::vector<Ring> &rings, Path path, int parent) {
             Ring ring;
             ring.parent = parent;
-            if (skipping) {
-                const double len = loopLength(path);
-                totalLen += len;
-                ring.pieces = keepPieces(path, keepRegion, ring.whole);
-                if (!ring.whole) {
-                    double kept = 0;
-                    for (const auto &q : ring.pieces)
-                        kept += geo::length(q);
-                    skippedLen += std::max(0.0, len - kept);
-                }
-            }
             ring.path = std::move(path);
             rings.push_back(std::move(ring));
             const int id = static_cast<int>(rings.size()) - 1;
@@ -604,58 +616,61 @@ public:
             return rings;
         };
         auto emit = [&](const Ring &ring) {
-            if (ring.whole) {
-                const Path entry = loopStartingNear(ring.path, cur);
-                tp.chains.push_back(stackLevels(entry, levels, true));
-                cur = entry.front();
-                return;
-            }
-            // Anillo recortado: sus tramos, siempre el que tenga un extremo más cerca
-            std::vector<Path> pcs = ring.pieces;
-            while (!pcs.empty()) {
-                size_t bi = 0;
-                bool rev = false;
-                double bd = std::numeric_limits<double>::max();
-                for (size_t i = 0; i < pcs.size(); ++i) {
-                    const double d0 = std::hypot(pcs[i].front().x - cur.x, pcs[i].front().y - cur.y);
-                    const double d1 = std::hypot(pcs[i].back().x - cur.x, pcs[i].back().y - cur.y);
-                    if (std::min(d0, d1) < bd) {
-                        bd = std::min(d0, d1);
-                        bi = i;
-                        rev = d1 < d0;
-                    }
-                }
-                Path piece = std::move(pcs[bi]);
-                pcs.erase(pcs.begin() + static_cast<long>(bi));
-                if (rev)
-                    std::reverse(piece.begin(), piece.end());
-                tp.chains.push_back(stackLevels(piece, levels, false));
-                const auto &e = tp.chains.back().pts.back();
-                cur = Point(e.x, e.y);
-            }
+            const Path entry = loopStartingNear(ring.path, cur);
+            tp.chains.push_back(stackLevels(entry, levels, true));
+            cur = entry.front();
         };
-        auto pickNearest = [&](const std::vector<Ring> &rings, std::vector<int> &pool) {
+        // Una rama sin bifurcaciones (cada anillo con un solo hijo hasta el último) se puede
+        // recorrer desde cualquiera de sus dos extremos: se entra por el más cercano. Así, al
+        // terminar una rama se sale cerca de la siguiente en lugar de volver al otro extremo.
+        std::vector<int> leafOf;   // último anillo de la rama lineal que empieza en cada anillo (−1: se bifurca)
+        auto pickNearest = [&](const std::vector<Ring> &rings, std::vector<int> &pool, bool &reversed) {
             size_t bi = 0;
             double bd = std::numeric_limits<double>::max();
+            reversed = false;
             for (size_t i = 0; i < pool.size(); ++i) {
-                const double d = distToLoop(rings[static_cast<size_t>(pool[i])].path, cur);
+                const int id = pool[i];
+                const double d = distToLoop(rings[static_cast<size_t>(id)].path, cur);
                 if (d < bd) {
                     bd = d;
                     bi = i;
+                    reversed = false;
+                }
+                const int leaf = leafOf[static_cast<size_t>(id)];
+                if (leaf >= 0 && leaf != id) {
+                    const double dl = distToLoop(rings[static_cast<size_t>(leaf)].path, cur);
+                    if (dl < bd) {
+                        bd = dl;
+                        bi = i;
+                        reversed = true;
+                    }
                 }
             }
             const int id = pool[bi];
             pool.erase(pool.begin() + static_cast<long>(bi));
             return id;
         };
-        std::function<void(const std::vector<Ring> &, int)> visit = [&](const std::vector<Ring> &rings, int id) {
+        std::function<void(const std::vector<Ring> &, int, bool)> visit = [&](const std::vector<Ring> &rings, int id,
+                                                                             bool reversed) {
+            if (reversed) {
+                std::vector<int> chain{id};
+                while (!rings[static_cast<size_t>(chain.back())].kids.empty())
+                    chain.push_back(rings[static_cast<size_t>(chain.back())].kids.front());
+                for (auto it = chain.rbegin(); it != chain.rend(); ++it)
+                    emit(rings[static_cast<size_t>(*it)]);
+                return;
+            }
             emit(rings[static_cast<size_t>(id)]);
             std::vector<int> kids = rings[static_cast<size_t>(id)].kids;
-            while (!kids.empty())
-                visit(rings, pickNearest(rings, kids));
+            while (!kids.empty()) {
+                bool rev = false;
+                const int next = pickNearest(rings, kids, rev);
+                visit(rings, next, rev);
+            }
         };
 
-        std::vector<Paths> islands = geo::splitIslands(removal);
+        std::vector<Paths> islands = geo::splitIslands(work);
+        const size_t zones = islands.size();
         while (!islands.empty()) {
             size_t bi = 0;
             double bd = std::numeric_limits<double>::max();
@@ -669,18 +684,29 @@ public:
             const Paths island = std::move(islands[bi]);
             islands.erase(islands.begin() + static_cast<long>(bi));
             const std::vector<Ring> rings = buildIsland(island);
+            leafOf.assign(rings.size(), -1);
+            for (size_t i = rings.size(); i-- > 0;) {   // los hijos siempre van después del padre
+                const auto &kids = rings[i].kids;
+                if (kids.empty())
+                    leafOf[i] = static_cast<int>(i);
+                else if (kids.size() == 1)
+                    leafOf[i] = leafOf[static_cast<size_t>(kids.front())];
+            }
             std::vector<int> roots;
             for (size_t i = 0; i < rings.size(); ++i)
                 if (rings[i].parent < 0)
                     roots.push_back(static_cast<int>(i));
-            while (!roots.empty())
-                visit(rings, pickNearest(rings, roots));
+            while (!roots.empty()) {
+                bool rev = false;
+                const int next = pickNearest(rings, roots, rev);
+                visit(rings, next, rev);
+            }
         }
         const int k = passes;
         if (s.skipCleared)
-            info(r, skipping ? "Evitar pasadas innecesarias: se omiten " + fmt(skippedLen, 0) + " mm de " + fmt(totalLen, 0)
-                                   + " mm de recorrido por zonas que ya despejaron " + std::to_string(priorUsed)
-                                   + " operación(es) anterior(es)"
+            info(r, skipping ? "Evitar pasadas innecesarias: quedan " + fmt(needArea, 2) + " mm² por retirar en "
+                                   + std::to_string(zones) + " zona(s) tras lo que despejaron " + std::to_string(priorUsed)
+                                   + " operación(es) anterior(es); cada zona se vacía entera antes de pasar a la siguiente"
                              : "Evitar pasadas innecesarias: no hay operaciones de fresa anteriores en esta cara que hayan "
                                "retirado cobre; se recorre todo");
         if (limitHit)
@@ -691,8 +717,9 @@ public:
         // tolerancia junto a los bordes, dejada a propósito por seguridad.
         const Paths centers = geo::offsetRound(removal, -(rad + tol), tol);
         const Paths reachable = geo::offsetRound(centers, rad + tol, tol);
-        const Paths residual =
-            geo::subtract(geo::offsetRound(removal, -2 * tol, tol), reachable);
+        Paths residual = geo::subtract(geo::offsetRound(removal, -2 * tol, tol), reachable);
+        if (skipping)
+            residual = geo::subtract(residual, cleared);   // lo que alcanzó otra herramienta no queda
         Paths significant;
         double resArea = 0;
         for (auto &isl : geo::splitIslands(residual)) {
@@ -1372,6 +1399,8 @@ OperationResult generateOperation(const OperationSpec &s, const CamContext &ctx)
         lp.travelZ = s.travelZ > 0 ? s.travelZ : ctx.machine.safeZ;
         lp.rapidXY = ctx.machine.maxFeedXY;
         lp.rapidZ = ctx.machine.maxFeedZ;
+        lp.accelXY = ctx.machine.accelXY;
+        lp.accelZ = ctx.machine.accelZ;
         lp.arcTolerance = std::max(0.002, ctx.arcTolerance);
         int links = 0;
         for (auto &tp : r.toolpaths)

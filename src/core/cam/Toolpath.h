@@ -73,14 +73,27 @@ struct LinkParams {
     double travelZ = 5;             ///< altura de desplazamiento (mm)
     double plungeClearance = 0.5;   ///< bajada rápida hasta esta altura
     double rapidXY = 2000, rapidZ = 500;   ///< mm/min
+    double accelXY = 200, accelZ = 100;    ///< mm/s² (cada tramo de subir y bajar arranca y frena)
+    /// Se sigue abajo aunque tarde hasta este factor más que subir y bajar: cada penetración
+    /// castiga a las fresas finas y deja marca, así que a igualdad (o casi) se prefiere no subir.
+    double preferDown = 1.25;
+    /// Si el camino recto toca algo que debe quedar, buscar un rodeo por el material retirado.
+    bool route = true;
     double arcTolerance = 0.01;
 };
-/// Une cadenas consecutivas cuando el camino recto entre el final de una y el
-/// principio de la siguiente, recorrido a la profundidad de corte, queda dentro
+/// Une cadenas consecutivas cuando hay un camino entre el final de una y el
+/// principio de la siguiente, recorrido a la profundidad de corte, que queda dentro
 /// del material que la propia trayectoria retira (a esa profundidad o más) y es
-/// más rápido que subir, desplazarse y bajar. Así no se toca nada que deba
-/// quedar (cobre, pestañas). Devuelve cuántos enlaces se hicieron.
+/// más rápido que subir, desplazarse y bajar (con `preferDown` de margen). Primero
+/// se prueba la línea recta; si toca algo que debe quedar, un rodeo por lo retirado
+/// (búsqueda en una rejilla local y suavizado comprobado con la geometría exacta).
+/// Así no se toca nada que deba quedar (cobre, pestañas). Devuelve cuántos enlaces se hicieron.
 int linkChains(Toolpath &tp, const LinkParams &p);
+
+/// Camino de `a` a `b` para el centro de una herramienta de radio `r` sin que esta salga de
+/// `allowed`, de longitud ≤ `maxLen`. Devuelve la polilínea (con `a` y `b`) o vacía si no hay.
+std::vector<geo::Point> routeInside(const geo::Point &a, const geo::Point &b, const geo::Paths &allowed, double r,
+                                    double maxLen, double tol);
 void orderDrills(std::vector<DrillHole> &holes, geo::Point start);
 
 } // namespace adza::cam

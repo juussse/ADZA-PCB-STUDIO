@@ -760,3 +760,202 @@ TEST_CASE("0.9.14: evitar pasadas innecesarias en el aislamiento")
                                 << std::fabs(geo::area(geo::intersect(sweptArea(full.toolpaths[0], 0.005), {gap}))));
     CHECK(inGap > 0.9 * std::fabs(geo::area(geo::intersect(sweptArea(full.toolpaths[0], 0.005), {gap}))));
 }
+
+TEST_CASE("0.9.15: evitar pasadas innecesarias: cada zona que falta se vacía entera antes de pasar a otra")
+{
+    auto ctx = baseContext();
+    // Dos separaciones de 0,6 mm lejos una de otra (la fresa de 1 mm no entra); el resto lo vacía la
+    // gruesa, salvo el redondeo de las cuatro esquinas del material: 6 zonas por terminar
+    ctx.copperTop = {geo::rectangle(Point(6., 15.), 3, 20), geo::rectangle(Point(10.8, 15.), 5.4, 20),
+                     geo::rectangle(Point(29.2, 15.), 5.4, 20), geo::rectangle(Point(34., 15.), 3, 20)};
+    auto coarse = spec(OperationType::Clearing, endmill(1.0));
+    coarse.id = "gruesa";
+    coarse.boundary = ClearBoundary::Stock;
+    coarse.overlap = 0.4;
+    auto fine = spec(OperationType::Clearing, endmill(0.2));
+    fine.id = "fina";
+    fine.boundary = ClearBoundary::Stock;
+    fine.overlap = 0.4;
+    fine.linkPaths = false;
+    fine.skipCleared = true;
+    auto c2 = ctx;
+    PriorOperation po;
+    po.spec = coarse;
+    c2.prior.push_back(po);
+    const auto r = generateOperation(fine, c2);
+    REQUIRE(r.ok());
+    REQUIRE(r.toolpaths.size() == 1);
+    // Zona de cada tramo: separación izquierda (0), derecha (1) o esquina (2–5)
+    auto zoneOf = [](const CutChain &c) {
+        const auto &q = c.pts.front();
+        if (std::fabs(q.x - 7.8) < 1.5 && q.y > 3 && q.y < 27)
+            return 0;
+        if (std::fabs(q.x - 32.2) < 1.5 && q.y > 3 && q.y < 27)
+            return 1;
+        return 2 + (q.x > 20 ? 1 : 0) + (q.y > 15 ? 2 : 0);
+    };
+    std::set<int> zones;
+    int switches = 0, last = -1, inGaps = 0;
+    for (const auto &c : r.toolpaths[0].chains) {
+        const int z = zoneOf(c);
+        switches += last >= 0 && z != last;
+        last = z;
+        zones.insert(z);
+        inGaps += z < 2;
+    }
+    CHECK(zones.size() == 6);
+    CHECK(inGaps >= 4);                               // cada separación lleva varios anillos
+    CHECK(switches == static_cast<int>(zones.size()) - 1);   // ninguna zona se deja a medias
+    // Las dos separaciones quedan limpias y no se toca el cobre
+    const Paths swept = sweptArea(r.toolpaths[0], 0.005);
+    for (double x : {7.8, 32.2}) {
+        const auto gap = geo::rectangle(Point(x, 15.), 0.6, 18);
+        CHECK(std::fabs(geo::area(geo::intersect(swept, {gap}))) == doctest::Approx(0.6 * 18).epsilon(0.02));
+    }
+    CHECK(std::fabs(geo::area(geo::intersect(swept, ctx.copperTop))) < 1e-3);
+    bool zonesMsg = false;
+    for (const auto &d : r.diagnostics)
+        zonesMsg |= d.message.find("6 zona(s)") != std::string::npos;
+    CHECK(zonesMsg);
+}
+
+TEST_CASE("0.9.15: evitar pasadas innecesarias: sin saltar entre zonas que cruza un mismo anillo")
+{
+    auto ctx = baseContext();
+    // Tres zonas amplias unidas por cuellos de 0,6 mm. La gruesa vacía las zonas amplias y deja los
+    // cuellos y el redondeo de las esquinas; los anillos de la región entera pasan por todo eso.
+    const Paths region = geo::uniteMany({{geo::rectangle(Point(6., 15.), 8, 8)}, {geo::rectangle(Point(20., 15.), 8, 8)},
+                                         {geo::rectangle(Point(34., 15.), 8, 8)}, {geo::rectangle(Point(13., 15.), 6.2, 0.6)},
+                                         {geo::rectangle(Point(27., 15.), 6.2, 0.6)}});
+    ctx.copperTop = geo::subtract(ctx.stockRegion(), region);
+    auto coarse = spec(OperationType::Clearing, endmill(1.0));
+    coarse.id = "gruesa";
+    coarse.boundary = ClearBoundary::Stock;
+    coarse.overlap = 0.4;
+    auto fine = spec(OperationType::Clearing, endmill(0.2));
+    fine.id = "fina";
+    fine.boundary = ClearBoundary::Stock;
+    fine.overlap = 0.4;
+    fine.linkPaths = false;
+    fine.skipCleared = true;
+    auto c2 = ctx;
+    PriorOperation po;
+    po.spec = coarse;
+    c2.prior.push_back(po);
+    const auto r = generateOperation(fine, c2);
+    REQUIRE(r.ok());
+    REQUIRE(r.toolpaths.size() == 1);
+    // Zonas: los dos cuellos y las 12 esquinas de las zonas amplias (la más cercana a cada tramo)
+    std::vector<Point> centres = {Point(13., 15.), Point(27., 15.)};
+    for (double cx : {6., 20., 34.})
+        for (double dx : {-4., 4.})
+            for (double dy : {-4., 4.})
+                centres.push_back(Point(cx + dx, 15. + dy));
+    auto zoneOf = [&](const CutChain &c) {
+        int best = 0;
+        double bd = 1e9;
+        for (size_t i = 0; i < centres.size(); ++i) {
+            const double d = std::hypot(c.pts.front().x - centres[i].x, c.pts.front().y - centres[i].y);
+            if (d < bd) {
+                bd = d;
+                best = static_cast<int>(i);
+            }
+        }
+        return best;
+    };
+    std::set<int> zones;
+    int switches = 0, last = -1;
+    for (const auto &c : r.toolpaths[0].chains) {
+        const int z = zoneOf(c);
+        switches += last >= 0 && z != last;
+        last = z;
+        zones.insert(z);
+    }
+    INFO("zonas " << zones.size() << ", cambios de zona " << switches);
+    CHECK(zones.count(0) == 1);
+    CHECK(zones.count(1) == 1);
+    CHECK(switches == static_cast<int>(zones.size()) - 1);   // cada zona se termina antes de ir a otra
+    // Los cuellos quedan limpios
+    const Paths swept = sweptArea(r.toolpaths[0], 0.005);
+    for (double x : {13., 27.}) {
+        const auto neck = geo::rectangle(Point(x, 15.), 5.0, 0.6);
+        CHECK(std::fabs(geo::area(geo::intersect(swept, {neck}))) == doctest::Approx(5.0 * 0.6).epsilon(0.02));
+    }
+    CHECK(std::fabs(geo::area(geo::intersect(swept, ctx.copperTop))) < 1e-3);
+}
+
+TEST_CASE("0.9.15: enlace de tramos: rodeo por lo ya retirado cuando el camino recto toca el cobre")
+{
+    // Un pad en el centro y una franja retirada a su alrededor (dos lazos)
+    const Paths pad = {geo::rectangle(Point(0., 0.), 2, 2)};
+    auto square = [](double h) {
+        CutChain c;
+        c.closed = true;
+        for (const auto &q : {Point3{-h, -h, -0.1}, Point3{h, -h, -0.1}, Point3{h, h, -0.1}, Point3{-h, h, -0.1}})
+            c.pts.push_back(q);
+        return c;
+    };
+    auto line = [](double x0, double y0, double x1, double y1) {
+        CutChain c;
+        c.pts = {{x0, y0, -0.1}, {x1, y1, -0.1}};
+        return c;
+    };
+    auto make = [&] {
+        Toolpath tp;
+        tp.tool = endmill(0.4);
+        // A (izquierda) termina en (−1.65, 1); B (derecha) empieza en (1.65, 1): en recto se pasa por el pad
+        tp.chains = {line(-1.65, -1, -1.65, 1), line(1.65, 1, 1.65, -1), square(1.5), square(1.8)};
+        return tp;
+    };
+    LinkParams lp;
+    lp.travelZ = 5;
+    lp.rapidXY = 1000;
+    lp.rapidZ = 500;
+    lp.arcTolerance = 0.002;
+    // Sin rodeo, A y B no se unen
+    lp.route = false;
+    auto straightOnly = make();
+    linkChains(straightOnly, lp);
+    CHECK(straightOnly.chains.front().pts.size() == 2);
+    // Con rodeo, se unen yendo por encima del pad, dentro de la franja retirada
+    lp.route = true;
+    auto routed = make();
+    linkChains(routed, lp);
+    const auto &first = routed.chains.front();
+    REQUIRE(first.pts.size() > 4);
+    double maxY = -1e9;
+    for (const auto &q : first.pts)
+        maxY = std::max(maxY, q.y);
+    CHECK(maxY > 1.45);
+    CHECK(std::fabs(geo::area(geo::intersect(sweptArea(routed, 0.002), pad))) < 1e-4);
+    CHECK(std::fabs(geo::area(geo::intersect(sweptArea(straightOnly, 0.002), pad))) < 1e-4);
+
+    // El rodeo directo: la polilínea no sale de lo permitido y respeta la longitud máxima
+    const Paths band = geo::subtract({geo::rectangle(Point(0., 0.), 4.0, 4.0)}, {geo::rectangle(Point(0., 0.), 2.6, 2.6)});
+    const auto path = routeInside(Point(-1.65, 1.), Point(1.65, 1.), band, 0.2, 10.0, 0.002);
+    REQUIRE(path.size() >= 3);
+    double len = 0;
+    for (size_t k = 1; k < path.size(); ++k) {
+        len += std::hypot(path[k].x - path[k - 1].x, path[k].y - path[k - 1].y);
+        const Paths sw = {geo::stadium(path[k - 1], path[k], 0.2, 0.002)};
+        CHECK(std::fabs(geo::area(geo::subtract(sw, band))) < 1e-4);
+    }
+    CHECK(len < 6.0);
+    CHECK(routeInside(Point(-1.65, 1.), Point(1.65, 1.), band, 0.2, 3.5, 0.002).empty());   // no cabe en 3,5 mm
+}
+
+TEST_CASE("0.9.15: vaciado entre pads: menos subidas (ramas recorridas desde el extremo más cercano)")
+{
+    auto ctx = baseContext();
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 3; ++j)
+            ctx.copperTop.push_back(geo::circle(Point(6. + 9 * i, 6. + 9 * j), 1.5, 0.002));
+    auto s = spec(OperationType::Clearing, endmill(0.8));
+    s.boundary = ClearBoundary::Stock;
+    s.overlap = 0.4;
+    const auto r = generateOperation(s, ctx);
+    REQUIRE(r.ok());
+    INFO("subidas: " << r.stats.plunges);
+    CHECK(r.stats.plunges <= 22);   // 30 antes de la v0.9.15
+    CHECK(std::fabs(geo::area(geo::intersect(sweptArea(r.toolpaths[0], 0.005), ctx.copperTop))) < 1e-3);
+}
