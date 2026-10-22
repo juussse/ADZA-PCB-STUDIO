@@ -22,6 +22,7 @@ struct ProjectLoadResult {
     board::WorkMode mode = board::WorkMode::Pcb;   ///< proyectos anteriores a la v0.10: PCB
     board::WorkMaterial material;
     QList<GcodeSource> gcode;       ///< programas G-code del modo estándar
+    gcode::JobTransform jobTransform;
     QString machineName;            ///< máquina activa al guardar (informativo)
     QList<ImportMessage> messages;
     bool ok = false;
@@ -41,6 +42,8 @@ board::DesignPlacement placementFromJson(const QJsonObject &o);
 QJsonObject operationToJson(const cam::OperationSpec &s);
 cam::OperationSpec operationFromJson(const QJsonObject &o, QString *error = nullptr);
 QJsonObject materialToJson(const board::WorkMaterial &m);
+QJsonObject jobTransformToJson(const gcode::JobTransform &t);
+gcode::JobTransform jobTransformFromJson(const QJsonObject &o);
 board::WorkMaterial materialFromJson(const QJsonObject &o);
 QJsonObject calibrationToJson(const calib::ProjectCalibration &c);
 calib::ProjectCalibration calibrationFromJson(const QJsonObject &o, const board::BoardSetup &b);

@@ -9,6 +9,7 @@
 #include "board/BoardSetup.h"
 #include "board/Placement.h"
 #include "board/WorkMaterial.h"
+#include "gcode/Transform.h"
 #include "cam/Operation.h"
 #include "calib/Calibration.h"
 
@@ -86,6 +87,7 @@ struct ProjectSnapshot {
     calib::ProjectCalibration calib;
     board::WorkMaterial material;
     QList<GcodeSource> gcode;
+    gcode::JobTransform jobTransform;
 };
 
 class ProjectModel : public QObject {
@@ -139,6 +141,9 @@ public:
     void removeGcodeProgram(int index);
     void moveGcodeProgram(int from, int to);
     void clearGcodePrograms();
+    /// Colocación de los programas sobre el material (desplazar, girar, espejar, escalar).
+    const gcode::JobTransform &jobTransform() const { return jobTransform_; }
+    void setJobTransform(const gcode::JobTransform &t);
 
     // --- Transformaciones del diseño (no son operaciones) -----------------
     const board::DesignPlacement &placement() const { return placement_; }
@@ -202,7 +207,7 @@ public:
                const board::DesignPlacement &placement = {}, const QList<cam::OperationSpec> &ops = {},
                const SequenceSettings &settings = {}, const calib::ProjectCalibration &calibration = calib::ProjectCalibration(),
                board::WorkMode mode = board::WorkMode::Pcb, const board::WorkMaterial &material = {},
-               const QList<GcodeSource> &gcode = {});
+               const QList<GcodeSource> &gcode = {}, const gcode::JobTransform &jobTransform = {});
 
 signals:
     void layersReset();
@@ -216,6 +221,7 @@ signals:
     void workModeChanged(board::WorkMode mode);
     void materialChanged();
     void gcodeChanged();
+    void jobTransformChanged();
     void modifiedChanged(bool modified);
     /// Proyecto nuevo o abierto (el historial de deshacer empieza de cero).
     void documentReset();
@@ -239,6 +245,7 @@ private:
     board::WorkMode mode_ = board::WorkMode::Pcb;
     board::WorkMaterial material_;
     QList<GcodeSource> gcode_;
+    gcode::JobTransform jobTransform_;
     bool modified_ = false;
     QString filePath_;
     quint64 revisionBase_ = 1'000'000;   ///< revisiones nuevas al restaurar (los cálculos en curso se descartan)

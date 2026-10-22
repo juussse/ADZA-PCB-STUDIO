@@ -6,6 +6,7 @@
 #include "calib/GcodeCorrector.h"
 #include "gcode/GcodeProgram.h"
 #include "gcode/StandardJob.h"
+#include "gcode/Transform.h"
 
 #include <algorithm>
 #include <climits>
@@ -47,12 +48,40 @@ StandardJob buildStandardJob(const ProjectModel &model, const machine::MachinePr
     }
     const auto lim = motionLimits(machine);
     const int n = static_cast<int>(files.size());
+    std::vector<gcode::ToolChangeRewrite> rewrites;
+    for (const auto &src : files)
+        rewrites.push_back(gcode::rewriteToolChanges(src.text.toStdString()));
+    // Colocación: se gira, espeja y escala alrededor del centro de lo que cortan los programas
+    const gcode::JobTransform &jt = model.jobTransform();
+    gcode::Affine2D affine;
+    if (!jt.identity()) {
+        s.transformed = true;
+        bool any = false;
+        double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        for (const auto &rw : rewrites) {
+            double a, b, c, d;
+            if (gcode::feedBounds(gcode::parseProgram(rw.text, {}), a, b, c, d)) {
+                if (!any)
+                    x0 = a, y0 = b, x1 = c, y1 = d;
+                x0 = std::min(x0, a), y0 = std::min(y0, b), x1 = std::max(x1, c), y1 = std::max(y1, d);
+                any = true;
+            }
+        }
+        s.pivotX = (x0 + x1) / 2;
+        s.pivotY = (y0 + y1) / 2;
+        affine = gcode::makeAffine(jt, s.pivotX, s.pivotY);
+    }
     for (int i = 0; i < n; ++i) {
         const auto &src = files[i];
         const std::string name = src.name.toStdString();
-        const gcode::ToolChangeRewrite rw = gcode::rewriteToolChanges(src.text.toStdString());
-        auto prog = std::make_shared<gcode::Program>(gcode::parseProgram(rw.text, lim));
+        gcode::ToolChangeRewrite &rw = rewrites[static_cast<size_t>(i)];
         Diagnostics d = rw.diagnostics;
+        if (s.transformed) {
+            gcode::TransformResult tr = gcode::transformProgram(rw.text, affine);
+            rw.text = std::move(tr.text);
+            d.insert(d.end(), tr.diagnostics.begin(), tr.diagnostics.end());
+        }
+        auto prog = std::make_shared<gcode::Program>(gcode::parseProgram(rw.text, lim));
         d.insert(d.end(), prog->diagnostics.begin(), prog->diagnostics.end());
         const Diagnostics st = gcode::checkAgainstStock(*prog, model.material(), &machine);
         d.insert(d.end(), st.begin(), st.end());

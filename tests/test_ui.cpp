@@ -2716,3 +2716,75 @@ TEST_CASE("0.10.1: modo estándar: abrir G-code, verlo en Preparar y Simular, y 
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }
+
+TEST_CASE("0.10.2: colocar el programa en el material desde Preparar y recuperarlo al abrir el proyecto")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.width = 200;
+    mat.height = 150;
+    mat.thickness = 12;
+    m->setMaterial(mat);
+    QFile f(tmp.path() + "/rect.nc");
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write("G90 G21\nS9000 M3\nG0 X-30 Y-10\nG1 Z-1 F300\nG1 X30 F800\nG1 Y10\nG1 X-30\nG1 Y-10\nG0 Z5\nM30\n");
+    f.close();
+    w.importGcode({f.fileName()});
+    REQUIRE(w.standardJob());
+    // Programa centrado en el origen (como suele dejarlo Fusion): corta fuera del material
+    bool outside = false;
+    for (const auto &d : w.standardJob()->job.diagnostics)
+        outside |= d.message.find("fuera del material") != std::string::npos;
+    CHECK(outside);
+    auto bounds = [&](double &x0, double &y0, double &x1, double &y1) {
+        return gcode::feedBounds(*w.standardJob()->programs[0], x0, y0, x1, y1);
+    };
+    double x0, y0, x1, y1;
+    // «A X0 Y0»: la esquina de lo que corta, a la del material
+    w.findChild<QPushButton *>("llevarAOrigen")->click();
+    REQUIRE(bounds(x0, y0, x1, y1));
+    CHECK(x0 == doctest::Approx(0).scale(1));
+    CHECK(y0 == doctest::Approx(0).scale(1));
+    // «Centrar en el material»
+    w.findChild<QPushButton *>("centrarEnMaterial")->click();
+    REQUIRE(bounds(x0, y0, x1, y1));
+    CHECK((x0 + x1) / 2 == doctest::Approx(100));
+    CHECK((y0 + y1) / 2 == doctest::Approx(75));
+    for (const auto &d : w.standardJob()->job.diagnostics)
+        CHECK(d.message.find("fuera del material") == std::string::npos);
+    // Girar 90° con el botón: sigue centrado y pasa a ser alto en vez de ancho
+    w.findChild<QPushButton *>("girarIzquierda")->click();
+    CHECK(m->jobTransform().rotationDeg == doctest::Approx(90));
+    REQUIRE(bounds(x0, y0, x1, y1));
+    CHECK(x1 - x0 == doctest::Approx(20));
+    CHECK(y1 - y0 == doctest::Approx(60));
+    CHECK((x0 + x1) / 2 == doctest::Approx(100));
+    // Los campos muestran la colocación del proyecto
+    CHECK(w.findChild<QDoubleSpinBox *>("girarGrados")->value() == doctest::Approx(90));
+    w.findChild<QCheckBox *>("espejoX")->setChecked(true);
+    CHECK(m->jobTransform().mirrorX);
+    // Simular usa el programa colocado
+    REQUIRE(w.simulationPage()->program());
+    CHECK(w.simulationPage()->program()->maxX < 120);
+
+    // Guardar y volver a abrir: vuelven los programas, el material y la colocación
+    const QString path = tmp.path() + "/trabajo.adza";
+    REQUIRE(w.saveProjectAs(path));
+    MainWindow w2;
+    w2.show();
+    REQUIRE(w2.openProject(path));
+    CHECK(w2.model()->isStandardMode());
+    REQUIRE(w2.model()->gcodePrograms().size() == 1);
+    CHECK(w2.model()->jobTransform() == m->jobTransform());
+    REQUIRE(w2.standardJob());
+    CHECK(w2.standardJob()->transformed);
+    w2.model()->setModified(false);
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}

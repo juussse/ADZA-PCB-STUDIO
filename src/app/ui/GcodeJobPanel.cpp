@@ -5,7 +5,11 @@
 #include "Theme.h"
 #include "services/GcodeExport.h"
 #include "services/ProjectModel.h"
+#include "gcode/Transform.h"
 
+#include <QCheckBox>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -14,6 +18,8 @@
 #include <QPushButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+
+#include <cmath>
 
 namespace adza::app {
 
@@ -71,6 +77,73 @@ GcodeJobPanel::GcodeJobPanel(ProjectModel *model, QWidget *parent)
         files_->header()->setSectionResizeMode(c, QHeaderView::ResizeToContents);
     v->addWidget(files_);
 
+    // --- Colocación en el material -----------------------------------------
+    auto *place = new QGroupBox(QStringLiteral("Colocación en el material"));
+    place->setObjectName(QStringLiteral("colocacionGcode"));
+    auto *pf = new QFormLayout(place);
+    auto spin = [](double lo, double hi, int dec, const QString &suffix, const QString &name) {
+        auto *sp = new QDoubleSpinBox;
+        sp->setRange(lo, hi);
+        sp->setDecimals(dec);
+        sp->setSuffix(suffix);
+        sp->setKeyboardTracking(false);
+        sp->setObjectName(name);
+        sp->setMinimumWidth(70);   // sin esto pide el ancho de «-2000.000 mm» y desborda el panel
+        return sp;
+    };
+    dx_ = spin(-2000, 2000, 3, QStringLiteral(" mm"), QStringLiteral("desplazarX"));
+    dy_ = spin(-2000, 2000, 3, QStringLiteral(" mm"), QStringLiteral("desplazarY"));
+    auto *moveRow = new QHBoxLayout;
+    moveRow->addWidget(new QLabel(QStringLiteral("X")));
+    moveRow->addWidget(dx_, 1);
+    moveRow->addWidget(new QLabel(QStringLiteral("Y")));
+    moveRow->addWidget(dy_, 1);
+    pf->addRow(QStringLiteral("Desplazar:"), moveRow);
+    rotation_ = spin(-360, 360, 2, QStringLiteral(" °"), QStringLiteral("girarGrados"));
+    rotation_->setSingleStep(90);
+    rotation_->setToolTip(QStringLiteral("Giro antihorario alrededor del centro de lo que corta el programa"));
+    rotLeft_ = new QPushButton(QStringLiteral("↺ 90°"));
+    rotLeft_->setObjectName(QStringLiteral("girarIzquierda"));
+    rotLeft_->setToolTip(QStringLiteral("Girar 90° a la izquierda"));
+    rotRight_ = new QPushButton(QStringLiteral("↻ 90°"));
+    rotRight_->setObjectName(QStringLiteral("girarDerecha"));
+    rotRight_->setToolTip(QStringLiteral("Girar 90° a la derecha"));
+    auto *rotRow = new QHBoxLayout;
+    rotRow->addWidget(rotation_, 1);
+    rotRow->addWidget(rotLeft_);
+    rotRow->addWidget(rotRight_);
+    pf->addRow(QStringLiteral("Girar:"), rotRow);
+    mirrorX_ = new QCheckBox(QStringLiteral("Izquierda ↔ derecha"));
+    mirrorX_->setObjectName(QStringLiteral("espejoX"));
+    mirrorY_ = new QCheckBox(QStringLiteral("Arriba ↔ abajo"));
+    mirrorY_->setObjectName(QStringLiteral("espejoY"));
+    auto *mirRow = new QHBoxLayout;
+    mirRow->addWidget(mirrorX_);
+    mirRow->addWidget(mirrorY_);
+    mirRow->addStretch(1);
+    pf->addRow(QStringLiteral("Espejo:"), mirRow);
+    scale_ = spin(1, 1000, 2, QStringLiteral(" %"), QStringLiteral("escalaPorcentaje"));
+    scale_->setToolTip(QStringLiteral("Escala en X e Y (la profundidad Z no cambia)"));
+    pf->addRow(QStringLiteral("Escala:"), scale_);
+    center_ = new QPushButton(icons::icon(QStringLiteral("center")), QStringLiteral("Centrar en el material"));
+    center_->setObjectName(QStringLiteral("centrarEnMaterial"));
+    toOrigin_ = new QPushButton(icons::icon(QStringLiteral("target")), QStringLiteral("A X0 Y0"));
+    toOrigin_->setObjectName(QStringLiteral("llevarAOrigen"));
+    toOrigin_->setToolTip(QStringLiteral("Lleva la esquina inferior izquierda de lo que corta a la del material"));
+    resetPlace_ = new QPushButton(icons::icon(QStringLiteral("reset")), QString());
+    resetPlace_->setObjectName(QStringLiteral("restablecerColocacion"));
+    resetPlace_->setToolTip(QStringLiteral("Sin colocación: el programa tal cual"));
+    auto *placeButtons = new QHBoxLayout;
+    placeButtons->addWidget(center_, 1);
+    placeButtons->addWidget(toOrigin_);
+    placeButtons->addWidget(resetPlace_);
+    pf->addRow(placeButtons);
+    auto *placeNote = new QLabel(QStringLiteral("<span style='color:gray'>Gira, espeja y escala alrededor del centro de lo "
+                                                "que corta el programa; Z no cambia. Se aplica al simular y al enviar.</span>"));
+    placeNote->setWordWrap(true);
+    pf->addRow(placeNote);
+    v->addWidget(place);
+
     summary_ = new QLabel;
     summary_->setObjectName(QStringLiteral("resumenGcode"));
     summary_->setWordWrap(true);
@@ -115,8 +188,87 @@ GcodeJobPanel::GcodeJobPanel(ProjectModel *model, QWidget *parent)
             model_->clearGcodePrograms();
     });
     connect(files_, &QTreeWidget::currentItemChanged, this, [this] { showFile(selectedFile()); });
+
+    for (auto *sp : {dx_, dy_, rotation_, scale_})
+        connect(sp, &QDoubleSpinBox::valueChanged, this, &GcodeJobPanel::applyTransform);
+    for (auto *cb : {mirrorX_, mirrorY_})
+        connect(cb, &QCheckBox::toggled, this, &GcodeJobPanel::applyTransform);
+    auto turn = [this](double deg) {
+        double r = std::remainder(rotation_->value() + deg, 360.0);   // en (−180, 180]
+        if (r <= -180)
+            r += 360;
+        rotation_->setValue(r);
+    };
+    connect(rotLeft_, &QPushButton::clicked, this, [turn] { turn(90); });
+    connect(rotRight_, &QPushButton::clicked, this, [turn] { turn(-90); });
+    connect(center_, &QPushButton::clicked, this, [this] {
+        double x0, y0, x1, y1;
+        if (!placedBounds(x0, y0, x1, y1))
+            return;
+        auto t = model_->jobTransform();
+        t.dx += model_->material().width / 2 - (x0 + x1) / 2;
+        t.dy += model_->material().height / 2 - (y0 + y1) / 2;
+        model_->setJobTransform(t);
+    });
+    connect(toOrigin_, &QPushButton::clicked, this, [this] {
+        double x0, y0, x1, y1;
+        if (!placedBounds(x0, y0, x1, y1))
+            return;
+        auto t = model_->jobTransform();
+        t.dx -= x0;
+        t.dy -= y0;
+        model_->setJobTransform(t);
+    });
+    connect(resetPlace_, &QPushButton::clicked, this, [this] { model_->setJobTransform({}); });
+    connect(model_, &ProjectModel::jobTransformChanged, this, &GcodeJobPanel::populateTransform);
+    populateTransform();
     refreshList();
 }
+
+void GcodeJobPanel::populateTransform()
+{
+    loading_ = true;
+    const auto &t = model_->jobTransform();
+    dx_->setValue(t.dx);
+    dy_->setValue(t.dy);
+    rotation_->setValue(t.rotationDeg);
+    scale_->setValue(t.scale * 100);
+    mirrorX_->setChecked(t.mirrorX);
+    mirrorY_->setChecked(t.mirrorY);
+    loading_ = false;
+}
+
+void GcodeJobPanel::applyTransform()
+{
+    if (loading_)
+        return;
+    gcode::JobTransform t;
+    t.dx = dx_->value();
+    t.dy = dy_->value();
+    t.rotationDeg = rotation_->value();
+    t.scale = scale_->value() / 100.0;
+    t.mirrorX = mirrorX_->isChecked();
+    t.mirrorY = mirrorY_->isChecked();
+    model_->setJobTransform(t);
+}
+
+bool GcodeJobPanel::placedBounds(double &x0, double &y0, double &x1, double &y1) const
+{
+    if (!job_)
+        return false;
+    bool any = false;
+    for (const auto &p : job_->programs) {
+        double a, b, c, d;
+        if (!p || !gcode::feedBounds(*p, a, b, c, d))
+            continue;
+        if (!any)
+            x0 = a, y0 = b, x1 = c, y1 = d;
+        x0 = std::min(x0, a), y0 = std::min(y0, b), x1 = std::max(x1, c), y1 = std::max(y1, d);
+        any = true;
+    }
+    return any;
+}
+
 
 int GcodeJobPanel::selectedFile() const
 {
@@ -152,7 +304,7 @@ void GcodeJobPanel::refreshList()
         files_->addTopLevelItem(it);
     }
     const bool any = !srcs.isEmpty();
-    for (auto *b : {remove_, up_, down_, clear_})
+    for (auto *b : {remove_, up_, down_, clear_, center_, toOrigin_})
         b->setEnabled(any);
     if (any)
         files_->setCurrentItem(files_->topLevelItem(std::min(keep, static_cast<int>(srcs.size()) - 1)));

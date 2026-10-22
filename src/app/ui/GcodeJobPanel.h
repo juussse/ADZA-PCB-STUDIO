@@ -7,6 +7,8 @@
 
 #include <memory>
 
+class QCheckBox;
+class QDoubleSpinBox;
 class QLabel;
 class QListWidget;
 class QPushButton;
@@ -31,6 +33,11 @@ signals:
 private:
     void refreshList();
     void showFile(int index);
+    /// Colocación en el material: campos ↔ proyecto.
+    void populateTransform();
+    void applyTransform();
+    /// Caja de lo que cortan los programas ya colocados (false si no hay).
+    bool placedBounds(double &x0, double &y0, double &x1, double &y1) const;
 
     ProjectModel *model_;
     std::shared_ptr<const StandardJob> job_;
@@ -38,6 +45,10 @@ private:
     QListWidget *notes_;
     QLabel *summary_, *status_;
     QPushButton *open_, *remove_, *up_, *down_, *clear_;
+    QDoubleSpinBox *dx_, *dy_, *rotation_, *scale_;
+    QCheckBox *mirrorX_, *mirrorY_;
+    QPushButton *rotLeft_, *rotRight_, *center_, *toOrigin_, *resetPlace_;
+    bool loading_ = false;
 };
 
 } // namespace adza::app

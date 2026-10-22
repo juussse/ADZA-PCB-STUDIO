@@ -8,6 +8,7 @@
 #include "cam/Operation.h"
 #include "gcode/GcodeProgram.h"
 #include "gcode/StandardJob.h"
+#include "gcode/Transform.h"
 #include "machine/MachineProfile.h"
 #include "machine/GrblCommands.h"
 
@@ -962,4 +963,129 @@ TEST_CASE("0.10.1: G-code estándar: advertencias frente al material y la máqui
     CHECK_FALSE(gcode::parseProgram("G21\nG0 Z5\nG81 X10 Y10 Z-3 R2 F100\n", {}).ok());
     CHECK_FALSE(gcode::parseProgram("G21\nG0 X0 Y0\nG1 X10\n", {}).ok());   // sin F
     CHECK_FALSE(gcode::parseProgram("G21\n#1=5\n", {}).ok());                // variables
+}
+
+namespace {
+// Pieza con rectas, un arco por I/J, un arco por R, una línea con solo X y un tramo incremental
+const char *kShape = "G90 G21\n"
+                     "S9000 M3\n"
+                     "G0 X10 Y10\n"
+                     "G1 Z-1 F300\n"
+                     "G1 X40 F800\n"
+                     "G2 X50 Y20 I0 J10\n"
+                     "G1 Y40\n"
+                     "G3 X40 Y50 R10\n"
+                     "G1 X30\n"
+                     "X20\n"
+                     "G91\n"
+                     "G1 X-10 Y-5\n"
+                     "G90\n"
+                     "G1 X10 Y10\n"
+                     "G0 Z5\n"
+                     "M30\n";
+
+/// Cada movimiento del programa transformado coincide con el del original transformado a mano.
+void sameMoves(const std::string &original, const gcode::JobTransform &jt, double px, double py)
+{
+    const auto a = gcode::parseProgram(original, {});
+    REQUIRE(a.ok());
+    const auto m = gcode::makeAffine(jt, px, py);
+    const auto tr = gcode::transformProgram(original, m);
+    CHECK_FALSE(hasErrors(tr.diagnostics));
+    const auto b = gcode::parseProgram(tr.text, {});
+    REQUIRE(b.ok());
+    REQUIRE(a.moves.size() == b.moves.size());
+    for (size_t i = 0; i < a.moves.size(); ++i) {
+        double x, y;
+        m.apply(a.moves[i].to.x, a.moves[i].to.y, x, y);
+        INFO("movimiento " << i << " (línea " << a.moves[i].line << ")");
+        // El G-code lleva 4 decimales: diferencias de redondeo por debajo de 1 µm
+        CHECK(std::fabs(b.moves[i].to.x - x) < 1e-3);
+        CHECK(std::fabs(b.moves[i].to.y - y) < 1e-3);
+        CHECK(b.moves[i].to.z == doctest::Approx(a.moves[i].to.z));
+        CHECK(b.moves[i].line == a.moves[i].line);
+    }
+}
+} // namespace
+
+TEST_CASE("0.10.2: transformar G-code: desplazar, girar, espejar y escalar, con arcos")
+{
+    // Sin transformación, el programa es idéntico
+    CHECK(gcode::JobTransform{}.identity());
+    CHECK(gcode::transformProgram(kShape, gcode::makeAffine({}, 0, 0)).text == kShape);
+
+    gcode::JobTransform t;
+    t.dx = 15;
+    t.dy = -4;
+    sameMoves(kShape, t, 0, 0);                   // desplazar
+    t.rotationDeg = 90;
+    sameMoves(kShape, t, 30, 30);                 // girar alrededor del centro
+    t.rotationDeg = 37;
+    sameMoves(kShape, t, 30, 30);                 // giro cualquiera
+    t.mirrorX = true;
+    sameMoves(kShape, t, 30, 30);                 // espejo: los arcos cambian de sentido
+    t.mirrorY = true;
+    sameMoves(kShape, t, 30, 30);                 // dos espejos = giro de 180°
+    // El espejo invierte el sentido de los arcos (G2 ↔ G3)
+    gcode::JobTransform mx;
+    mx.mirrorX = true;
+    const auto mirrored = gcode::transformProgram(kShape, gcode::makeAffine(mx, 30, 30)).text;
+    CHECK(mirrored.find("G3 X10 Y20") != std::string::npos);   // G2 X50 Y20 reflejado en X=30
+    CHECK(mirrored.find("G2 X20 Y50") != std::string::npos);   // G3 X40 Y50 → G2 X20
+    // Un giro de 90° exacto: sin restos numéricos en el texto
+    gcode::JobTransform r90;
+    r90.rotationDeg = 90;
+    const auto rotated = gcode::transformProgram("G90 G21\nG0 X10 Y0\nM30\n", gcode::makeAffine(r90, 0, 0)).text;
+    CHECK(rotated.find("G0 X0 Y10") != std::string::npos);
+
+    // Escalar: los extremos coinciden y el radio R crece con la escala
+    gcode::JobTransform s;
+    s.scale = 2;
+    const auto sc = gcode::transformProgram(kShape, gcode::makeAffine(s, 0, 0));
+    CHECK(sc.text.find("R20") != std::string::npos);
+    const auto ps = gcode::parseProgram(sc.text, {});
+    REQUIRE(ps.ok());
+    CHECK(ps.maxX == doctest::Approx(100));
+    CHECK(ps.maxY == doctest::Approx(100));
+    CHECK(ps.minZ == doctest::Approx(-1));   // Z no cambia
+
+    // Mismas líneas y comentarios conservados
+    const auto withComment = gcode::transformProgram("G21\nG0 X1 Y2 (ir al inicio)\n", gcode::makeAffine(t, 0, 0)).text;
+    CHECK(withComment.find("(ir al inicio)") != std::string::npos);
+    CHECK(std::count(withComment.begin(), withComment.end(), '\n') == 2);
+}
+
+TEST_CASE("0.10.2: transformar G-code: pulgadas, posición desconocida y órdenes que no se transforman")
+{
+    // En pulgadas, el desplazamiento (en mm) se convierte
+    gcode::JobTransform t;
+    t.dx = 25.4;
+    const auto inch = gcode::transformProgram("G20 G90\nG0 X1 Y1\nM30\n", gcode::makeAffine(t, 0, 0)).text;
+    CHECK(inch.find("X2 Y1") != std::string::npos);
+    // Girar una línea con solo Y sin conocer X: error (no se puede saber dónde va)
+    gcode::JobTransform r;
+    r.rotationDeg = 90;
+    auto res = gcode::transformProgram("G21 G90\nG0 Y5\nM30\n", gcode::makeAffine(r, 0, 0));
+    CHECK(hasErrors(res.diagnostics));
+    // Sin giro, una línea con solo Y se puede desplazar
+    gcode::JobTransform d;
+    d.dy = 3;
+    res = gcode::transformProgram("G21 G90\nG0 Y5\nM30\n", gcode::makeAffine(d, 0, 0));
+    CHECK_FALSE(hasErrors(res.diagnostics));
+    CHECK(res.text.find("G0 Y8") != std::string::npos);
+    // G53, G28 y G92 se dejan tal cual, con aviso
+    res = gcode::transformProgram("G21 G90\nG0 X1 Y1\nG53 G0 X0 Y0\nM30\n", gcode::makeAffine(d, 0, 0));
+    CHECK(res.text.find("G53 G0 X0 Y0") != std::string::npos);
+    CHECK(res.diagnostics.size() == 1);
+    CHECK(res.diagnostics[0].severity == Severity::Warning);
+    // Arcos en otro plano: no se pueden girar
+    res = gcode::transformProgram("G21 G90 G18\nG0 X0 Y0 Z0\nG2 X10 Z0 I5 K0 F100\n", gcode::makeAffine(r, 0, 0));
+    CHECK(hasErrors(res.diagnostics));
+    // Caja de los avances (sin los rápidos de ir y volver)
+    const auto p = gcode::parseProgram(kShape, {});
+    double x0, y0, x1, y1;
+    REQUIRE(gcode::feedBounds(p, x0, y0, x1, y1));
+    CHECK(x0 == doctest::Approx(10));
+    CHECK(x1 == doctest::Approx(50));
+    CHECK(y1 == doctest::Approx(50));
 }

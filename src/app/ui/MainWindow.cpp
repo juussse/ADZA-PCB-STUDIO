@@ -210,6 +210,7 @@ MainWindow::MainWindow(QWidget *parent)
     });
     connect(model_, &ProjectModel::gcodeChanged, this, &MainWindow::refreshStandardJob);
     connect(model_, &ProjectModel::materialChanged, this, &MainWindow::refreshStandardJob);
+    connect(model_, &ProjectModel::jobTransformChanged, this, &MainWindow::refreshStandardJob);
     connect(simPage_, &SimulationPage::reloadRequested, this, [this] {
         if (model_->isStandardMode())
             refreshStandardJob();   // vuelve a leer los programas del proyecto
@@ -1496,7 +1497,8 @@ bool MainWindow::openProject(const QString &path)
     }
     messages_->clear();
     messages_->addMessages(r.messages);
-    model_->reset(r.layers, r.board, r.placement, r.operations, r.sequence, r.calibration, r.mode, r.material);
+    model_->reset(r.layers, r.board, r.placement, r.operations, r.sequence, r.calibration, r.mode, r.material, r.gcode,
+                  r.jobTransform);
     model_->setFilePath(path);
     model_->setModified(false);
     if (!r.machineName.isEmpty() && r.machineName != QString::fromStdString(machine_.name))

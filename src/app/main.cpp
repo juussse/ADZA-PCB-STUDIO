@@ -19,6 +19,7 @@
 //   --trabajo <pcb|estandar>  modo de trabajo (PCB o Sender estándar)
 //   --velo <0..1>             con --trabajo estandar: momento de la aparición del degradado
 //   --material <AxLxH[:tipo]> con --trabajo estandar: material base en mm (tipo: wood, metal, plastic, other)
+//   --colocar <dx,dy,giro>    con --trabajo estandar: colocación del programa (mm, mm, grados)
 #include "ui/MainWindow.h"
 #include "ui/Theme.h"
 #include "ui/PcbViewer.h"
@@ -82,6 +83,8 @@ int main(int argc, char *argv[])
     cli.addOption(veilOpt);
     QCommandLineOption materialOpt(QStringLiteral("material"), QStringLiteral("Material base AxLxH[:tipo]."), QStringLiteral("medidas"));
     cli.addOption(materialOpt);
+    QCommandLineOption placeOpt(QStringLiteral("colocar"), QStringLiteral("Colocación dx,dy,giro."), QStringLiteral("valores"));
+    cli.addOption(placeOpt);
     cli.addPositionalArgument(QStringLiteral("archivos"), QStringLiteral("Gerber, Excellon o ZIP a importar."));
     cli.process(app);
 
@@ -114,6 +117,14 @@ int main(int argc, char *argv[])
             if (kv.size() > 1)
                 mat.type = adza::board::materialTypeFromKey(kv[1].toUtf8().constData());
             w.model()->setMaterial(mat);
+        }
+        if (cli.isSet(placeOpt)) {
+            const QStringList v = cli.value(placeOpt).split(',');
+            adza::gcode::JobTransform t;
+            t.dx = v.value(0).toDouble();
+            t.dy = v.value(1).toDouble();
+            t.rotationDeg = v.value(2).toDouble();
+            w.model()->setJobTransform(t);
         }
     }
     const QStringList files = cli.positionalArguments();

@@ -790,3 +790,57 @@ TEST_CASE("0.10.1: trabajo del modo estándar: programas G-code validados, en el
     m.clearGcodePrograms();
     CHECK(m.gcodePrograms().isEmpty());
 }
+
+TEST_CASE("0.10.2: colocación del programa: se aplica al trabajo, se guarda y se deshace")
+{
+    ProjectModel m;
+    UndoHistory h(&m);
+    m.setWorkMode(board::WorkMode::Standard);
+    board::WorkMaterial mat;
+    mat.width = 200;
+    mat.height = 150;
+    mat.thickness = 12;
+    m.setMaterial(mat);
+    GcodeSource a;
+    a.name = "rect.nc";
+    a.text = "G90 G21\nS9000 M3\nG0 X10 Y10\nG1 Z-1 F300\nG1 X50 F800\nG1 Y30\nG1 X10\nG1 Y10\nG0 Z5\nM30\n";
+    m.addGcodePrograms({a});
+    h.commit();
+    const auto machine = machine::genmitsu3020ProMaxV2();
+    auto job = buildStandardJob(m, machine);
+    CHECK_FALSE(job.transformed);
+    CHECK(job.job.files[0].text == a.text.toStdString());
+
+    // Girar 90° alrededor del centro de lo que corta (30, 20) y desplazar
+    gcode::JobTransform t;
+    t.rotationDeg = 90;
+    t.dx = 50;
+    t.dy = 40;
+    m.setJobTransform(t);
+    h.commit();
+    job = buildStandardJob(m, machine);
+    REQUIRE(job.transformed);
+    CHECK(job.pivotX == doctest::Approx(30));
+    CHECK(job.pivotY == doctest::Approx(20));
+    REQUIRE(job.job.ok());
+    double x0, y0, x1, y1;
+    REQUIRE(gcode::feedBounds(*job.programs[0], x0, y0, x1, y1));
+    // El rectángulo de 40 × 20 queda de 20 × 40, con el centro en (80, 60)
+    CHECK(x1 - x0 == doctest::Approx(20));
+    CHECK(y1 - y0 == doctest::Approx(40));
+    CHECK((x0 + x1) / 2 == doctest::Approx(80));
+    CHECK((y0 + y1) / 2 == doctest::Approx(60));
+    CHECK(buildGcode(m, machine, "x").files[0].text == job.job.files[0].text);   // lo que se envía
+
+    // Se guarda con el proyecto
+    QTemporaryDir tmp;
+    const QString path = tmp.path() + "/colocado.adza";
+    REQUIRE(saveProject(path, m, "x"));
+    const auto r = loadProject(path);
+    REQUIRE(r.ok);
+    CHECK(r.jobTransform == t);
+    // Deshacer vuelve al programa tal cual
+    h.undo();
+    CHECK(m.jobTransform().identity());
+    CHECK_FALSE(buildStandardJob(m, machine).transformed);
+}

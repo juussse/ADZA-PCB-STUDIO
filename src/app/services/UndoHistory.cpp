@@ -24,6 +24,7 @@ UndoHistory::UndoHistory(ProjectModel *model, QObject *parent) : QObject(parent)
     connect(model_, &ProjectModel::calibrationChanged, this, [this] { touched(QStringLiteral("calibración")); });
     connect(model_, &ProjectModel::materialChanged, this, [this] { touched(QStringLiteral("material")); });
     connect(model_, &ProjectModel::gcodeChanged, this, [this] { touched(QStringLiteral("programas G-code")); });
+    connect(model_, &ProjectModel::jobTransformChanged, this, [this] { touched(QStringLiteral("colocación del programa")); });
     connect(model_, &ProjectModel::documentReset, this, &UndoHistory::clear);
     clear();
 }
@@ -82,7 +83,8 @@ QByteArray UndoHistory::keyOf(const ProjectSnapshot &s) const
                            {"autoPauses", s.seq.autoPauses},
                            {"calib", calibrationToJson(s.calib)},
                            {"material", materialToJson(s.material)},
-                           {"gcode", gcode}};
+                           {"gcode", gcode},
+                           {"jobTransform", jobTransformToJson(s.jobTransform)}};
     return QJsonDocument(root).toJson(QJsonDocument::Compact);
 }
 

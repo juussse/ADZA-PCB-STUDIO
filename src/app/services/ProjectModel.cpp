@@ -342,6 +342,15 @@ void ProjectModel::clearGcodePrograms()
     emit gcodeChanged();
 }
 
+void ProjectModel::setJobTransform(const gcode::JobTransform &t)
+{
+    if (t == jobTransform_)
+        return;
+    jobTransform_ = t;
+    setModified(true);
+    emit jobTransformChanged();
+}
+
 void ProjectModel::setBoard(const board::BoardSetup &b)
 {
     board_ = b;
@@ -668,9 +677,11 @@ void ProjectModel::setModified(bool m)
 void ProjectModel::reset(const QList<LayerItem> &layers, const board::BoardSetup &b,
                          const board::DesignPlacement &placement, const QList<cam::OperationSpec> &ops,
                          const SequenceSettings &settings, const calib::ProjectCalibration &calibration,
-                         board::WorkMode mode, const board::WorkMaterial &material, const QList<GcodeSource> &gcode)
+                         board::WorkMode mode, const board::WorkMaterial &material, const QList<GcodeSource> &gcode,
+                         const gcode::JobTransform &jobTransform)
 {
     gcode_ = gcode;
+    jobTransform_ = jobTransform;
     const bool modeChanged = mode != mode_;
     mode_ = mode;
     material_ = material;
@@ -692,6 +703,7 @@ void ProjectModel::reset(const QList<LayerItem> &layers, const board::BoardSetup
     emit calibrationChanged();
     emit materialChanged();
     emit gcodeChanged();
+    emit jobTransformChanged();
     if (modeChanged)
         emit workModeChanged(mode_);
     setModified(false);
@@ -700,7 +712,7 @@ void ProjectModel::reset(const QList<LayerItem> &layers, const board::BoardSetup
 
 ProjectSnapshot ProjectModel::snapshot() const
 {
-    return {layers_, board_, placement_, ops_, seq_, calib_, material_, gcode_};
+    return {layers_, board_, placement_, ops_, seq_, calib_, material_, gcode_, jobTransform_};
 }
 
 void ProjectModel::restore(const ProjectSnapshot &s)
@@ -712,6 +724,7 @@ void ProjectModel::restore(const ProjectSnapshot &s)
     calib_ = s.calib;
     material_ = s.material;
     gcode_ = s.gcode;
+    jobTransform_ = s.jobTransform;
     ops_ = s.ops;
     revisionBase_ += 1'000'000;   // por encima de cualquier revisión anterior (incluidas las ediciones)
     quint64 k = 0;
@@ -730,6 +743,7 @@ void ProjectModel::restore(const ProjectSnapshot &s)
     emit calibrationChanged();
     emit materialChanged();
     emit gcodeChanged();
+    emit jobTransformChanged();
     setModified(true);
 }
 

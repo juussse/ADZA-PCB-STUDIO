@@ -18,6 +18,7 @@ add_library(adza_core STATIC
     cam/GrblPost.h                 cam/GrblPost.cpp
     gcode/GcodeProgram.h           gcode/GcodeProgram.cpp
     gcode/StandardJob.h            gcode/StandardJob.cpp
+    gcode/Transform.h              gcode/Transform.cpp
     sim/MaterialSim.h              sim/MaterialSim.cpp
     sim/VirtualCnc.h               sim/VirtualCnc.cpp
     calib/Calibration.h            calib/Calibration.cpp

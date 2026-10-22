@@ -309,6 +309,26 @@ QJsonObject materialToJson(const board::WorkMaterial &m)
                        {"thickness", m.thickness}};
 }
 
+QJsonObject jobTransformToJson(const gcode::JobTransform &t)
+{
+    return QJsonObject{{"dx", t.dx},       {"dy", t.dy},           {"rotation", t.rotationDeg},
+                       {"scale", t.scale}, {"mirrorX", t.mirrorX}, {"mirrorY", t.mirrorY}};
+}
+
+gcode::JobTransform jobTransformFromJson(const QJsonObject &o)
+{
+    gcode::JobTransform t;
+    t.dx = o.value("dx").toDouble(0);
+    t.dy = o.value("dy").toDouble(0);
+    t.rotationDeg = o.value("rotation").toDouble(0);
+    t.scale = o.value("scale").toDouble(1);
+    if (t.scale <= 0)
+        t.scale = 1;
+    t.mirrorX = o.value("mirrorX").toBool(false);
+    t.mirrorY = o.value("mirrorY").toBool(false);
+    return t;
+}
+
 board::WorkMaterial materialFromJson(const QJsonObject &o)
 {
     board::WorkMaterial m;
@@ -448,6 +468,7 @@ bool saveProject(const QString &path, const ProjectModel &model, const QString &
         {"mode", model.isStandardMode() ? "standard" : "pcb"},
         {"material", materialToJson(model.material())},
         {"gcode", gcode},
+        {"jobTransform", jobTransformToJson(model.jobTransform())},
         {"board", boardToJson(model.board())},
         {"placement", placementToJson(model.placement())},
         {"operations", ops},
@@ -544,6 +565,7 @@ ProjectLoadResult loadProject(const QString &path)
         g.text = byName.value(entry);
         r.gcode.append(g);
     }
+    r.jobTransform = jobTransformFromJson(root.value("jobTransform").toObject());
     r.board = boardFromJson(root.value("board").toObject());
     r.placement = placementFromJson(root.value("placement").toObject());
     for (const auto &v : root.value("operations").toArray()) {
