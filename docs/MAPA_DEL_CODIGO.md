@@ -1,4 +1,4 @@
-# Mapa del código — Adza PCB Studio (v0.10.4)
+# Mapa del código — Adza PCB Studio (v0.10.5)
 
 Este documento dice **dónde está cada archivo, qué hace y dónde tocar** para cambiar
 algo. Está pensado para adaptar el programa a tu gusto sin tener que leerlo entero.
@@ -230,6 +230,7 @@ rechazaría lo marca `parseProgram()` como error y bloquea el envío.
 | `ViewCube.h/.cpp` | Cubo de orientación de las vistas 3D (tamaño, transparencia, arrastre). |
 | `LayerPanel.h/.cpp` | Lista de capas: visibilidad, función, color, opacidad. |
 | `BoardSetupPanel.h/.cpp` | Material: tamaño, espesor, margen, una/dos caras. |
+| `ReliefRender.h/.cpp` | **Relieve 3D** de la pieza en Simular y Dispositivo: malla del mapa de alturas (≤ 600 vértices por lado) rasterizada por software en franjas paralelas, color de la textura por píxel con perspectiva, luz por la normal y búfer de profundidad que usa `Render3D` para la herramienta. |
 | `MaterialPanel.h/.cpp` | Material base del modo Sender estándar: tipo, tamaño, altura, sondas que admite y validación. |
 | `GcodeJobPanel.h/.cpp` | Preparar → Programa G-code (modo estándar): archivos, orden, **colocación en el material** (desplazar, girar, espejo, escala, centrar, a X0 Y0), resumen, avisos por línea y si se puede enviar. |
 | `DesignTransformPanel.h/.cpp` | Rotar/desplazar el diseño sobre el material. |
@@ -359,6 +360,8 @@ Ejecutar: en Qt Creator, *Herramientas → Pruebas*, o `ctest` en la carpeta de 
 | Colores de la placa simulada | `ui/SimulationView.cpp` → `cellColor()`. |
 | Modo Sender estándar: color, intensidad y altura del degradado | `ui/Controls.h` → `GradientVeil::color_` (alfa = intensidad), `ui/MainWindow.cpp` → `veil_->setCoverage(1.0 / 6.0)`; duración en `GradientVeil::kShowMs` / `kHideMs`. |
 | Qué secciones de Preparar se ven en cada modo de trabajo | `ui/MainWindow.cpp` → `sections_` (campo `modes`) en `buildPreparePage`. |
+| Rendimiento con G-code grande | Preparar: `ui/PcbViewer.cpp` → `rebuildStandardPaths()` (niveles de detalle `kStdLodTol`) y `renderStandardCache()`; arranque de material: `core/sim/MaterialSim.cpp` → `HeightMap::cut()` (salta el círculo ya cortado por el tramo anterior con fresa plana); vista 3D: `ui/ReliefRender.cpp` y la caché `reliefKey_` en `ui/SimulationView.cpp`. |
+| Centro de giro de la colocación del G-code | `core/gcode/Transform.h` → `JobTransform::pivot`; `services/GcodeExport.cpp` → `buildStandardJob()`; desplegable `pivoteColocacion` en `ui/GcodeJobPanel.cpp`. |
 | Modo estándar: simulación con el material y la herramienta de cada tramo | `core/board/WorkMaterial.cpp` → `materialSurfaceColor()` / `materialDeepColor()`; `SimBoard::customMaterial` y `SimFile::toolsByLine` (de `cam::GcodeFile::toolsByLine`) en `ui/SimulationView.cpp` → `toolForMove()`, `styleFor()`; los rellenan `ui/MainWindow.cpp` (Simular), `ui/CncPage.cpp` → `pushJobToView()` y `services/GcodeExport.cpp` → `buildStandardJob()`. |
 | Modo estándar: calibración sobre el material (placa de trabajo, sondas según el material, mapa ajustado al programa) | `services/ProjectModel.cpp` → `workBoard()` (la usan Calibración, Dispositivo, Enviar y los avisos); `ui/CalibrationPage.cpp` → `applyWorkMode()`, `onWorkAreaChanged()`, `syncProbes()` (desactiva la de continuidad si el material no conduce, con `board::probesFor()`), `fitHeightMapToPcb()` (en modo estándar, lo que corta el programa) y `resetSimulatedBoard()`. |
 | Modo estándar: de los programas al trabajo (validación, M6, archivos para Simular y Dispositivo) | `services/GcodeExport.cpp` → `buildStandardJob()` (lo usa `buildGcode()` en modo estándar; aplica `ProjectModel::jobTransform()` alrededor del centro de lo que cortan los programas); `ui/MainWindow.cpp` → `refreshStandardJob()`, `importGcode()`; los programas se guardan en `services/ProjectModel` (`gcodePrograms`) y en el `.adza` (`gcode/…`). |

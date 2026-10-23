@@ -41,6 +41,7 @@ add_library(adza_app_ui STATIC
     ui/PcbViewer3D.h           ui/PcbViewer3D.cpp
     ui/ViewCube.h              ui/ViewCube.cpp
     ui/Render3D.h              ui/Render3D.cpp
+    ui/ReliefRender.h          ui/ReliefRender.cpp
     ui/ToolLibraryDialog.h     ui/ToolLibraryDialog.cpp
     ui/DesignTransformPanel.h  ui/DesignTransformPanel.cpp
     ui/OperationEditor.h       ui/OperationEditor.cpp
@@ -68,7 +69,7 @@ set_target_properties(adza_app_ui PROPERTIES AUTOMOC ON)
 # Dibujo de la placa y de la simulación: bucles por píxel y por celda que sin
 # optimizar (Debug) van varias veces más lentos. Se optimizan también en Debug.
 if(ADZA_OPTIMIZE_CORE_IN_DEBUG AND NOT MSVC)
-    set_source_files_properties(ui/ViewerTiles.cpp ui/SimulationView.cpp ui/Render3D.cpp ui/PcbViewer3D.cpp
+    set_source_files_properties(ui/ViewerTiles.cpp ui/SimulationView.cpp ui/Render3D.cpp ui/ReliefRender.cpp ui/PcbViewer3D.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
 endif()
 

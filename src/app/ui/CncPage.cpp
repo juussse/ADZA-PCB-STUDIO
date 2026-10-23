@@ -1270,6 +1270,7 @@ void CncPage::pushJobToView()
         b.surface = QColor(top.r, top.g, top.b);
         b.deep = QColor(deep.r, deep.g, deep.b);
     }
+    view_->setZScale(model_->isStandardMode() ? 1.0 : 10.0);   // material base: proporciones reales
     view_->setDefaultSide(calib_->side());
     view_->setJob(job, sender_->currentFile(), b);
     updateLive();

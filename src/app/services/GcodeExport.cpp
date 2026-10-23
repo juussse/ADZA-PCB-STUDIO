@@ -54,7 +54,11 @@ StandardJob buildStandardJob(const ProjectModel &model, const machine::MachinePr
     // Colocación: se gira, espeja y escala alrededor del centro de lo que cortan los programas
     const gcode::JobTransform &jt = model.jobTransform();
     gcode::Affine2D affine;
-    if (!jt.identity()) {
+    if (!jt.identity() && jt.pivot == gcode::JobTransform::Pivot::ProgramOrigin) {
+        s.transformed = true;
+        s.pivotX = s.pivotY = 0;   // X0 Y0 del programa
+        affine = gcode::makeAffine(jt, 0, 0);
+    } else if (!jt.identity()) {
         s.transformed = true;
         bool any = false;
         double x0 = 0, y0 = 0, x1 = 0, y1 = 0;

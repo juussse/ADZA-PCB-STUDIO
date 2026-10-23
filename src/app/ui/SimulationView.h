@@ -17,6 +17,7 @@
 
 #include "PcbViewer3D.h"   // OrbitCamera
 #include "Render3D.h"
+#include "ReliefRender.h"
 #include "board/BoardSetup.h"
 #include "board/Placement.h"
 #include "gcode/GcodeProgram.h"
@@ -263,6 +264,20 @@ private:
     QRectF detailWanted_;
     bool detailAgain_ = false;                      ///< se pidió otro mientras se calculaba
     Render3D r3d_;
+    ReliefRenderer relief_;     ///< relieve 3D de la pieza (vista 3D)
+    bool reliefDrawn_ = false;  ///< en este fotograma se dibujó el relieve (su profundidad tapa la herramienta)
+    struct ReliefKey {
+        double yaw = 0, pitch = 0, dist = 0, tx = 0, ty = 0, tz = 0, fov = 0, zScale = 0;
+        int w = 0, h = 0, side = -1;
+        quint64 texVersion = 0;
+        bool operator==(const ReliefKey &o) const
+        {
+            return yaw == o.yaw && pitch == o.pitch && dist == o.dist && tx == o.tx && ty == o.ty && tz == o.tz
+                && fov == o.fov && zScale == o.zScale && w == o.w && h == o.h && side == o.side && texVersion == o.texVersion;
+        }
+    };
+    ReliefKey reliefKey_;       ///< con qué se dibujó el relieve en caché
+    quint64 texVersion_ = 0;    ///< sube cada vez que cambia la textura del material
 
     // Trayectorias en caché. En planta la imagen es más grande que la vista: al
     // desplazarla (o al seguir a la herramienta) se reutiliza hasta salirse del margen.

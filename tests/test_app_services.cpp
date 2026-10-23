@@ -816,6 +816,7 @@ TEST_CASE("0.10.2: colocación del programa: se aplica al trabajo, se guarda y s
     t.rotationDeg = 90;
     t.dx = 50;
     t.dy = 40;
+    t.pivot = gcode::JobTransform::Pivot::CutCenter;
     m.setJobTransform(t);
     h.commit();
     job = buildStandardJob(m, machine);
@@ -839,6 +840,24 @@ TEST_CASE("0.10.2: colocación del programa: se aplica al trabajo, se guarda y s
     const auto r = loadProject(path);
     REQUIRE(r.ok);
     CHECK(r.jobTransform == t);
+    // Por defecto se gira alrededor de X0 Y0 del programa: 90° llevan (10..50, 10..30) a (−30..−10, 10..50)
+    {
+        gcode::JobTransform o;
+        o.rotationDeg = 90;
+        CHECK(o.pivot == gcode::JobTransform::Pivot::ProgramOrigin);
+        m.setJobTransform(o);
+        const auto jo = buildStandardJob(m, machine);
+        REQUIRE(gcode::feedBounds(*jo.programs[0], x0, y0, x1, y1));
+        CHECK(x0 == doctest::Approx(-30));
+        CHECK(x1 == doctest::Approx(-10));
+        CHECK(y0 == doctest::Approx(10));
+        CHECK(y1 == doctest::Approx(50));
+        // Un proyecto anterior sin el campo gira alrededor del centro (como se guardó)
+        CHECK(jobTransformFromJson(QJsonObject{{"rotation", 90}}).pivot == gcode::JobTransform::Pivot::CutCenter);
+        CHECK(jobTransformFromJson(jobTransformToJson(o)) == o);
+        m.setJobTransform(t);
+        h.commit();
+    }
     // Deshacer vuelve al programa tal cual
     h.undo();
     CHECK(m.jobTransform().identity());

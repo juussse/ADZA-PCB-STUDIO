@@ -32,8 +32,11 @@
 #include "services/GrblLink.h"
 #include "services/JobSender.h"
 #include "ui/Render3D.h"
+#include "ui/ReliefRender.h"
+#include "sim/MaterialSim.h"
 #include "services/MachineLink.h"
 #include "gcode/GcodeProgram.h"
+#include "gcode/StandardJob.h"
 #include "services/ProjectModel.h"
 #include "services/GcodeExport.h"
 #include "services/ToolLibraryStore.h"
@@ -2758,7 +2761,12 @@ TEST_CASE("0.10.2: colocar el programa en el material desde Preparar y recuperar
     CHECK((y0 + y1) / 2 == doctest::Approx(75));
     for (const auto &d : w.standardJob()->job.diagnostics)
         CHECK(d.message.find("fuera del material") == std::string::npos);
-    // Girar 90° con el botón: sigue centrado y pasa a ser alto en vez de ancho
+    // Girar 90° con el botón alrededor del centro de lo que corta: sigue centrado y pasa a ser alto
+    auto *pivot = w.findChild<QComboBox *>("pivoteColocacion");
+    REQUIRE(pivot);
+    CHECK(pivot->currentData().toInt() == static_cast<int>(gcode::JobTransform::Pivot::ProgramOrigin));   // por defecto
+    pivot->setCurrentIndex(pivot->findData(static_cast<int>(gcode::JobTransform::Pivot::CutCenter)));
+    emit pivot->activated(pivot->currentIndex());
     w.findChild<QPushButton *>("girarIzquierda")->click();
     CHECK(m->jobTransform().rotationDeg == doctest::Approx(90));
     REQUIRE(bounds(x0, y0, x1, y1));
@@ -2908,4 +2916,64 @@ TEST_CASE("0.10.4: simulación del modo estándar con la herramienta real de cad
     CHECK(widthAt(10, 30) == doctest::Approx(2).epsilon(0.2));
     m->setModified(false);
     popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("0.10.5: relieve 3D de la simulación: los huecos quedan a su profundidad y lo atravesado no se dibuja")
+{
+    sim::HeightMap m;
+    m.reset(60, 40, 10, 0.1);
+    tools::Tool mill;
+    mill.type = tools::ToolType::EndMill;
+    mill.diameter = 6;
+    for (double y = 14; y <= 26; y += 2)
+        m.cut({15, y, -5}, {30, y, -5}, mill);      // hueco de 5 mm
+    tools::Tool drill = mill;
+    drill.diameter = 8;
+    m.cut({45, 20, -11}, {45, 20, -11}, drill);      // agujero pasante
+    QImage tex(m.nx(), m.ny(), QImage::Format_ARGB32_Premultiplied);
+    tex.fill(qRgb(200, 160, 110));
+    for (int j = 0; j < m.ny(); ++j)
+        for (int i = 0; i < m.nx(); ++i)
+            if (m.through(i, j))
+                tex.setPixel(i, m.ny() - 1 - j, 0);   // como la textura de la vista
+    OrbitCamera cam;
+    cam.target = {30, 20, -2};
+    cam.yawDeg = 0;
+    cam.pitchDeg = 70;
+    cam.distance = 120;
+    ReliefRenderer r;
+    ReliefRenderer::Params p;
+    p.map = &m;
+    p.colors = &tex;
+    p.zScale = 1;
+    const int W = 800, H = 600;
+    r.render(p, cam, W, H);
+    REQUIRE(r.depth().size() == static_cast<size_t>(W) * H);
+    CHECK(r.gridX() > 50);
+    auto pixel = [&](double x, double y, double z) {
+        QPointF q;
+        REQUIRE(cam.project({x, y, z}, W, H, q));
+        return QPoint(static_cast<int>(q.x()), static_cast<int>(q.y()));
+    };
+    auto depthAt = [&](QPoint q) { return r.depth()[static_cast<size_t>(q.y()) * W + q.x()]; };
+    // En el centro del hueco, la profundidad dibujada es la del fondo (Z −5), no la de la superficie
+    auto viewDistance = [&](Vec3 q) {
+        const Vec3 pos = cam.position();
+        Vec3 f{cam.target.x - pos.x, cam.target.y - pos.y, cam.target.z - pos.z};
+        const double l = std::sqrt(f.x * f.x + f.y * f.y + f.z * f.z);
+        return ((q.x - pos.x) * f.x + (q.y - pos.y) * f.y + (q.z - pos.z) * f.z) / l;
+    };
+    const QPoint bottom = pixel(22.5, 20, -5), surface = pixel(22.5, 34, 0);
+    REQUIRE(depthAt(bottom) > 0);
+    REQUIRE(depthAt(surface) > 0);
+    CHECK(1 / depthAt(bottom) == doctest::Approx(viewDistance({22.5, 20, -5})).epsilon(0.01));
+    CHECK(1 / depthAt(bottom) > viewDistance({22.5, 20, 0}) + 3);
+    CHECK(1 / depthAt(surface) == doctest::Approx(viewDistance({22.5, 34, 0})).epsilon(0.01));
+    // En el agujero pasante no hay relieve (se ve el fondo)
+    const QPoint hole = pixel(45, 20, 0);
+    CHECK(qAlpha(r.image().pixel(hole)) == 0);
+    // Fuera de la pieza, nada
+    CHECK(depthAt(QPoint(2, 2)) == 0);
+    // Las paredes reciben menos luz que la superficie plana
+    CHECK(qGray(r.image().pixel(surface)) > 0);
 }

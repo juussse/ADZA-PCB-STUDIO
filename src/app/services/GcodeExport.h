@@ -25,7 +25,7 @@ struct StandardJob {
     std::vector<Diagnostics> fileDiagnostics;   ///< avisos de cada archivo (línea = la del archivo)
     std::vector<int> toolChanges;   ///< cambios de herramienta (M6) convertidos en cada archivo
     bool transformed = false;       ///< se aplicó la colocación del proyecto (desplazar, girar…)
-    double pivotX = 0, pivotY = 0;  ///< centro del giro: el de lo que cortan los programas originales
+    double pivotX = 0, pivotY = 0;  ///< centro del giro: X0 Y0 o el centro de lo que cortan los programas originales
 };
 
 /// Prepara el trabajo del modo estándar a partir de los programas del proyecto. Lo que GRBL

@@ -106,13 +106,31 @@ void Render3D::addPolygon(const std::vector<Vec3> &pts, QRgb color, float alpha,
     }
 }
 
-void Render3D::addOccluderBox(double x0, double y0, double x1, double y1, double zBottom, double zTop)
+void Render3D::addOccluderBox(double x0, double y0, double x1, double y1, double zBottom, double zTop, bool top)
 {
     const Vec3 v[8] = {{x0, y0, zBottom}, {x1, y0, zBottom}, {x1, y1, zBottom}, {x0, y1, zBottom},
                        {x0, y0, zTop},    {x1, y0, zTop},    {x1, y1, zTop},    {x0, y1, zTop}};
     const int f[6][4] = {{0, 1, 5, 4}, {1, 2, 6, 5}, {2, 3, 7, 6}, {3, 0, 4, 7}, {4, 5, 6, 7}, {3, 2, 1, 0}};
-    for (const auto &q : f)
-        addPolygon({v[q[0]], v[q[1]], v[q[2]], v[q[3]]}, 0, 1, true);
+    for (int i = 0; i < 6; ++i)
+        if (top || i != 4)
+            addPolygon({v[f[i][0]], v[f[i][1]], v[f[i][2]], v[f[i][3]]}, 0, 1, true);
+}
+
+void Render3D::setInitialDepth(const std::vector<float> &full, int fullWidth)
+{
+    if (fullWidth <= 0 || full.size() < static_cast<size_t>(fullWidth))
+        return;
+    const int fullHeight = static_cast<int>(full.size() / static_cast<size_t>(fullWidth));
+    for (int y = 0; y < h_; ++y) {
+        const int fy = clip_.y() + y;
+        if (fy < 0 || fy >= fullHeight)
+            continue;
+        for (int x = 0; x < w_; ++x) {
+            const int fx = clip_.x() + x;
+            if (fx >= 0 && fx < fullWidth)
+                depth_[static_cast<size_t>(y) * w_ + x] = full[static_cast<size_t>(fy) * fullWidth + fx];
+        }
+    }
 }
 
 void Render3D::addFrustum(const Vec3 &base, double h0, double h1, double r0, double r1, QRgb color, float alpha,

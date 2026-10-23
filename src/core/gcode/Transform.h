@@ -23,13 +23,17 @@ namespace adza::gcode {
 
 /// Colocación del trabajo: p' = R·S·M·(p − pivote) + pivote + (dx, dy).
 struct JobTransform {
+    /// Alrededor de qué se gira, espeja y escala: X0 Y0 del propio programa (su esquina sigue
+    /// en la del material si no se desplaza) o el centro de lo que corta (gira en su sitio).
+    enum class Pivot { ProgramOrigin, CutCenter };
+    Pivot pivot = Pivot::ProgramOrigin;
     double dx = 0, dy = 0;          ///< desplazamiento (mm)
     double rotationDeg = 0;         ///< giro antihorario (grados)
     double scale = 1.0;             ///< escala en X e Y (Z no cambia)
     bool mirrorX = false;           ///< espejo izquierda ↔ derecha
     bool mirrorY = false;           ///< espejo arriba ↔ abajo
 
-    bool identity() const;
+    bool identity() const;   ///< sin efecto (el pivote da igual)
     bool operator==(const JobTransform &o) const;
     bool operator!=(const JobTransform &o) const { return !(*this == o); }
 };

@@ -61,6 +61,7 @@ void HeightMap::reset(double width, double height, double thickness, double cell
     z_.assign(static_cast<size_t>(nx_) * ny_, 0.0f);
     exposed_.assign(static_cast<size_t>(nx_) * ny_, 0);
     newThrough_.clear();
+    lastFlat_ = false;
     dirtyMinI_ = 0, dirtyMinJ_ = 0, dirtyMaxI_ = nx_ - 1, dirtyMaxJ_ = ny_ - 1;
 }
 
@@ -103,6 +104,11 @@ void HeightMap::markThrough(int i, int j)
 void HeightMap::cut(const cam::Point3 &a, const cam::Point3 &b, const tools::Tool &tool)
 {
     newThrough_.clear();
+    // ¿Sigue al tramo anterior, horizontal, a la misma Z y con la misma fresa plana?
+    const bool flat = tool.type == tools::ToolType::EndMill && std::fabs(a.z - b.z) < 1e-9;
+    const bool follows = flat && lastFlat_ && std::fabs(a.x - lastX_) < 1e-9 && std::fabs(a.y - lastY_) < 1e-9
+                         && std::fabs(a.z - lastZ_) < 1e-9 && std::fabs(tool.diameter - lastDia_) < 1e-12;
+    lastFlat_ = false;
     if (nx_ == 0)
         return;
     const bool laser = tool.type == tools::ToolType::Laser;
@@ -127,6 +133,9 @@ void HeightMap::cut(const cam::Point3 &a, const cam::Point3 &b, const tools::Too
     const float bottom = -static_cast<float>(t_);
     const double reach2 = reach * reach;
     const double len = std::sqrt(len2);
+    // Celdas dentro del círculo del principio: ya las cortó el tramo anterior (holgura de
+    // una milésima de celda para no saltar ninguna que esté justo en el borde)
+    const double skip2 = follows ? reach2 - 1e-3 * cell_ * reach : -1;
     for (int j = j0; j <= j1; ++j) {
         const double cy = (j + 0.5) * cell_;
         // Solo el tramo de la fila que toca la cápsula (segmento + radio): en un
@@ -170,7 +179,21 @@ void HeightMap::cut(const cam::Point3 &a, const cam::Point3 &b, const tools::Too
             continue;
         const int ia = std::max(i0, static_cast<int>(std::floor(xa / cell_)) - 1);
         const int ib = std::min(i1, static_cast<int>(std::floor(xb / cell_)) + 1);
+        // Tramo de la fila dentro del círculo del principio (se salta entero)
+        int sa = ib + 1, sb = ib;
+        if (skip2 > 0) {
+            const double h = cy - a.y;
+            if (h * h < skip2) {
+                const double ws = std::sqrt(skip2 - h * h);
+                sa = static_cast<int>(std::ceil((a.x - ws) / cell_ - 0.5));    // centro ≥ a.x − ws
+                sb = static_cast<int>(std::floor((a.x + ws) / cell_ - 0.5));   // centro ≤ a.x + ws
+            }
+        }
         for (int i = ia; i <= ib; ++i) {
+            if (i >= sa && i <= sb) {
+                i = sb;   // ya cortado
+                continue;
+            }
             const double cx = (i + 0.5) * cell_;
             double t = len2 > 1e-18 ? ((cx - a.x) * dx + (cy - a.y) * dy) / len2 : 0.0;
             t = std::clamp(t, 0.0, 1.0);
@@ -200,6 +223,10 @@ void HeightMap::cut(const cam::Point3 &a, const cam::Point3 &b, const tools::Too
                 touch(i, j);
             }
         }
+    }
+    if (flat) {
+        lastFlat_ = true;
+        lastX_ = b.x, lastY_ = b.y, lastZ_ = b.z, lastDia_ = tool.diameter;
     }
 }
 

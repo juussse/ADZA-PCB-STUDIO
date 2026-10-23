@@ -118,6 +118,7 @@ private:
     QListWidget *events_;
     QPlainTextEdit *code_;
     QDoubleSpinBox *zScale_;
+    bool realProportions_ = false;   ///< material base: exageración ×1 en lugar de ×10
     QComboBox *camera_;
     QCheckBox *removal_, *paths_;
     FloatingPanel *codePanel_;

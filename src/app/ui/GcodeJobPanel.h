@@ -8,6 +8,7 @@
 #include <memory>
 
 class QCheckBox;
+class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
 class QListWidget;
@@ -47,6 +48,7 @@ private:
     QPushButton *open_, *remove_, *up_, *down_, *clear_;
     QDoubleSpinBox *dx_, *dy_, *rotation_, *scale_;
     QCheckBox *mirrorX_, *mirrorY_;
+    QComboBox *pivot_;
     QPushButton *rotLeft_, *rotRight_, *center_, *toOrigin_, *resetPlace_;
     bool loading_ = false;
 };

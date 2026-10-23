@@ -143,3 +143,58 @@ TEST_CASE("HeightMap: el corte por filas da lo mismo que recorrer todo el rectá
             diff += std::fabs(m.at(i, j) - ref[static_cast<size_t>(j) * m.nx() + i]) > 1e-6f;
     CHECK(diff == 0);
 }
+
+TEST_CASE("0.10.5: HeightMap: saltar el círculo ya cortado por el tramo anterior da exactamente lo mismo")
+{
+    tools::Tool mill;
+    mill.type = tools::ToolType::EndMill;
+    mill.diameter = 6;
+    // Trayectoria trocoidal: arcos pequeños divididos en tramos muy cortos, a dos profundidades
+    std::vector<cam::Point3> pts;
+    for (double z : {-1.0, -2.5}) {
+        double x = 10;
+        for (int k = 0; k < 40; ++k) {
+            for (int s = 0; s <= 16; ++s) {
+                const double a = 3.14159265358979 * s / 16;
+                pts.push_back({x + 0.4 - 0.4 * std::cos(a), 20 + 0.4 * std::sin(a), z});
+            }
+            x += 0.8;
+        }
+    }
+    sim::HeightMap fast, plain;
+    fast.reset(60, 40, 6, 0.05);
+    plain.reset(60, 40, 6, 0.05);
+    for (size_t i = 1; i < pts.size(); ++i) {
+        fast.cut(pts[i - 1], pts[i], mill);
+        plain.cut(pts[i - 1], pts[i], mill);
+        plain.cut({0, 0, 1}, {0, 0, 1}, mill);   // tramo en el aire: rompe la continuidad (sin atajo)
+    }
+    REQUIRE(fast.nx() == plain.nx());
+    int diff = 0, cut = 0;
+    for (int j = 0; j < fast.ny(); ++j)
+        for (int i = 0; i < fast.nx(); ++i) {
+            diff += fast.at(i, j) != plain.at(i, j);
+            cut += fast.at(i, j) < -0.5f;
+        }
+    CHECK(cut > 1000);
+    CHECK(diff == 0);
+    // Con una fresa en V no hay atajo (su profundidad depende de la distancia): también igual
+    tools::Tool v;
+    v.type = tools::ToolType::VBit;
+    v.diameter = 3;
+    v.angleDeg = 60;
+    v.tipDiameter = 0.1;
+    sim::HeightMap a, b;
+    a.reset(60, 40, 6, 0.05);
+    b.reset(60, 40, 6, 0.05);
+    for (size_t i = 1; i < pts.size(); ++i) {
+        a.cut(pts[i - 1], pts[i], v);
+        b.cut(pts[i - 1], pts[i], v);
+        b.cut({0, 0, 1}, {0, 0, 1}, v);
+    }
+    diff = 0;
+    for (int j = 0; j < a.ny(); ++j)
+        for (int i = 0; i < a.nx(); ++i)
+            diff += a.at(i, j) != b.at(i, j);
+    CHECK(diff == 0);
+}

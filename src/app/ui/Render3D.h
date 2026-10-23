@@ -36,8 +36,12 @@ public:
 
     /// Polígono convexo plano (se recorta en el plano cercano).
     void addPolygon(const std::vector<Vec3> &pts, QRgb color, float alpha, bool depthOnly = false);
-    /// Caja de la placa: solo profundidad (tapa lo que queda detrás).
-    void addOccluderBox(double x0, double y0, double x1, double y1, double zBottom, double zTop);
+    /// Caja de la placa: solo profundidad (tapa lo que queda detrás). Sin la cara de arriba
+    /// (`top` = false) cuando esa la pone el relieve con setInitialDepth().
+    void addOccluderBox(double x0, double y0, double x1, double y1, double zBottom, double zTop, bool top = true);
+    /// Profundidad inicial (1/distancia por píxel de la vista completa, `fullWidth` de ancho):
+    /// el relieve de la pieza tapa la herramienta y deja verla dentro de los huecos.
+    void setInitialDepth(const std::vector<float> &full, int fullWidth);
     /// Sólido de revolución vertical (tronco de cono) translúcido.
     void addFrustum(const Vec3 &base, double h0, double h1, double r0, double r1, QRgb color, float alpha,
                     bool capBottom = true, bool capTop = true);

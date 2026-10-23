@@ -27,6 +27,7 @@
 #include "services/ProjectModel.h"
 #include "ui/OperationsPage.h"
 #include "ui/SimulationPage.h"
+#include "ui/SimulationView.h"
 #include "ui/SafetyDialogs.h"
 #include "ui/ToolChangeDialog.h"
 #include "ui/Controls.h"
@@ -177,11 +178,9 @@ int main(int argc, char *argv[])
             w.showTab(static_cast<adza::app::MainWindow::Tab>(t));
             if (t == adza::app::MainWindow::TabSimulation && w.simulationPage()->program()) {
                 auto *sim = w.simulationPage();
-                if (v == QLatin1String("3d")) {
-                    for (auto *b : sim->findChildren<QPushButton *>())
-                        if (b->text() == QLatin1String("3D"))
-                            b->click();
-                }
+                if (v == QLatin1String("3d"))
+                    if (auto *view = sim->findChild<adza::app::SimulationView *>())
+                        view->setMode(adza::app::SimulationView::Mode::ThreeD);
                 if (fileIdx > 0)
                     sim->showFile(fileIdx);
                 if (follow)

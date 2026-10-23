@@ -378,6 +378,12 @@ void SimulationPage::pushJobToView()
     b.copperOnTop = st.doubleSided || st.copperOnTopSide;
     b.copperOnBottom = st.doubleSided || !st.copperOnTopSide;
     b.customMaterial = st.customMaterial;
+    // Exageración de la profundidad: ×10 en una PCB (cortes de décimas de mm); con un
+    // material base, sus proporciones reales (×1). Solo al cambiar de uno a otro.
+    if (st.customMaterial != realProportions_) {
+        realProportions_ = st.customMaterial;
+        zScale_->setValue(realProportions_ ? 1 : 10);
+    }
     b.surface = st.surface;
     b.deep = st.deep;
     std::vector<SimFile> job;

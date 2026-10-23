@@ -635,6 +635,7 @@ void SimulationView::fillTexture(const sim::HeightMap &m, bool copper, QImage &i
 
 void SimulationView::updateTexture(int side)
 {
+    ++texVersion_;   // el relieve 3D se vuelve a dibujar
     sim::HeightMap &m = cur_[side];
     if (m.nx() == 0)
         return;
@@ -1111,9 +1112,23 @@ void SimulationView::drawBoard(QPainter &p)
             p.drawLine(poly[2], poly[3]);
     }
     if (cp.z > 0) {
-        texturedRect(0, texFor(s), 0, 0, Wm, Hm);
-        if (detailOk && detail_.face == s)
-            texturedRect(0, detail_.tex, detail_.x0, detail_.y0, detail_.x0 + detail_.w, detail_.y0 + detail_.h);
+        // Relieve 3D real de la pieza (paredes y fondos de los cortes a su altura)
+        if (tex_[s].isNull() || cur_[s].dirty())
+            updateTexture(s);
+        // Solo se rasteriza de nuevo si cambió la cámara, el material o el tamaño (al mover
+        // la herramienta sin cortar, o al repintar por otra cosa, se reutiliza)
+        const ReliefKey key{cam_.yawDeg, cam_.pitchDeg, cam_.distance, cam_.target.x, cam_.target.y, cam_.target.z,
+                            cam_.fovDeg, zScale_, width(), height(), s, texVersion_};
+        if (!(key == reliefKey_)) {
+            ReliefRenderer::Params rp;
+            rp.map = &cur_[s];
+            rp.colors = &tex_[s];
+            rp.zScale = zScale_;
+            relief_.render(rp, cam_, width(), height());
+            reliefKey_ = key;
+        }
+        p.drawImage(QPointF(0, 0), relief_.image());
+        reliefDrawn_ = true;
     }
 }
 
@@ -1176,10 +1191,14 @@ void SimulationView::drawTool3D(QPainter &p, const cam::Point3 &pos, bool on)
     if (clip.isEmpty())
         return;
     r3d_.begin(width(), height(), cam_, clip);
-    // La placa como caja que solo escribe profundidad: tapa la herramienta píxel a píxel
+    // La placa como caja que solo escribe profundidad: tapa la herramienta píxel a píxel. Con
+    // el relieve dibujado, la cara de arriba es el relieve (la herramienta se ve en los huecos)
     const double c = cur_[0].nx() > 0 ? cur_[0].cell() : 0;
+    const bool relief = reliefDrawn_ && relief_.depth().size() == static_cast<size_t>(width()) * height();
+    if (relief)
+        r3d_.setInitialDepth(relief_.depth(), width());
     r3d_.addOccluderBox(0, 0, std::max(board_.width, cur_[0].nx() * c), std::max(board_.height, cur_[0].ny() * c),
-                        mapZ(-board_.thickness), 0);
+                        mapZ(-board_.thickness), 0, !relief);
     const QRgb steel = qRgb(170, 200, 235);
     const float alpha = 0.5f;
     for (size_t k = 0; k < parts.size(); ++k) {
@@ -1414,6 +1433,7 @@ void SimulationView::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
     p.fillRect(rect(), theme::viewportBackground());
+    reliefDrawn_ = false;
     const auto *pr = prog();
     size_t cur = 0;
     cam::Point3 pos{0, 0, 0};

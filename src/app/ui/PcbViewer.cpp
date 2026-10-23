@@ -665,22 +665,12 @@ void PcbViewer::paintEvent(QPaintEvent *)
         // Sin capas ni operaciones de PCB: el material base y el programa G-code
         drawWorkMaterial(p);
         if (!stdPrograms_.empty()) {
-            p.save();
-            p.setWorldTransform(worldToScreen(), true);
-            QPen rapid(QColor(150, 162, 184, 150), 1.0, Qt::DashLine);
-            rapid.setCosmetic(true);
-            QPen feed(QColor(70, 200, 255), 1.3);
-            feed.setCosmetic(true);
-            QPen out(QColor(240, 72, 72), 2.2);
-            out.setCosmetic(true);
-            p.setBrush(Qt::NoBrush);
-            p.setPen(rapid);
-            p.drawPath(stdRapids_);
-            p.setPen(feed);
-            p.drawPath(stdFeeds_);
-            p.setPen(out);
-            p.drawPath(stdOutside_);
-            p.restore();
+            // Imagen en caché: solo se vuelve a dibujar al cambiar la vista o el programa
+            // (mover el ratón, medir o las notificaciones repintan sin coste)
+            const qreal dpr = devicePixelRatioF();
+            if (stdCacheDirty_ || stdCacheXf_ != worldToScreen() || stdCache_.size() != size() * dpr)
+                renderStandardCache();
+            p.drawImage(QPointF(0, 0), stdCache_);
         }
         drawMeasurement(p);
         everPainted_ = true;
@@ -830,39 +820,103 @@ void PcbViewer::setStandardPrograms(std::vector<std::shared_ptr<const gcode::Pro
     update();
 }
 
+namespace {
+constexpr double kStdLodTol[] = {0.0, 0.02, 0.08, 0.3, 1.2};   // mm
+}
+
+void PcbViewer::renderStandardCache()
+{
+    const qreal dpr = devicePixelRatioF();
+    stdCache_ = QImage(size() * dpr, QImage::Format_ARGB32_Premultiplied);
+    stdCache_.setDevicePixelRatio(dpr);
+    stdCache_.fill(Qt::transparent);
+    stdCacheXf_ = worldToScreen();
+    stdCacheDirty_ = false;
+    // Nivel de detalle: el más simple cuyo error queda por debajo de medio píxel
+    const double tolWorld = 0.5 / std::max(1e-9, scale_);
+    int lod = 0;
+    for (int k = 0; k < kStdLods; ++k)
+        if (kStdLodTol[k] <= tolWorld)
+            lod = k;
+    QPainter p(&stdCache_);
+    // Suavizado solo si hay pocos puntos: con decenas de miles es lo que más cuesta
+    p.setRenderHint(QPainter::Antialiasing, stdPoints_[lod] < 20000);
+    p.setWorldTransform(stdCacheXf_);
+    QPen rapid(QColor(150, 162, 184, 150), 1.0, Qt::DashLine);
+    QPen feed(QColor(70, 200, 255), 1.3);
+    QPen out(QColor(240, 72, 72), 2.2);
+    const QPen pens[3] = {rapid, feed, out};
+    const QRectF visible = stdCacheXf_.inverted().mapRect(QRectF(rect())).adjusted(-1, -1, 1, 1);
+    for (int kind = 0; kind < 3; ++kind) {
+        QPen pen = pens[kind];
+        pen.setCosmetic(true);
+        p.setPen(pen);
+        for (const auto &poly : stdLines_[kind][lod])
+            if (poly.boundingRect().intersects(visible))
+                p.drawPolyline(poly);
+    }
+}
+
 void PcbViewer::rebuildStandardPaths()
 {
-    stdRapids_ = QPainterPath();
-    stdFeeds_ = QPainterPath();
-    stdOutside_ = QPainterPath();
+    for (auto &kind : stdLines_)
+        for (auto &lod : kind)
+            lod.clear();
+    std::fill(std::begin(stdPoints_), std::end(stdPoints_), size_t(0));
+    stdCacheDirty_ = true;
     stdBounds_ = QRectF();
     const auto &m = model_->material();
     const double eps = 1e-3;
     auto outXY = [&](const cam::Point3 &q) {
         return q.x < -eps || q.y < -eps || q.x > m.width + eps || q.y > m.height + eps;
     };
-    // Cada tipo de tramo en su propio trazado: se encadena mientras sea continuo
-    auto add = [](QPainterPath &path, const cam::Point3 &a, const cam::Point3 &b) {
-        const QPointF pa(a.x, a.y), pb(b.x, b.y);
-        if (path.elementCount() == 0 || path.currentPosition() != pa)
-            path.moveTo(pa);
-        path.lineTo(pb);
-    };
+    // Polilíneas por tipo de tramo (0 rápido, 1 avance, 2 fuera del material): se encadenan
+    // mientras el recorrido es continuo y del mismo tipo; cada una, partida en trozos de
+    // tamaño moderado para descartar deprisa lo que queda fuera de la vista
+    std::vector<QPolygonF> full[3];
+    int lastKind = -1;
+    QPointF lastEnd;
     for (const auto &prog : stdPrograms_) {
         if (!prog)
             continue;
         for (const auto &mv : prog->moves) {
             const bool inside = std::min(mv.from.z, mv.to.z) < -eps;
-            if (mv.kind == gcode::MoveKind::Rapid)
-                add(stdRapids_, mv.from, mv.to);
-            else if (inside && (outXY(mv.from) || outXY(mv.to)))
-                add(stdOutside_, mv.from, mv.to);
-            else
-                add(stdFeeds_, mv.from, mv.to);
+            const int kind = mv.kind == gcode::MoveKind::Rapid ? 0 : inside && (outXY(mv.from) || outXY(mv.to)) ? 2 : 1;
+            const QPointF a(mv.from.x, mv.from.y), b(mv.to.x, mv.to.y);
+            if (kind != lastKind || a != lastEnd || full[kind].back().size() > 4000)
+                full[kind].push_back(QPolygonF{a});
+            full[kind].back() << b;
+            lastKind = kind;
+            lastEnd = b;
         }
         if (prog->hasBounds)
             stdBounds_ = stdBounds_.united(QRectF(QPointF(prog->minX, prog->minY), QPointF(prog->maxX, prog->maxY)));
     }
+    // Niveles de detalle: quitar los puntos a menos de la tolerancia del último que queda
+    for (int kind = 0; kind < 3; ++kind)
+        for (int k = 0; k < kStdLods; ++k) {
+            const double tol2 = kStdLodTol[k] * kStdLodTol[k];
+            auto &out = stdLines_[kind][k];
+            out.reserve(full[kind].size());
+            for (const auto &poly : full[kind]) {
+                if (k == 0) {
+                    out.push_back(poly);
+                    stdPoints_[k] += static_cast<size_t>(poly.size());
+                    continue;
+                }
+                QPolygonF q;
+                q << poly.front();
+                for (int i = 1; i + 1 < poly.size(); ++i) {
+                    const QPointF d = poly[i] - q.back();
+                    if (d.x() * d.x() + d.y() * d.y() >= tol2)
+                        q << poly[i];
+                }
+                if (poly.size() > 1)
+                    q << poly.back();
+                stdPoints_[k] += static_cast<size_t>(q.size());
+                out.push_back(std::move(q));
+            }
+        }
 }
 
 void PcbViewer::drawWorkMaterial(QPainter &p)

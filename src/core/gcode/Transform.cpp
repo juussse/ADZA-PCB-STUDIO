@@ -70,7 +70,7 @@ bool JobTransform::identity() const
 bool JobTransform::operator==(const JobTransform &o) const
 {
     return dx == o.dx && dy == o.dy && rotationDeg == o.rotationDeg && scale == o.scale && mirrorX == o.mirrorX
-        && mirrorY == o.mirrorY;
+        && mirrorY == o.mirrorY && pivot == o.pivot;
 }
 
 void Affine2D::apply(double x, double y, double &ox, double &oy) const

@@ -62,6 +62,12 @@ private:
     std::vector<float> z_;
     std::vector<uint8_t> exposed_;
     std::vector<int> newThrough_;
+    // Último tramo horizontal con fresa plana: el círculo de su final ya está cortado a esa
+    // profundidad, así que el tramo siguiente que empieza ahí (misma Z y herramienta) lo salta.
+    // En trayectorias de arcos pequeños (cada arco son decenas de tramos de 0,1 mm) evita
+    // repasar decenas de veces las mismas celdas.
+    bool lastFlat_ = false;
+    double lastX_ = 0, lastY_ = 0, lastZ_ = 0, lastDia_ = 0;
     int dirtyMinI_ = 1, dirtyMinJ_ = 1, dirtyMaxI_ = 0, dirtyMaxJ_ = 0;
 };
 

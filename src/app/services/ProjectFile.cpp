@@ -311,8 +311,13 @@ QJsonObject materialToJson(const board::WorkMaterial &m)
 
 QJsonObject jobTransformToJson(const gcode::JobTransform &t)
 {
-    return QJsonObject{{"dx", t.dx},       {"dy", t.dy},           {"rotation", t.rotationDeg},
-                       {"scale", t.scale}, {"mirrorX", t.mirrorX}, {"mirrorY", t.mirrorY}};
+    return QJsonObject{{"dx", t.dx},
+                       {"dy", t.dy},
+                       {"rotation", t.rotationDeg},
+                       {"scale", t.scale},
+                       {"mirrorX", t.mirrorX},
+                       {"mirrorY", t.mirrorY},
+                       {"pivot", t.pivot == gcode::JobTransform::Pivot::CutCenter ? "center" : "origin"}};
 }
 
 gcode::JobTransform jobTransformFromJson(const QJsonObject &o)
@@ -326,6 +331,10 @@ gcode::JobTransform jobTransformFromJson(const QJsonObject &o)
         t.scale = 1;
     t.mirrorX = o.value("mirrorX").toBool(false);
     t.mirrorY = o.value("mirrorY").toBool(false);
+    // Proyectos de la v0.10.2–0.10.4 (sin el campo): giraban alrededor del centro
+    t.pivot = o.value("pivot").toString(QStringLiteral("center")) == QLatin1String("origin")
+                  ? gcode::JobTransform::Pivot::ProgramOrigin
+                  : gcode::JobTransform::Pivot::CutCenter;
     return t;
 }
 

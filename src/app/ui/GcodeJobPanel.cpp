@@ -8,6 +8,7 @@
 #include "gcode/Transform.h"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -101,7 +102,7 @@ GcodeJobPanel::GcodeJobPanel(ProjectModel *model, QWidget *parent)
     pf->addRow(QStringLiteral("Desplazar:"), moveRow);
     rotation_ = spin(-360, 360, 2, QStringLiteral(" °"), QStringLiteral("girarGrados"));
     rotation_->setSingleStep(90);
-    rotation_->setToolTip(QStringLiteral("Giro antihorario alrededor del centro de lo que corta el programa"));
+    rotation_->setToolTip(QStringLiteral("Giro antihorario alrededor del punto elegido abajo"));
     rotLeft_ = new QPushButton(QStringLiteral("↺ 90°"));
     rotLeft_->setObjectName(QStringLiteral("girarIzquierda"));
     rotLeft_->setToolTip(QStringLiteral("Girar 90° a la izquierda"));
@@ -113,6 +114,14 @@ GcodeJobPanel::GcodeJobPanel(ProjectModel *model, QWidget *parent)
     rotRow->addWidget(rotLeft_);
     rotRow->addWidget(rotRight_);
     pf->addRow(QStringLiteral("Girar:"), rotRow);
+    pivot_ = new QComboBox;
+    pivot_->setObjectName(QStringLiteral("pivoteColocacion"));
+    pivot_->addItem(QStringLiteral("X0 Y0 del programa"), static_cast<int>(gcode::JobTransform::Pivot::ProgramOrigin));
+    pivot_->addItem(QStringLiteral("Centro de lo que corta"), static_cast<int>(gcode::JobTransform::Pivot::CutCenter));
+    pivot_->setToolTip(QStringLiteral("Punto alrededor del que se gira, espeja y escala.\n"
+                                      "X0 Y0 del programa: su esquina sigue en la del material si no se desplaza.\n"
+                                      "Centro de lo que corta: la pieza gira en su sitio."));
+    pf->addRow(QStringLiteral("Alrededor de:"), pivot_);
     mirrorX_ = new QCheckBox(QStringLiteral("Izquierda ↔ derecha"));
     mirrorX_->setObjectName(QStringLiteral("espejoX"));
     mirrorY_ = new QCheckBox(QStringLiteral("Arriba ↔ abajo"));
@@ -138,8 +147,8 @@ GcodeJobPanel::GcodeJobPanel(ProjectModel *model, QWidget *parent)
     placeButtons->addWidget(toOrigin_);
     placeButtons->addWidget(resetPlace_);
     pf->addRow(placeButtons);
-    auto *placeNote = new QLabel(QStringLiteral("<span style='color:gray'>Gira, espeja y escala alrededor del centro de lo "
-                                                "que corta el programa; Z no cambia. Se aplica al simular y al enviar.</span>"));
+    auto *placeNote = new QLabel(QStringLiteral("<span style='color:gray'>Z no cambia. La colocación se aplica al simular y "
+                                                "al enviar.</span>"));
     placeNote->setWordWrap(true);
     pf->addRow(placeNote);
     v->addWidget(place);
@@ -193,6 +202,7 @@ GcodeJobPanel::GcodeJobPanel(ProjectModel *model, QWidget *parent)
         connect(sp, &QDoubleSpinBox::valueChanged, this, &GcodeJobPanel::applyTransform);
     for (auto *cb : {mirrorX_, mirrorY_})
         connect(cb, &QCheckBox::toggled, this, &GcodeJobPanel::applyTransform);
+    connect(pivot_, &QComboBox::activated, this, &GcodeJobPanel::applyTransform);
     auto turn = [this](double deg) {
         double r = std::remainder(rotation_->value() + deg, 360.0);   // en (−180, 180]
         if (r <= -180)
@@ -235,6 +245,7 @@ void GcodeJobPanel::populateTransform()
     scale_->setValue(t.scale * 100);
     mirrorX_->setChecked(t.mirrorX);
     mirrorY_->setChecked(t.mirrorY);
+    pivot_->setCurrentIndex(pivot_->findData(static_cast<int>(t.pivot)));
     loading_ = false;
 }
 
@@ -249,6 +260,7 @@ void GcodeJobPanel::applyTransform()
     t.scale = scale_->value() / 100.0;
     t.mirrorX = mirrorX_->isChecked();
     t.mirrorY = mirrorY_->isChecked();
+    t.pivot = static_cast<gcode::JobTransform::Pivot>(pivot_->currentData().toInt());
     model_->setJobTransform(t);
 }
 

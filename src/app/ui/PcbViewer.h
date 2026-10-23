@@ -148,9 +148,19 @@ private:
     bool hasMachine_ = false;
     // Modo Sender estándar: trayectorias del programa (coordenadas de trabajo)
     void rebuildStandardPaths();
+    /// Dibuja las trayectorias del programa (con el nivel de detalle del zoom) en `stdCache_`.
+    void renderStandardCache();
     std::vector<std::shared_ptr<const gcode::Program>> stdPrograms_;
-    QPainterPath stdRapids_, stdFeeds_, stdOutside_;
+    /// Trayectorias como polilíneas, por tipo (rápido, avance, fuera del material) y nivel de
+    /// detalle: el nivel k quita los puntos a menos de kStdLodTol[k] mm del anterior. Un programa
+    /// de arcos pequeños tiene cientos de miles de tramos de 0,1 mm; a 4 px/mm basta una fracción.
+    static constexpr int kStdLods = 5;
+    std::vector<QPolygonF> stdLines_[3][kStdLods];
+    size_t stdPoints_[kStdLods] = {};
     QRectF stdBounds_;
+    QImage stdCache_;           ///< trayectorias ya dibujadas para la vista actual
+    QTransform stdCacheXf_;
+    bool stdCacheDirty_ = true;
     bool showGrid_ = true;
     bool showMachineArea_ = true;
     Tool tool_ = Tool::Pan;
