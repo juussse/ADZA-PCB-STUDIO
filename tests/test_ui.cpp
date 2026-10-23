@@ -2710,7 +2710,8 @@ TEST_CASE("0.10.1: modo estándar: abrir G-code, verlo en Preparar y Simular, y 
     CHECK(w.findChild<QLabel *>("estadoGcode")->text().contains("no se puede enviar"));
     popup::lastMessages().clear();
     CHECK_FALSE(cnc->loadProjectJob());
-    CHECK(popup::lastMessages().join("\n").contains("GRBL no ejecutaría"));
+    CHECK(popup::lastMessages().join("\n").contains("No se puede enviar el programa G-code"));
+    CHECK(popup::lastMessages().join("\n").contains("línea 3: Ciclo fijo"));
 
     // En modo PCB, el visor y Simular dejan los programas
     w.setWorkMode(board::WorkMode::Pcb, false);
@@ -2918,7 +2919,7 @@ TEST_CASE("0.10.4: simulación del modo estándar con la herramienta real de cad
     popup::setAutomaticAnswers(false);
 }
 
-TEST_CASE("0.10.5: relieve 3D de la simulación: los huecos quedan a su profundidad y lo atravesado no se dibuja")
+TEST_CASE("0.10.6: relieve 3D de la simulación: sólido con huecos a su profundidad, mesa en lo atravesado y caras laterales")
 {
     sim::HeightMap m;
     m.reset(60, 40, 10, 0.1);
@@ -2969,11 +2970,199 @@ TEST_CASE("0.10.5: relieve 3D de la simulación: los huecos quedan a su profundi
     CHECK(1 / depthAt(bottom) == doctest::Approx(viewDistance({22.5, 20, -5})).epsilon(0.01));
     CHECK(1 / depthAt(bottom) > viewDistance({22.5, 20, 0}) + 3);
     CHECK(1 / depthAt(surface) == doctest::Approx(viewDistance({22.5, 34, 0})).epsilon(0.01));
-    // En el agujero pasante no hay relieve (se ve el fondo)
-    const QPoint hole = pixel(45, 20, 0);
-    CHECK(qAlpha(r.image().pixel(hole)) == 0);
+    // En el agujero pasante se ve la mesa, al fondo de la pieza (no un hueco sin dibujar)
+    const QPoint hole = pixel(45, 20, -10);
+    REQUIRE(depthAt(hole) > 0);
+    CHECK(1 / depthAt(hole) == doctest::Approx(viewDistance({45, 20, -10})).epsilon(0.01));
+    const QRgb bedPx = r.image().pixel(hole);
+    CHECK(qAlpha(bedPx) == 255);
+    CHECK(std::abs(qBlue(bedPx) - qRed(bedPx)) < 40);   // gris azulado de la mesa, no negro
+    CHECK(qGray(bedPx) > 40);
+    // Sin huecos sin dibujar dentro de la pieza (paredes completas)
+    int empty = 0;
+    for (double x = 2; x < 58; x += 0.5)
+        for (double y = 2; y < 38; y += 0.5) {
+            QPointF q;
+            if (cam.project({x, y, 0}, W, H, q) && q.x() >= 0 && q.y() >= 0 && q.x() < W && q.y() < H
+                && qAlpha(r.image().pixel(q.toPoint())) == 0)
+                ++empty;
+        }
+    CHECK(empty == 0);
     // Fuera de la pieza, nada
     CHECK(depthAt(QPoint(2, 2)) == 0);
     // Las paredes reciben menos luz que la superficie plana
     CHECK(qGray(r.image().pixel(surface)) > 0);
+    // Cámara baja (por debajo de la superficie, por encima del fondo): se ve la cara lateral
+    OrbitCamera low = cam;
+    low.target = {30, 20, -5};
+    low.pitchDeg = 2;
+    REQUIRE(low.position().z < 0);
+    REQUIRE(low.position().z > -10);
+    r.render(p, low, W, H);
+    int sideHits = 0;
+    const Vec3 mids[] = {{30, 0, -5}, {60, 20, -5}, {30, 40, -5}, {0, 20, -5}};
+    for (const auto &q : mids) {
+        QPointF sp;
+        if (!low.project(q, W, H, sp) || sp.x() < 0 || sp.y() < 0 || sp.x() >= W || sp.y() >= H)
+            continue;
+        const float d = r.depth()[static_cast<size_t>(sp.y()) * W + static_cast<int>(sp.x())];
+        const Vec3 pos = low.position();
+        const Vec3 f{low.target.x - pos.x, low.target.y - pos.y, low.target.z - pos.z};
+        const double l = std::sqrt(f.x * f.x + f.y * f.y + f.z * f.z);
+        const double dist = ((q.x - pos.x) * f.x + (q.y - pos.y) * f.y + (q.z - pos.z) * f.z) / l;
+        if (d > 0 && std::fabs(1 / d - dist) < 0.02 * dist)
+            ++sideHits;
+    }
+    CHECK(sideHits >= 1);
+}
+
+TEST_CASE("0.10.6: girar 90° un programa con arcos G18 y el material del Dispositivo como prisma translúcido")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.width = 120;
+    mat.height = 80;
+    mat.thickness = 12;
+    m->setMaterial(mat);
+    // Un arco en el plano XZ (como los de un redondeo de canto en Fusion)
+    QFile f(tmp.path() + "/xz.nc");
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write("G21 G90\nS9000 M3\nG0 X50 Y10 Z5\nG1 Z0 F300\nG18\nG2 X60 Z0 I5 K0 F600\nG17\nG0 Z5\nM30\n");
+    f.close();
+    w.importGcode({f.fileName()});
+    REQUIRE(w.standardJob());
+    CHECK(w.standardJob()->job.ok());
+    // Simular usa el programa ya interpretado al preparar el trabajo (no lo vuelve a leer)
+    CHECK(w.simulationPage()->program() == w.standardJob()->programs[0].get());
+    // Girar 90° para alinear con otra cara: ya no es un error, el arco se escribe en tramos rectos
+    w.findChild<QPushButton *>("girarIzquierda")->click();
+    CHECK(m->jobTransform().rotationDeg == doctest::Approx(90));
+    auto job = w.standardJob();
+    REQUIRE(job);
+    CHECK(job->job.ok());
+    bool info = false;
+    for (const auto &d : job->job.diagnostics) {
+        CHECK(d.severity != Severity::Error);
+        info |= d.message.find("tramos rectos") != std::string::npos;
+    }
+    CHECK(info);
+    // El recorrido girado: el arco baja hasta Z −5 en Y = 50…60, con X = −10 fija
+    const auto *prog = w.simulationPage()->program();
+    REQUIRE(prog);
+    double minZ = 0, maxDx = 0;
+    for (const auto &mv : prog->moves)
+        if (mv.kind == gcode::MoveKind::Feed && mv.to.z < -0.01) {
+            minZ = std::min(minZ, mv.to.z);
+            maxDx = std::max(maxDx, std::fabs(mv.to.x + 10));
+        }
+    CHECK(minZ == doctest::Approx(-5).epsilon(0.01));
+    CHECK(maxDx < 1e-3);
+    // Dispositivo: el material es solo un prisma translúcido (sin relieve ni arranque de material)
+    auto *cnc = w.cncPage();
+    w.showTab(MainWindow::TabCnc);
+    CHECK(cnc->loadProjectJob());
+    auto *view = cnc->findChild<SimulationView *>("visualizadorCnc");
+    REQUIRE(view);
+    CHECK(view->simpleStock());
+    CHECK_FALSE(view->materialRemoval());
+    view->setMode(SimulationView::Mode::ThreeD);
+    view->setCameraAngles(-60, 35);
+    view->fit();
+    const QImage img = view->grab().toImage();
+    // Se ve el fondo a través del material (color medio de una zona sin marcas de calibración)
+    QPointF c;
+    REQUIRE(view->camera().project({25, 55, 0}, view->width(), view->height(), c));
+    auto patch = [&](const QImage &im) {
+        int r = 0, g = 0, b = 0, n = 0;
+        for (int dy = -4; dy <= 4; ++dy)
+            for (int dx = -4; dx <= 4; ++dx) {
+                const QColor q = im.pixelColor(c.toPoint() + QPoint(dx, dy));
+                r += q.red(), g += q.green(), b += q.blue(), ++n;
+            }
+        return QColor(r / n, g / n, b / n);
+    };
+    const QColor px = patch(img);
+    const QColor bg = theme::viewportBackground();
+    auto dist = [](QColor a, QColor b) {
+        return std::abs(a.red() - b.red()) + std::abs(a.green() - b.green()) + std::abs(a.blue() - b.blue());
+    };
+    // Con el material completo (opaco) la misma zona queda mucho más lejos del color del fondo
+    view->setSimpleStock(false);
+    const QColor opaque = patch(view->grab().toImage());
+    view->setSimpleStock(true);
+    CHECK(dist(px, bg) > 0);
+    CHECK(dist(px, bg) < 0.6 * dist(opaque, bg));
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("0.10.6: Preparar: arrastrar y hacer zoom con un G-code grande no dibuja en el hilo de la interfaz")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    board::WorkMaterial mat;
+    mat.width = 200;
+    mat.height = 150;
+    mat.thickness = 18;
+    w.model()->setMaterial(mat);
+    // 40 000 tramos cortos en zigzag
+    std::string g = "G21 G90\nG0 X10 Y10 Z1\nG1 Z-1 F900\n";
+    for (int i = 0; i < 40000; ++i) {
+        const int row = i / 400, col = i % 400;
+        const double x = 10 + (row % 2 ? 399 - col : col) * 0.4;
+        g += "G1 X" + std::to_string(x) + " Y" + std::to_string(10 + row * 1.2 + (col % 2) * 0.3) + "\n";
+    }
+    g += "G0 Z5\nM30\n";
+    QFile f(tmp.path() + "/grande.nc");
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(g.c_str());
+    f.close();
+    w.importGcode({f.fileName()});
+    w.showTab(MainWindow::TabPrepare);
+    auto *viewer = w.viewer();
+    viewer->grab();
+    const int sync0 = viewer->standardRenders(false);
+    CHECK(sync0 >= 1);   // la primera vez, en el acto
+    const QImage before = viewer->grab().toImage();
+    CHECK(viewer->standardRenders(false) == sync0);   // sin cambios: la imagen guardada
+    // Rueda del ratón: se pinta la imagen anterior escalada y la nueva se dibuja en otro hilo
+    const QPointF c(viewer->width() / 2.0, viewer->height() / 2.0);
+    QWheelEvent wheel(c, viewer->mapToGlobal(c), QPoint(), QPoint(0, 360), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase,
+                      false);
+    QApplication::sendEvent(viewer, &wheel);
+    viewer->grab();
+    CHECK(viewer->standardRenders(false) == sync0);
+    // Arrastrar con el botón central, varias veces seguidas
+    QMouseEvent press(QEvent::MouseButtonPress, c, viewer->mapToGlobal(c), Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
+    QApplication::sendEvent(viewer, &press);
+    for (int k = 1; k <= 5; ++k) {
+        const QPointF q = c + QPointF(15 * k, 8 * k);
+        QMouseEvent move(QEvent::MouseMove, q, viewer->mapToGlobal(q), Qt::NoButton, Qt::MiddleButton, Qt::NoModifier);
+        QApplication::sendEvent(viewer, &move);
+        viewer->grab();
+    }
+    QMouseEvent release(QEvent::MouseButtonRelease, c, viewer->mapToGlobal(c), Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(viewer, &release);
+    CHECK(viewer->standardRenders(false) == sync0);
+    // El dibujo en segundo plano termina y queda la imagen nítida de la vista final
+    REQUIRE(QTest_wait([&] {
+        QApplication::processEvents();
+        return !viewer->standardRenderRunning() && viewer->standardRenders(true) >= 1;
+    }));
+    QApplication::processEvents();
+    const QImage after = viewer->grab().toImage();
+    CHECK(viewer->standardRenders(false) == sync0);
+    CHECK(after != before);
+    w.model()->setModified(false);
+    popup::setAutomaticAnswers(false);
 }

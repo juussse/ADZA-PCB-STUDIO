@@ -1,4 +1,4 @@
-# Mapa del código — Adza PCB Studio (v0.10.5)
+# Mapa del código — Adza PCB Studio (v0.10.6)
 
 Este documento dice **dónde está cada archivo, qué hace y dónde tocar** para cambiar
 algo. Está pensado para adaptar el programa a tu gusto sin tener que leerlo entero.
@@ -145,7 +145,8 @@ con la que arranca el programa la primera vez).
 ### `src/core/gcode/GcodeProgram.h/.cpp` — leer G-code
 Lector/validador de G-code GRBL y **planificador** de movimientos (aceleración trapezoidal,
 desviación de unión): da los tiempos para la simulación y la estimación de duración.
-`formatNumber`, `formatDuration`, `asciiComment`.
+`formatNumber`, `formatDuration`, `asciiComment`. `arcPoints()`: puntos de un arco G2/G3 en el plano G17, G18 o G19
+(como GRBL, con hélice en el eje restante); la usan el lector y `transformProgram()`.
 **Tocar para:** soportar otra orden en la simulación, o ajustar la estimación de tiempo.
 
 ### `src/core/gcode/StandardJob.h/.cpp` — G-code externo (modo Sender estándar)
@@ -158,7 +159,8 @@ rechazaría lo marca `parseProgram()` como error y bloquea el envío.
 
 ### `src/core/gcode/Transform.h/.cpp` — colocar el G-code en el material (modo Sender estándar)
 `JobTransform` (desplazar, girar, espejar, escalar), `makeAffine()` (alrededor de un pivote), `transformProgram()`
-(reescribe X/Y/I/J/R línea a línea; G2 ↔ G3 con espejo; G90/G91 y G20/G21) y `feedBounds()` (caja de lo que corta).
+(reescribe X/Y/I/J/R línea a línea; G2 ↔ G3 con espejo; G90/G91 y G20/G21; los arcos G18/G19 girados, espejados o
+escalados pasan a tramos G1 con `arcPoints()`; `lineMap` da la línea original de cada línea escrita) y `feedBounds()` (caja de lo que corta).
 **Tocar para:** una transformación nueva o cambiar qué órdenes se transforman.
 
 ### `src/core/sim/` — simulación
@@ -230,7 +232,7 @@ rechazaría lo marca `parseProgram()` como error y bloquea el envío.
 | `ViewCube.h/.cpp` | Cubo de orientación de las vistas 3D (tamaño, transparencia, arrastre). |
 | `LayerPanel.h/.cpp` | Lista de capas: visibilidad, función, color, opacidad. |
 | `BoardSetupPanel.h/.cpp` | Material: tamaño, espesor, margen, una/dos caras. |
-| `ReliefRender.h/.cpp` | **Relieve 3D** de la pieza en Simular y Dispositivo: malla del mapa de alturas (≤ 600 vértices por lado) rasterizada por software en franjas paralelas, color de la textura por píxel con perspectiva, luz por la normal y búfer de profundidad que usa `Render3D` para la herramienta. |
+| `ReliefRender.h/.cpp` | **Sólido 3D** de la pieza en Simular: malla del mapa de alturas (≤ 600 vértices por lado) rasterizada por software en franjas paralelas, color de la textura por píxel con perspectiva (en las paredes, degradado según la altura: `wallTop`/`wallDeep`), lo atravesado en el fondo con el color de la mesa (`bedColor`), caras laterales con el perfil del borde (`sideColor`), luz por la normal (Sobel de radio 2) y búfer de profundidad que usa `Render3D` para la herramienta. |
 | `MaterialPanel.h/.cpp` | Material base del modo Sender estándar: tipo, tamaño, altura, sondas que admite y validación. |
 | `GcodeJobPanel.h/.cpp` | Preparar → Programa G-code (modo estándar): archivos, orden, **colocación en el material** (desplazar, girar, espejo, escala, centrar, a X0 Y0), resumen, avisos por línea y si se puede enviar. |
 | `DesignTransformPanel.h/.cpp` | Rotar/desplazar el diseño sobre el material. |
@@ -253,7 +255,7 @@ La página se arma en `MainWindow::buildPreparePage`.
 | Archivo | Qué hace | Tocar para… |
 |---|---|---|
 | `SimulationPage.h/.cpp` | Controles: reproducir/pausa, velocidad, línea de tiempo, lista de archivos, texto del G-code con la línea en curso, ensayo con la máquina simulada. `tick` avanza la reproducción; `onFileFinished` pasa solo al siguiente archivo (sin ventanas). | Velocidades de reproducción; diseño de la barra de controles. |
-| `SimulationView.h/.cpp` | **Vista de la simulación** (planta y 3D): placa con FR-4 y cobre, arranque de material (`advanceMaterial`, `cellColor`), detalle al acercarse, líneas de trayectoria (`drawLines`), herramienta 3D (`drawTool3D`), seguir herramienta, también usada **en vivo** en Dispositivo (`setLive`, `setLivePosition`). | **Colores de la placa y del cobre simulado** (`cellColor`, `fillHeightTexture`; la máscara aparece desde el primer archivo de láser: `setJob`), grosor/colores de líneas, cubo, cámara. |
+| `SimulationView.h/.cpp` | **Vista de la simulación** (planta y 3D; el sólido se dibuja con la cámara por encima del fondo de la pieza; `setSimpleStock`: solo un prisma translúcido, `drawSimpleStock`, lo usa Dispositivo): placa con FR-4 y cobre, arranque de material (`advanceMaterial`, `cellColor`), detalle al acercarse, líneas de trayectoria (`drawLines`), herramienta 3D (`drawTool3D`), seguir herramienta, también usada **en vivo** en Dispositivo (`setLive`, `setLivePosition`). | **Colores de la placa y del cobre simulado** (`cellColor`, `fillHeightTexture`; la máscara aparece desde el primer archivo de láser: `setJob`), grosor/colores de líneas, cubo, cámara. |
 | `Render3D.h/.cpp` | Rasterizador por software de la herramienta con búfer de profundidad. | Forma o transparencia de la herramienta dibujada. |
 
 ### 5.5 Pestaña **Dispositivo** (Control CNC)
@@ -360,7 +362,9 @@ Ejecutar: en Qt Creator, *Herramientas → Pruebas*, o `ctest` en la carpeta de 
 | Colores de la placa simulada | `ui/SimulationView.cpp` → `cellColor()`. |
 | Modo Sender estándar: color, intensidad y altura del degradado | `ui/Controls.h` → `GradientVeil::color_` (alfa = intensidad), `ui/MainWindow.cpp` → `veil_->setCoverage(1.0 / 6.0)`; duración en `GradientVeil::kShowMs` / `kHideMs`. |
 | Qué secciones de Preparar se ven en cada modo de trabajo | `ui/MainWindow.cpp` → `sections_` (campo `modes`) en `buildPreparePage`. |
-| Rendimiento con G-code grande | Preparar: `ui/PcbViewer.cpp` → `rebuildStandardPaths()` (niveles de detalle `kStdLodTol`) y `renderStandardCache()`; arranque de material: `core/sim/MaterialSim.cpp` → `HeightMap::cut()` (salta el círculo ya cortado por el tramo anterior con fresa plana); vista 3D: `ui/ReliefRender.cpp` y la caché `reliefKey_` en `ui/SimulationView.cpp`. |
+| Rendimiento con G-code grande | Preparar: `ui/PcbViewer.cpp` → `rebuildStandardPaths()` (niveles de detalle `kStdLodTol`, en un `StdPaths` inmutable), `renderStandardImage()`, `renderStandardCache()` y, al arrastrar o con la rueda, `requestStandardRender()`/`standardRenderFinished()` (imagen anterior movida y la nueva en otro hilo; ventana de 300 ms en `lastInteraction_`); Simular recibe los programas ya interpretados (`SimulationPage::loadFiles(files, parsed)`); arranque de material: `core/sim/MaterialSim.cpp` → `HeightMap::cut()` (salta el círculo ya cortado por el tramo anterior con fresa plana); vista 3D: `ui/ReliefRender.cpp` y la caché `reliefKey_` en `ui/SimulationView.cpp`. |
+| Material de la vista de Dispositivo (prisma translúcido) | `ui/CncPage.cpp` → `view_->setSimpleStock(true)`; dibujo en `ui/SimulationView.cpp` → `drawSimpleStock()` (alfa de las caras y aristas). |
+| Colores del sólido de Simular (mesa, paredes, caras laterales) | `ui/SimulationView.cpp` → `drawBoard()` (parámetros `rp.sideColor`, `rp.wallTop`, `rp.wallDeep`); valores por defecto en `ui/ReliefRender.h` (`bedColor`). |
 | Centro de giro de la colocación del G-code | `core/gcode/Transform.h` → `JobTransform::pivot`; `services/GcodeExport.cpp` → `buildStandardJob()`; desplegable `pivoteColocacion` en `ui/GcodeJobPanel.cpp`. |
 | Modo estándar: simulación con el material y la herramienta de cada tramo | `core/board/WorkMaterial.cpp` → `materialSurfaceColor()` / `materialDeepColor()`; `SimBoard::customMaterial` y `SimFile::toolsByLine` (de `cam::GcodeFile::toolsByLine`) en `ui/SimulationView.cpp` → `toolForMove()`, `styleFor()`; los rellenan `ui/MainWindow.cpp` (Simular), `ui/CncPage.cpp` → `pushJobToView()` y `services/GcodeExport.cpp` → `buildStandardJob()`. |
 | Modo estándar: calibración sobre el material (placa de trabajo, sondas según el material, mapa ajustado al programa) | `services/ProjectModel.cpp` → `workBoard()` (la usan Calibración, Dispositivo, Enviar y los avisos); `ui/CalibrationPage.cpp` → `applyWorkMode()`, `onWorkAreaChanged()`, `syncProbes()` (desactiva la de continuidad si el material no conduce, con `board::probesFor()`), `fitHeightMapToPcb()` (en modo estándar, lo que corta el programa) y `resetSimulatedBoard()`. |

@@ -174,6 +174,7 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         view_->setMinimumSize(240, 140);
         view_->setObjectName(QStringLiteral("visualizadorCnc"));
         view_->setLive(true);
+        view_->setSimpleStock(true);   // solo el prisma translúcido del material: vista ligera
         view_->setShowPaths(true);
         view_->setOverlay([this](QPainter &p, const SimulationView::MapFn &map, double ppm, bool threeD) {
             calib_->paintOverlay(p, map, ppm, threeD);
@@ -1314,7 +1315,7 @@ bool CncPage::loadProjectJob()
             errs << QStringLiteral("… y %1 más (todos en Preparar → Programa G-code)").arg(total - 12);
         }
         popup::warning(this, QStringLiteral("Cargar el trabajo"),
-                       (model_->isStandardMode() ? QStringLiteral("El programa G-code tiene errores que GRBL no ejecutaría:\n• %1")
+                       (model_->isStandardMode() ? QStringLiteral("No se puede enviar el programa G-code:\n• %1")
                                                  : QStringLiteral("No se puede generar el G-code:\n• %1"))
                            .arg(errs.join(QStringLiteral("\n• "))));
         return false;

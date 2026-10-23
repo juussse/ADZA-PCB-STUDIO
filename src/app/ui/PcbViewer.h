@@ -7,6 +7,7 @@
 #include "gcode/GcodeProgram.h"
 #include "machine/MachineProfile.h"
 
+#include <QElapsedTimer>
 #include <QFutureWatcher>
 #include <QHash>
 #include <QImage>
@@ -47,6 +48,10 @@ public:
     /// Modo Sender estándar: programas G-code que se dibujan sobre el material (los
     /// cortes que salen del material, en rojo).
     void setStandardPrograms(std::vector<std::shared_ptr<const gcode::Program>> programs);
+    /// Veces que se dibujaron las trayectorias del modo estándar en el hilo de la interfaz y en
+    /// otro hilo (pruebas: al arrastrar o hacer zoom no se dibujan en el de la interfaz).
+    int standardRenders(bool background) const { return background ? stdAsyncRenders_ : stdSyncRenders_; }
+    bool standardRenderRunning() const { return stdRender_.isRunning(); }
     void setShowGrid(bool on);
     void setShowMachineArea(bool on);
     void setTool(Tool t);
@@ -150,17 +155,34 @@ private:
     void rebuildStandardPaths();
     /// Dibuja las trayectorias del programa (con el nivel de detalle del zoom) en `stdCache_`.
     void renderStandardCache();
+    /// Pide en otro hilo la imagen de las trayectorias para la vista actual (al mover o hacer zoom).
+    void requestStandardRender();
+    void standardRenderFinished();
     std::vector<std::shared_ptr<const gcode::Program>> stdPrograms_;
     /// Trayectorias como polilíneas, por tipo (rápido, avance, fuera del material) y nivel de
     /// detalle: el nivel k quita los puntos a menos de kStdLodTol[k] mm del anterior. Un programa
     /// de arcos pequeños tiene cientos de miles de tramos de 0,1 mm; a 4 px/mm basta una fracción.
+    /// Inmutables una vez hechas: el hilo que dibuja guarda su propia referencia.
     static constexpr int kStdLods = 5;
-    std::vector<QPolygonF> stdLines_[3][kStdLods];
-    size_t stdPoints_[kStdLods] = {};
+    struct StdPaths {
+        std::vector<QPolygonF> lines[3][kStdLods];
+        size_t points[kStdLods] = {};
+    };
+    static QImage renderStandardImage(const StdPaths &paths, const QTransform &xf, QSize size, qreal dpr, double scale);
+    std::shared_ptr<const StdPaths> stdPaths_;
+    quint64 stdSerial_ = 0;     ///< cambia con cada versión de las trayectorias
     QRectF stdBounds_;
-    QImage stdCache_;           ///< trayectorias ya dibujadas para la vista actual
+    QImage stdCache_;           ///< trayectorias ya dibujadas para la vista `stdCacheXf_`
     QTransform stdCacheXf_;
     bool stdCacheDirty_ = true;
+    // Al arrastrar o hacer zoom se dibuja la imagen anterior movida y escalada (no cuesta nada)
+    // mientras otro hilo dibuja la nueva: la interfaz nunca espera a las trayectorias
+    QFutureWatcher<QImage> stdRender_;
+    QTransform stdRenderXf_;
+    quint64 stdRenderSerial_ = 0;
+    bool stdRenderPending_ = false;
+    QElapsedTimer lastInteraction_;
+    int stdSyncRenders_ = 0, stdAsyncRenders_ = 0;
     bool showGrid_ = true;
     bool showMachineArea_ = true;
     Tool tool_ = Tool::Pan;

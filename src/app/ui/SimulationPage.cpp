@@ -409,13 +409,15 @@ double SimulationPage::totalTime() const
     return prog_ ? prog_->totalSeconds : 0.0;
 }
 
-void SimulationPage::loadFiles(const std::vector<cam::GcodeFile> &files)
+void SimulationPage::loadFiles(const std::vector<cam::GcodeFile> &files,
+                               const std::vector<std::shared_ptr<const gcode::Program>> &parsed)
 {
     rehearsal_ = false;
     files_ = files;
     progs_.clear();
-    for (const auto &f : files_)
-        progs_.push_back(std::make_shared<gcode::Program>(gcode::parseProgram(f.text, limitsOf(machine_()))));
+    for (size_t i = 0; i < files_.size(); ++i)
+        progs_.push_back(i < parsed.size() && parsed[i] ? parsed[i]
+                                                        : std::make_shared<gcode::Program>(gcode::parseProgram(files_[i].text, limitsOf(machine_()))));
     fileCombo_->clear();
     for (const auto &f : files)
         fileCombo_->addItem(QStringLiteral("%1 — %2").arg(QString::fromStdString(f.name), QString::fromStdString(f.title)));

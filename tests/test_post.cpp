@@ -1078,9 +1078,35 @@ TEST_CASE("0.10.2: transformar G-code: pulgadas, posición desconocida y órdene
     CHECK(res.text.find("G53 G0 X0 Y0") != std::string::npos);
     CHECK(res.diagnostics.size() == 1);
     CHECK(res.diagnostics[0].severity == Severity::Warning);
-    // Arcos en otro plano: no se pueden girar
-    res = gcode::transformProgram("G21 G90 G18\nG0 X0 Y0 Z0\nG2 X10 Z0 I5 K0 F100\n", gcode::makeAffine(r, 0, 0));
-    CHECK(hasErrors(res.diagnostics));
+    // Arcos en el plano XZ (G18): el parser los sigue como arcos (no como rectas)...
+    const char *xz = "G21 G90 G18\nG0 X0 Y5 Z0\nG2 X10 Z0 I5 K0 F100\nG1 X12\nM30\n";
+    const auto px = gcode::parseProgram(xz, {});
+    REQUIRE(px.ok());
+    double minZ = 0;
+    for (const auto &mv : px.moves)
+        minZ = std::min(minZ, mv.to.z);
+    CHECK(std::fabs(std::fabs(minZ) - 5) < 0.01);   // media vuelta de radio 5 en Z
+    // ...y al girar 90° se escriben como rectas con el mismo recorrido, girado
+    res = gcode::transformProgram(xz, gcode::makeAffine(r, 0, 0));
+    CHECK_FALSE(hasErrors(res.diagnostics));
+    const auto pr = gcode::parseProgram(res.text, {});
+    REQUIRE(pr.ok());
+    double maxDev = 0, rMinZ = 0;
+    for (const auto &mv : pr.moves) {
+        rMinZ = std::min(rMinZ, mv.to.z);
+        if (mv.line >= 3 && mv.kind == gcode::MoveKind::Feed && mv.to.z < -1e-6) {
+            // Original: (x, 5, z) en el círculo de centro (5, 0) en XZ → girado: (−5, x, z)
+            CHECK(mv.to.x == doctest::Approx(-5).epsilon(1e-6).scale(1));
+            maxDev = std::max(maxDev, std::fabs(std::hypot(mv.to.y - 5, mv.to.z) - 5));
+        }
+    }
+    CHECK(std::fabs(rMinZ - minZ) < 0.01);
+    CHECK(maxDev < 0.005);
+    // Las líneas de después conservan su correspondencia con el original
+    REQUIRE(res.lineMap.size() > 5);
+    CHECK(res.lineMap.front() == 1);
+    CHECK(res.lineMap.back() == 5);
+    CHECK(std::count(res.lineMap.begin(), res.lineMap.end(), 3) > 10);   // el arco ocupa varias
     // Caja de los avances (sin los rápidos de ir y volver)
     const auto p = gcode::parseProgram(kShape, {});
     double x0, y0, x1, y1;

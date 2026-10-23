@@ -36,6 +36,88 @@ struct Word {
 /// Clave estable de un código G con decimal (38.2 → 382).
 int gKey(double v) { return static_cast<int>(std::lround(v * 10)); }
 
+double &axisRef(cam::Point3 &p, int a) { return a == 0 ? p.x : a == 1 ? p.y : p.z; }
+double axisOf(const cam::Point3 &p, int a) { return a == 0 ? p.x : a == 1 ? p.y : p.z; }
+
+} // namespace
+
+ArcCheck arcPoints(const cam::Point3 &from, const cam::Point3 &to, int plane, bool cw, bool useR, double R, double offA,
+                   double offB, double tol, std::vector<cam::Point3> &out, double *radiusError)
+{
+    out.clear();
+    // Ejes del plano como en GRBL: (eje 0, eje 1, lineal)
+    int a0 = 0, a1 = 1, al = 2;
+    if (plane == 18)
+        a0 = 2, a1 = 0, al = 1;
+    else if (plane == 19)
+        a0 = 1, a1 = 2, al = 0;
+    const double su = axisOf(from, a0), sv = axisOf(from, a1);
+    const double tu = axisOf(to, a0), tv = axisOf(to, a1);
+    double cu, cv;
+    if (useR) {
+        const double x = tu - su, y = tv - sv;
+        double r = R;
+        double h = 4.0 * r * r - x * x - y * y;
+        if (h < 0 || (x == 0 && y == 0)) {
+            out.push_back(to);
+            return ArcCheck::ImpossibleRadius;
+        }
+        h = -std::sqrt(h) / std::hypot(x, y);
+        if (!cw)
+            h = -h;
+        if (r < 0)
+            h = -h;
+        cu = su + 0.5 * (x - y * h);
+        cv = sv + 0.5 * (y + x * h);
+    } else {
+        cu = su + offA;
+        cv = sv + offB;
+    }
+    const double r0 = std::hypot(su - cu, sv - cv);
+    const double r1 = std::hypot(tu - cu, tv - cv);
+    ArcCheck res = ArcCheck::Ok;
+    if (std::fabs(r1 - r0) > 0.005 && std::fabs(r1 - r0) > 0.001 * r0)
+        res = ArcCheck::RadiusMismatch;
+    if (radiusError)
+        *radiusError = std::fabs(r1 - r0);
+    const double ang0 = std::atan2(sv - cv, su - cu);
+    const double ang1 = std::atan2(tv - cv, tu - cu);
+    double sweep = ang1 - ang0;
+    const bool full = std::fabs(tu - su) < 1e-9 && std::fabs(tv - sv) < 1e-9;
+    if (cw) {
+        if (sweep >= -1e-12)
+            sweep -= 2 * kPi;
+        if (full)
+            sweep = -2 * kPi;
+    } else {
+        if (sweep <= 1e-12)
+            sweep += 2 * kPi;
+        if (full)
+            sweep = 2 * kPi;
+    }
+    const double t = std::max(1e-4, tol);
+    const double seg = r0 > t ? 2 * std::sqrt(t * (2 * r0 - t)) : r0;
+    const int n = std::clamp(static_cast<int>(std::ceil(std::fabs(sweep) * r0 / std::max(seg, 1e-6))), 1, 100000);
+    const double l0 = axisOf(from, al), l1 = axisOf(to, al);
+    out.reserve(static_cast<size_t>(n));
+    for (int k = 1; k <= n; ++k) {
+        if (k == n) {
+            out.push_back(to);
+            break;
+        }
+        const double f = static_cast<double>(k) / n;
+        const double a = ang0 + sweep * f;
+        cam::Point3 p;
+        axisRef(p, a0) = cu + r0 * std::cos(a);
+        axisRef(p, a1) = cv + r0 * std::sin(a);
+        axisRef(p, al) = l0 + (l1 - l0) * f;
+        out.push_back(p);
+    }
+    return res;
+}
+
+namespace {
+
 struct Parser {
     const MotionLimits &lim;
     Program prog;
@@ -90,77 +172,28 @@ struct Parser {
             recentComments.clear();   // el texto de una pausa son los comentarios desde el último corte
     }
 
-    void arc(const cam::Point3 &target, bool cw, bool hasIJ, double I, double J, bool hasR, double R, int line)
+    void arc(const cam::Point3 &target, bool cw, bool hasI, bool hasJ, bool hasK, double I, double J, double K, bool hasR,
+             double R, int line)
     {
-        if (plane != 17) {
-            once(Severity::Warning, line, "plane",
-                 "Arcos fuera del plano XY (G18/G19): se simulan como rectas");
-            addMove(target, MoveKind::Feed, line);
+        // Desplazamientos al centro en el orden de ejes del plano (G17: I J; G18: K I; G19: J K)
+        const bool hasOff = plane == 18 ? (hasK || hasI) : plane == 19 ? (hasJ || hasK) : (hasI || hasJ);
+        const double offA = plane == 18 ? K : plane == 19 ? J : I;
+        const double offB = plane == 18 ? I : plane == 19 ? K : J;
+        if (!hasR && !hasOff) {
+            diag(Severity::Error, line, "Arco sin desplazamientos al centro ni R (GRBL: error:26)");
             return;
         }
-        const double sx = pos.x, sy = pos.y;
-        double cx, cy;
-        if (hasR) {
-            const double x = target.x - sx, y = target.y - sy;
-            double r = R;
-            double h = 4.0 * r * r - x * x - y * y;
-            if (h < 0 || (x == 0 && y == 0)) {
-                diag(Severity::Error, line, "Arco con radio R imposible para esos puntos (GRBL: error:33)");
-                addMove(target, MoveKind::Feed, line);
-                return;
-            }
-            h = -std::sqrt(h) / std::hypot(x, y);
-            if (!cw)
-                h = -h;
-            if (r < 0) {
-                h = -h;
-                r = -r;
-            }
-            cx = sx + 0.5 * (x - y * h);
-            cy = sy + 0.5 * (y + x * h);
-        } else if (hasIJ) {
-            cx = sx + I;
-            cy = sy + J;
-        } else {
-            diag(Severity::Error, line, "Arco sin I/J ni R (GRBL: error:26)");
-            return;
-        }
-        const double r0 = std::hypot(sx - cx, sy - cy);
-        const double r1 = std::hypot(target.x - cx, target.y - cy);
-        if (std::fabs(r1 - r0) > 0.005 && std::fabs(r1 - r0) > 0.001 * r0)
+        std::vector<cam::Point3> pts;
+        double rerr = 0;
+        const ArcCheck chk = arcPoints(pos, target, plane, cw, hasR, R, offA, offB, lim.arcTolerance, pts, &rerr);
+        if (chk == ArcCheck::ImpossibleRadius)
+            diag(Severity::Error, line, "Arco con radio R imposible para esos puntos (GRBL: error:33)");
+        else if (chk == ArcCheck::RadiusMismatch)
             diag(Severity::Error, line,
-                 "El punto final del arco no está a la misma distancia del centro (diferencia "
-                     + formatNumber(std::fabs(r1 - r0), 4) + " mm; GRBL: error:33)");
-        const double a0 = std::atan2(sy - cy, sx - cx);
-        const double a1 = std::atan2(target.y - cy, target.x - cx);
-        double sweep = a1 - a0;
-        const bool full = std::fabs(target.x - sx) < 1e-9 && std::fabs(target.y - sy) < 1e-9;
-        if (cw) {
-            if (sweep >= -1e-12)
-                sweep -= 2 * kPi;
-            if (full)
-                sweep = -2 * kPi;
-        } else {
-            if (sweep <= 1e-12)
-                sweep += 2 * kPi;
-            if (full)
-                sweep = 2 * kPi;
-        }
-        const double tol = std::max(1e-4, lim.arcTolerance);
-        const double seg = r0 > tol ? 2 * std::sqrt(tol * (2 * r0 - tol)) : r0;
-        const int n = std::clamp(static_cast<int>(std::ceil(std::fabs(sweep) * r0 / std::max(seg, 1e-6))), 1, 100000);
-        const double z0 = pos.z;
-        for (int k = 1; k <= n; ++k) {
-            const double t = static_cast<double>(k) / n;
-            cam::Point3 p;
-            if (k == n) {
-                p = target;
-            } else {
-                const double a = a0 + sweep * t;
-                p = {cx + r0 * std::cos(a), cy + r0 * std::sin(a), z0 + (target.z - z0) * t};
-            }
+                 "El punto final del arco no está a la misma distancia del centro (diferencia " + formatNumber(rerr, 4)
+                     + " mm; GRBL: error:33)");
+        for (const auto &p : pts)
             addMove(p, MoveKind::Feed, line);
-        }
     }
 
     void block(const std::string &raw, int line)
@@ -401,8 +434,9 @@ struct Parser {
                     if (m == 10)
                         addMove(t, MoveKind::Feed, line);
                     else if (m == 20 || m == 30)
-                        arc(t, m == 20, has('I') || has('J'), has('I') ? val['I'] * unit : 0,
-                            has('J') ? val['J'] * unit : 0, has('R'), has('R') ? val['R'] * unit : 0, line);
+                        arc(t, m == 20, has('I'), has('J'), has('K'), has('I') ? val['I'] * unit : 0,
+                            has('J') ? val['J'] * unit : 0, has('K') ? val['K'] * unit : 0, has('R'),
+                            has('R') ? val['R'] * unit : 0, line);
                     else {
                         once(Severity::Info, line, "probe", "Hay mediciones con sonda (G38.x): se simula el recorrido completo");
                         addMove(t, MoveKind::Probe, line);

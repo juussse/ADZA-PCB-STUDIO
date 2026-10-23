@@ -80,14 +80,23 @@ StandardJob buildStandardJob(const ProjectModel &model, const machine::MachinePr
         const std::string name = src.name.toStdString();
         gcode::ToolChangeRewrite &rw = rewrites[static_cast<size_t>(i)];
         Diagnostics d = rw.diagnostics;
+        std::vector<int> lineMap;   // vacío: mismas líneas que el original
         if (s.transformed) {
             gcode::TransformResult tr = gcode::transformProgram(rw.text, affine);
             rw.text = std::move(tr.text);
             d.insert(d.end(), tr.diagnostics.begin(), tr.diagnostics.end());
+            lineMap = std::move(tr.lineMap);
         }
+        auto toOriginal = [&lineMap](Diagnostics v) {
+            for (auto &x : v)
+                if (x.line > 0 && x.line <= static_cast<int>(lineMap.size()))
+                    x.line = lineMap[static_cast<size_t>(x.line - 1)];
+            return v;
+        };
         auto prog = std::make_shared<gcode::Program>(gcode::parseProgram(rw.text, lim));
-        d.insert(d.end(), prog->diagnostics.begin(), prog->diagnostics.end());
-        const Diagnostics st = gcode::checkAgainstStock(*prog, model.material(), &machine);
+        const Diagnostics pd = toOriginal(prog->diagnostics);
+        d.insert(d.end(), pd.begin(), pd.end());
+        const Diagnostics st = toOriginal(gcode::checkAgainstStock(*prog, model.material(), &machine));
         d.insert(d.end(), st.begin(), st.end());
         // Por línea; los avisos generales (línea 0) al final
         std::stable_sort(d.begin(), d.end(), [](const Diagnostic &a, const Diagnostic &b) {

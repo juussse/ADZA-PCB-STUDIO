@@ -664,7 +664,7 @@ void SimulationView::scheduleDetail()
 bool SimulationView::wantedDetail(int &face, int &k, QRectF &region, QPointF &focus) const
 {
     const auto *pr = prog();
-    if (!removal_ || !pr || cur_[0].nx() == 0)
+    if (!removal_ || simpleStock_ || !pr || cur_[0].nx() == 0)
         return false;
     const int s = currentSide();
     const double c = cur_[0].cell();
@@ -971,8 +971,97 @@ void SimulationView::updateDetailTexture()
 // ---------------------------------------------------------------------------
 // Dibujo
 // ---------------------------------------------------------------------------
+void SimulationView::setSimpleStock(bool on)
+{
+    if (simpleStock_ == on)
+        return;
+    simpleStock_ = on;
+    if (on)
+        setMaterialRemoval(false);
+    update();
+}
+
+void SimulationView::drawSimpleStock(QPainter &p)
+{
+    const double W = board_.width, H = board_.height;
+    if (W <= 0 || H <= 0)
+        return;
+    const QColor base = board_.customMaterial ? board_.surface : kFr4;
+    p.setRenderHint(QPainter::Antialiasing, true);
+    if (mode_ == Mode::Plan) {
+        QPointF a, b;
+        map({0, H, 0}, a);
+        map({W, 0, 0}, b);
+        QColor fill = base;
+        fill.setAlpha(70);
+        p.setPen(QPen(base.lighter(125), 1.5));
+        p.setBrush(fill);
+        p.drawRect(QRectF(a, b).normalized());
+        return;
+    }
+    // 3D: caja translúcida; primero las caras de detrás, después las de delante, y las aristas
+    const double zb = mapZ(-board_.thickness);
+    const Vec3 v[8] = {{0, 0, zb}, {W, 0, zb}, {W, H, zb}, {0, H, zb}, {0, 0, 0}, {W, 0, 0}, {W, H, 0}, {0, H, 0}};
+    struct Face {
+        int i[4];
+        Vec3 n;
+    };
+    static const Face faces[6] = {{{0, 1, 5, 4}, {0, -1, 0}}, {{1, 2, 6, 5}, {1, 0, 0}}, {{2, 3, 7, 6}, {0, 1, 0}},
+                                  {{3, 0, 4, 7}, {-1, 0, 0}}, {{4, 5, 6, 7}, {0, 0, 1}}, {{3, 2, 1, 0}, {0, 0, -1}}};
+    const Vec3 cp = cam_.position();
+    QPointF pt[8];
+    bool ok[8];
+    for (int k = 0; k < 8; ++k)
+        ok[k] = cam_.project(v[k], width(), height(), pt[k]);
+    auto facing = [&](const Face &f) {
+        const Vec3 &q = v[f.i[0]];
+        return f.n.x * (cp.x - q.x) + f.n.y * (cp.y - q.y) + f.n.z * (cp.z - q.z) > 0;
+    };
+    const double flatLight = 0.4 + 0.6 * 0.75;
+    for (int pass = 0; pass < 2; ++pass)
+        for (const auto &f : faces) {
+            if (facing(f) != (pass == 1))
+                continue;
+            if (!ok[f.i[0]] || !ok[f.i[1]] || !ok[f.i[2]] || !ok[f.i[3]])
+                continue;
+            const double lit = std::clamp((0.4 + 0.6 * std::max(0.0, -0.45 * f.n.x - 0.55 * f.n.y + 0.75 * f.n.z)) / flatLight, 0.5, 1.2);
+            QColor c = base;
+            c.setRgb(std::min(255, int(c.red() * lit)), std::min(255, int(c.green() * lit)), std::min(255, int(c.blue() * lit)),
+                     pass == 1 ? 60 : 35);
+            QPolygonF poly;
+            for (int k : f.i)
+                poly << pt[k];
+            p.setPen(Qt::NoPen);
+            p.setBrush(c);
+            p.drawPolygon(poly);
+        }
+    // Aristas: las de una cara a la vista, sólidas; las ocultas, tenues
+    static const int edges[12][2] = {{0, 1}, {1, 2}, {2, 3}, {3, 0}, {4, 5}, {5, 6}, {6, 7}, {7, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+    QColor edge = base.lighter(130);
+    QColor hidden = edge;
+    hidden.setAlpha(70);
+    for (const auto &e : edges) {
+        if (!ok[e[0]] || !ok[e[1]])
+            continue;
+        bool visible = false;
+        for (const auto &f : faces) {
+            int hits = 0;
+            for (int k : f.i)
+                hits += (k == e[0] || k == e[1]);
+            if (hits == 2 && facing(f))
+                visible = true;
+        }
+        p.setPen(visible ? QPen(edge, 1.5) : QPen(hidden, 1, Qt::DashLine));
+        p.drawLine(pt[e[0]], pt[e[1]]);
+    }
+}
+
 void SimulationView::drawBoard(QPainter &p)
 {
+    if (simpleStock_) {
+        drawSimpleStock(p);
+        return;
+    }
     const int s = currentSide();
     const int o = 1 - s;
     if (cur_[0].nx() == 0)
@@ -1091,27 +1180,38 @@ void SimulationView::drawBoard(QPainter &p)
         {{Vec3{W, H, 0}, Vec3{0, H, 0}, Vec3{0, H, zb}, Vec3{W, H, zb}}, {0, 1, 0}, {W, H, 0}},
         {{Vec3{0, H, 0}, Vec3{0, 0, 0}, Vec3{0, 0, zb}, Vec3{0, H, zb}}, {-1, 0, 0}, {0, H, 0}},
     };
-    p.setRenderHint(QPainter::Antialiasing, true);
-    for (const auto &sd : sides) {
-        const double d = sd.n.x * (cp.x - sd.p0.x) + sd.n.y * (cp.y - sd.p0.y);
-        if (d <= 0)
-            continue;
-        QPolygonF poly;
-        if (!quad(sd.q, poly))
-            continue;
-        const QColor sideTop = board_.customMaterial ? board_.surface : kFr4;
-        const QColor sideDeep = board_.customMaterial ? board_.deep : kFr4Deep;
-        p.setPen(QPen(sideDeep.darker(140), 1));
-        p.setBrush(sideTop.darker(sd.n.x != 0 ? 112 : 100));
-        p.drawPolygon(poly);
-        // Cobre: una línea en cada cara que lo tiene (en el espesor real se vería igual de fino)
-        p.setPen(QPen(kCopper, 3, Qt::SolidLine, Qt::FlatCap));
-        if (copperTopFace)
-            p.drawLine(poly[0], poly[1]);
-        if (copperBotFace)
-            p.drawLine(poly[2], poly[3]);
-    }
-    if (cp.z > 0) {
+    const QColor sideTop = board_.customMaterial ? board_.surface : kFr4;
+    const QColor sideDeep = board_.customMaterial ? board_.deep : kFr4Deep;
+    // Con la cámara por encima del fondo de la pieza se dibuja el sólido entero (relieve, paredes
+    // de los cortes, mesa en lo atravesado y caras laterales con el perfil del borde); por debajo,
+    // la otra cara y las caras laterales lisas.
+    const bool solid = cp.z > zb;
+    reliefDrawn_ = false;
+    auto drawSides = [&](bool fill) {
+        p.setRenderHint(QPainter::Antialiasing, true);
+        for (const auto &sd : sides) {
+            const double d = sd.n.x * (cp.x - sd.p0.x) + sd.n.y * (cp.y - sd.p0.y);
+            if (d <= 0)
+                continue;
+            QPolygonF poly;
+            if (!quad(sd.q, poly))
+                continue;
+            if (fill) {
+                p.setPen(QPen(sideDeep.darker(140), 1));
+                p.setBrush(sideTop.darker(sd.n.x != 0 ? 112 : 100));
+                p.drawPolygon(poly);
+            }
+            // Cobre: una línea en cada cara que lo tiene (en el espesor real se vería igual de fino)
+            p.setPen(QPen(kCopper, fill ? 3 : 2, Qt::SolidLine, Qt::FlatCap));
+            if (copperTopFace)
+                p.drawLine(poly[0], poly[1]);
+            if (copperBotFace)
+                p.drawLine(poly[2], poly[3]);
+        }
+    };
+    if (!solid)
+        drawSides(true);
+    if (solid) {
         // Relieve 3D real de la pieza (paredes y fondos de los cortes a su altura)
         if (tex_[s].isNull() || cur_[s].dirty())
             updateTexture(s);
@@ -1124,11 +1224,16 @@ void SimulationView::drawBoard(QPainter &p)
             rp.map = &cur_[s];
             rp.colors = &tex_[s];
             rp.zScale = zScale_;
+            rp.sideColor = sideTop.darker(108).rgb();
+            rp.wallTop = sideTop.rgb();
+            rp.wallDeep = sideDeep.rgb();
             relief_.render(rp, cam_, width(), height());
             reliefKey_ = key;
         }
         p.drawImage(QPointF(0, 0), relief_.image());
         reliefDrawn_ = true;
+        if (copperTopFace || copperBotFace)
+            drawSides(false);
     }
 }
 
@@ -1191,14 +1296,16 @@ void SimulationView::drawTool3D(QPainter &p, const cam::Point3 &pos, bool on)
     if (clip.isEmpty())
         return;
     r3d_.begin(width(), height(), cam_, clip);
-    // La placa como caja que solo escribe profundidad: tapa la herramienta píxel a píxel. Con
-    // el relieve dibujado, la cara de arriba es el relieve (la herramienta se ve en los huecos)
+    // La pieza tapa la herramienta píxel a píxel. Con el relieve dibujado, su profundidad (con
+    // las paredes, la mesa y las caras laterales) es la de partida: la herramienta se ve en los
+    // huecos. Si no, la placa es una caja que solo escribe profundidad.
     const double c = cur_[0].nx() > 0 ? cur_[0].cell() : 0;
     const bool relief = reliefDrawn_ && relief_.depth().size() == static_cast<size_t>(width()) * height();
     if (relief)
         r3d_.setInitialDepth(relief_.depth(), width());
-    r3d_.addOccluderBox(0, 0, std::max(board_.width, cur_[0].nx() * c), std::max(board_.height, cur_[0].ny() * c),
-                        mapZ(-board_.thickness), 0, !relief);
+    else if (!simpleStock_)   // el prisma simple es translúcido: no tapa la herramienta
+        r3d_.addOccluderBox(0, 0, std::max(board_.width, cur_[0].nx() * c), std::max(board_.height, cur_[0].ny() * c),
+                            mapZ(-board_.thickness), 0);
     const QRgb steel = qRgb(170, 200, 235);
     const float alpha = 0.5f;
     for (size_t k = 0; k < parts.size(); ++k) {

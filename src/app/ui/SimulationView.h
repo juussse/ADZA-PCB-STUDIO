@@ -122,6 +122,10 @@ public:
     /// Factor de detalle de la zona a la vista (1 = resolución normal; 2 o 4 = celdas más finas).
     int detailFactor() const { return detail_.valid ? detail_.k : 1; }
     bool materialRemoval() const { return removal_; }
+    /// Material simple: solo un prisma translúcido con las medidas del material (sin textura, relieve
+    /// ni detalle). Para la vista del Dispositivo, donde importan la herramienta y las trayectorias.
+    void setSimpleStock(bool on);
+    bool simpleStock() const { return simpleStock_; }
 
     /// Mapa de alturas de una cara (pruebas y diagnóstico).
     const sim::HeightMap &heightMap(board::MachiningSide s) const { return cur_[idx(s)]; }
@@ -210,6 +214,7 @@ private:
 
     // Dibujo
     void drawBoard(QPainter &p);
+    void drawSimpleStock(QPainter &p);
     /// Trayectorias de los movimientos [from, to) que caen en `area` (coordenadas de la vista).
     void drawLines(QPainter &p, size_t from, size_t to, bool done, const QRectF &area) const;
     /// Estilo de cada movimiento (tipo y profundidad) para agrupar las líneas por color.
@@ -234,6 +239,7 @@ private:
     CameraMode camMode_ = CameraMode::Standard;
     double zScale_ = 10.0;
     bool showRapids_ = true, showPaths_ = true, removal_ = true;
+    bool simpleStock_ = false;
     double t_ = 0;
     double maxDepth_ = 0.1;
 

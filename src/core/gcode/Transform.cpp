@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Transform.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -116,9 +117,10 @@ TransformResult transformProgram(const std::string &text, const Affine2D &t)
     bool absolute = true;
     double unit = 1.0;      // mm por unidad del programa
     int motion = -1, plane = 17;
-    double px = 0, py = 0;  // posición en curso (mm, coordenadas originales)
-    bool knownX = false, knownY = false;
-    bool warnedSpecial = false, errPlane = false, errUnknown = false;
+    int outMotion = -1;     // modo de movimiento vigente en el texto que se escribe
+    double px = 0, py = 0, pz = 0;   // posición en curso (mm, coordenadas originales)
+    bool knownX = false, knownY = false, knownZ = false;
+    bool warnedSpecial = false, warnedLinear = false, errUnknown = false;
 
     int line = 0;
     size_t start = 0;
@@ -140,41 +142,39 @@ TransformResult transformProgram(const std::string &text, const Affine2D &t)
         if (splitLine(raw, words, comments) && !words.empty()) {
             int motionHere = -1;
             bool special = false;
-            bool hasX = false, hasY = false, hasI = false, hasJ = false, hasR = false;
-            double X = 0, Y = 0, I = 0, J = 0, R = 0;
+            bool hasX = false, hasY = false, hasZ = false, hasI = false, hasJ = false, hasK = false, hasR = false;
+            double X = 0, Y = 0, Z = 0, I = 0, J = 0, K = 0, R = 0;
             // Primero los G (unidades y modos valen para toda la línea), después las coordenadas
             for (const auto &w : words) {
-                switch (w.letter) {
-                case 'G': {
-                    const int g = gKey(w.value);
-                    if (g == 0 || g == 10 || g == 20 || g == 30 || (g >= 382 && g <= 385))
-                        motionHere = g >= 382 ? 1 : g / 10;   // la sonda se mueve en recto, como G1
-                    else if (g == 800)
-                        motion = -1;
-                    else if (g == 170 || g == 180 || g == 190)
-                        plane = g / 10;
-                    else if (g == 200)
-                        unit = 25.4;
-                    else if (g == 210)
-                        unit = 1.0;
-                    else if (g == 900)
-                        absolute = true;
-                    else if (g == 910)
-                        absolute = false;
-                    else if (g == 530 || g == 280 || g == 300 || g == 100 || g == 920)
-                        special = true;
-                    break;
-                }
-                default: break;
-                }
+                if (w.letter != 'G')
+                    continue;
+                const int g = gKey(w.value);
+                if (g == 0 || g == 10 || g == 20 || g == 30 || (g >= 382 && g <= 385))
+                    motionHere = g >= 382 ? 1 : g / 10;   // la sonda se mueve en recto, como G1
+                else if (g == 800)
+                    motion = -1;
+                else if (g == 170 || g == 180 || g == 190)
+                    plane = g / 10;
+                else if (g == 200)
+                    unit = 25.4;
+                else if (g == 210)
+                    unit = 1.0;
+                else if (g == 900)
+                    absolute = true;
+                else if (g == 910)
+                    absolute = false;
+                else if (g == 530 || g == 280 || g == 300 || g == 100 || g == 920)
+                    special = true;
             }
             for (const auto &w : words) {
                 switch (w.letter) {
                 case 'X': hasX = true, X = w.value * unit; break;
                 case 'Y': hasY = true, Y = w.value * unit; break;
+                case 'Z': hasZ = true, Z = w.value * unit; break;
                 case 'I': hasI = true, I = w.value * unit; break;
                 case 'J': hasJ = true, J = w.value * unit; break;
-                case 'R': hasR = true, R = w.value; break;
+                case 'K': hasK = true, K = w.value * unit; break;
+                case 'R': hasR = true, R = w.value * unit; break;
                 default: break;
                 }
             }
@@ -182,6 +182,24 @@ TransformResult transformProgram(const std::string &text, const Affine2D &t)
                 motion = motionHere;
             const int m = motionHere >= 0 ? motionHere : motion;
             const bool isArc = m == 2 || m == 3;
+            // Posición original antes y después de la línea (para los arcos que se pasan a rectas)
+            const double fx = px, fy = py, fz = pz;
+            auto advance = [&] {
+                if (absolute) {
+                    if (hasX)
+                        px = X, knownX = true;
+                    if (hasY)
+                        py = Y, knownY = true;
+                    if (hasZ)
+                        pz = Z, knownZ = true;
+                } else {
+                    px += hasX ? X : 0;
+                    py += hasY ? Y : 0;
+                    pz += hasZ ? Z : 0;
+                }
+            };
+            const int dec = unit > 1 ? 5 : 4;
+            auto num = [&](double mmValue) { return formatNumber(mmValue / unit, dec); };
 
             if (special) {
                 // Se deja tal cual: la posición en curso deja de conocerse
@@ -190,15 +208,59 @@ TransformResult transformProgram(const std::string &text, const Affine2D &t)
                                              "G53/G28/G30/G10/G92 no se transforman: revise esa parte del programa en la simulación"});
                     warnedSpecial = true;
                 }
-                if (hasX || hasY)
-                    knownX = knownY = false;
-            } else if (hasX || hasY || ((hasI || hasJ || hasR) && isArc)) {
-                if (isArc && plane != 17 && !linearIdentity) {
-                    if (!errPlane)
+                if (hasX || hasY || hasZ)
+                    knownX = knownY = knownZ = false;
+                if (motionHere >= 0)
+                    outMotion = motionHere;
+            } else if (isArc && plane != 17 && !linearIdentity && (hasX || hasY || hasZ || hasI || hasJ || hasK || hasR)) {
+                // Arco en el plano XZ o YZ girado, espejado o escalado: ya no es un arco en un plano
+                // de GRBL. Se escribe como tramos rectos (G1) con la tolerancia de GRBL ($12).
+                advance();
+                if (!knownX || !knownY || !knownZ) {
+                    if (!errUnknown)
                         r.diagnostics.push_back({Severity::Error, line,
-                                                 "Arco fuera del plano XY (G18/G19): no se puede girar, espejar ni escalar"});
-                    errPlane = true;
+                                                 "Para pasar a rectas un arco en XZ/YZ hace falta conocer antes X, Y y Z"});
+                    errUnknown = true;
                 }
+                if (!warnedLinear) {
+                    r.diagnostics.push_back({Severity::Info, line,
+                                             "Los arcos en los planos XZ/YZ (G18/G19) se escriben como tramos rectos al girar, "
+                                             "espejar o escalar: mismo recorrido (desviación ≤ 0,002 mm)"});
+                    warnedLinear = true;
+                }
+                const double offA = plane == 18 ? K : J;   // G18: (Z, X) → K I; G19: (Y, Z) → J K
+                const double offB = plane == 18 ? I : K;
+                std::vector<cam::Point3> pts;
+                arcPoints({fx, fy, fz}, {px, py, pz}, plane, m == 2, hasR, R, offA, offB, 0.002, pts);
+                // El resto de palabras de la línea (avance, husillo…) van en el primer tramo
+                std::string extra;
+                for (const auto &w : words)
+                    if (std::string("GXYZIJKR").find(w.letter) == std::string::npos)
+                        extra += " " + w.raw;
+                double lx = 0, ly = 0, lz = fz;
+                t.apply(fx, fy, lx, ly);
+                std::string lines;
+                for (size_t i = 0; i < pts.size(); ++i) {
+                    double ox, oy;
+                    t.apply(pts[i].x, pts[i].y, ox, oy);
+                    std::string l = "G1";
+                    if (absolute)
+                        l += " X" + num(ox) + " Y" + num(oy) + " Z" + num(pts[i].z);
+                    else
+                        l += " X" + num(ox - lx) + " Y" + num(oy - ly) + " Z" + num(pts[i].z - lz);
+                    lx = ox, ly = oy, lz = pts[i].z;
+                    if (i == 0) {
+                        l += extra;
+                        if (!comments.empty())
+                            l += " " + comments;
+                    }
+                    if (i > 0)
+                        lines += cr ? "\r\n" : "\n";
+                    lines += l;
+                }
+                out = lines;
+                outMotion = 1;
+            } else if (hasX || hasY || ((hasI || hasJ || hasR) && isArc)) {
                 // Destino transformado
                 double ox = 0, oy = 0;
                 bool writeX = hasX, writeY = hasY;
@@ -215,17 +277,12 @@ TransformResult transformProgram(const std::string &text, const Affine2D &t)
                         writeX = writeY = true;
                     }
                     t.apply(tx, ty, ox, oy);
-                    if (hasX)
-                        px = X, knownX = true;
-                    if (hasY)
-                        py = Y, knownY = true;
                 } else {
                     t.applyVector(hasX ? X : 0, hasY ? Y : 0, ox, oy);
                     if (mixes && (hasX || hasY))
                         writeX = writeY = true;
-                    px += hasX ? X : 0;
-                    py += hasY ? Y : 0;
                 }
+                advance();
                 double oi = 0, oj = 0;
                 bool writeI = hasI, writeJ = hasJ;
                 if (isArc && (hasI || hasJ)) {
@@ -233,8 +290,6 @@ TransformResult transformProgram(const std::string &text, const Affine2D &t)
                     if (mixes)
                         writeI = writeJ = true;
                 }
-                const int dec = unit > 1 ? 5 : 4;
-                auto num = [&](double mmValue) { return formatNumber(mmValue / unit, dec); };
                 std::string code;
                 bool doneXY = false, doneIJ = false, doneG = false;
                 auto put = [&code](const std::string &w) {
@@ -242,14 +297,18 @@ TransformResult transformProgram(const std::string &text, const Affine2D &t)
                         code += ' ';
                     code += w;
                 };
-                const bool flipHere = flip && isArc;
-                if (flipHere && motionHere < 0)
-                    put(m == 2 ? "G3" : "G2");   // arco modal: el sentido nuevo, explícito
+                // Modo de movimiento que escribe esta línea: el original, con el sentido invertido
+                // si hay espejo. Si no coincide con el vigente en el texto (por un espejo o por
+                // tramos rectos anteriores), se escribe explícito.
+                const int outM = flip && isArc ? (m == 2 ? 3 : 2) : m;
+                const bool explicitArc = isArc && (flip || motionHere < 0);
+                if (motionHere < 0 && m >= 0 && outM != outMotion)
+                    put("G" + std::to_string(outM));
                 for (const auto &w : words) {
-                    if (w.letter == 'G' && flipHere && !doneG) {
+                    if (w.letter == 'G' && explicitArc && !doneG) {
                         const int g = gKey(w.value);
                         if (g == 20 || g == 30) {
-                            put(g == 20 ? "G3" : "G2");
+                            put("G" + std::to_string(outM));
                             doneG = true;
                             continue;
                         }
@@ -264,7 +323,7 @@ TransformResult transformProgram(const std::string &text, const Affine2D &t)
                         }
                         continue;
                     }
-                    if ((w.letter == 'I' || w.letter == 'J') && isArc) {
+                    if ((w.letter == 'I' || w.letter == 'J') && isArc && plane == 17) {
                         if (!doneIJ) {
                             if (writeI)
                                 put("I" + num(oi));
@@ -275,14 +334,25 @@ TransformResult transformProgram(const std::string &text, const Affine2D &t)
                         continue;
                     }
                     if (w.letter == 'R' && isArc) {
-                        put("R" + formatNumber(R * rScale, dec));
+                        put("R" + num(R * rScale));
                         continue;
                     }
                     put(w.raw);
                 }
+                if (m >= 0)
+                    outMotion = outM;
                 out = code + (comments.empty() ? std::string() : " " + comments);
+            } else {
+                // Sin X/Y: solo puede cambiar Z (y el modo); el texto queda igual
+                advance();
+                if (motionHere >= 0)
+                    outMotion = motionHere;   // la palabra se copia tal cual
             }
         }
+        // Correspondencia de líneas (un arco pasado a rectas ocupa varias)
+        const int produced = 1 + static_cast<int>(std::count(out.begin(), out.end(), '\n'));
+        for (int k = 0; k < produced; ++k)
+            r.lineMap.push_back(line);
         r.text += out;
         if (cr)
             r.text += '\r';

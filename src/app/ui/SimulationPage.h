@@ -52,8 +52,10 @@ public:
 
     SimulationPage(MachineFn machine, StockFn stock, QWidget *parent = nullptr);
 
-    /// Carga los archivos generados por el postprocesador.
-    void loadFiles(const std::vector<cam::GcodeFile> &files);
+    /// Carga los archivos generados por el postprocesador. `parsed` (opcional, uno por archivo):
+    /// los programas ya interpretados con los límites de la máquina (no se vuelven a leer).
+    void loadFiles(const std::vector<cam::GcodeFile> &files,
+                   const std::vector<std::shared_ptr<const gcode::Program>> &parsed = {});
     /// Carga un G-code cualquiera (validación + simulación).
     void loadText(const QString &name, const std::string &text);
 
@@ -98,8 +100,8 @@ private:
     int current_ = -1;
     bool rehearsal_ = false;
     SimulatedMachineLink *simLink_;
-    std::shared_ptr<gcode::Program> prog_;
-    std::vector<std::shared_ptr<gcode::Program>> progs_;   ///< todos los archivos, ya interpretados
+    std::shared_ptr<const gcode::Program> prog_;
+    std::vector<std::shared_ptr<const gcode::Program>> progs_;   ///< todos los archivos, ya interpretados
     void pushJobToView();
     double t_ = 0;
     size_t nextEvent_ = 0;     ///< primera pausa aún no alcanzada

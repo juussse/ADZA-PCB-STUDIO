@@ -1042,7 +1042,7 @@ void MainWindow::refreshStandardJob()
     standardJob_ = job;
     gcodePanel_->setJob(job);
     viewer_->setStandardPrograms(job->programs);
-    simPage_->loadFiles(job->job.files);
+    simPage_->loadFiles(job->job.files, job->programs);   // ya interpretados con los límites de la máquina
 }
 
 void MainWindow::chooseFiles()

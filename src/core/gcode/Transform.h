@@ -2,8 +2,7 @@
 // Transformación en el plano XY de un programa G-code (modo Sender estándar):
 // desplazar, girar, espejar y escalar el trabajo para colocarlo sobre el material.
 //
-// Se reescribe el texto línea a línea, sin añadir ni quitar líneas (los avisos siguen
-// señalando la línea del archivo original):
+// Se reescribe el texto línea a línea (lineMap dice de qué línea original sale cada una):
 //   * movimientos absolutos (G90): el punto destino se transforma; si la línea solo trae
 //     X o Y, se completa con la posición en curso y se escriben las dos;
 //   * movimientos incrementales (G91): el vector se gira, espeja y escala (sin desplazar);
@@ -11,13 +10,16 @@
 //     escala; con un número impar de espejos el sentido se invierte (G2 ↔ G3);
 //   * Z, avances, husillo y comentarios no cambian.
 // No se transforman (y se avisa): G53 (coordenadas de máquina), G28/G30, G10 y G92.
-// Los arcos fuera del plano XY no se pueden girar ni espejar: es un error.
+// Los arcos en los planos XZ/YZ (G18/G19), al girar, espejar o escalar, dejan de estar en un
+// plano de GRBL: se escriben como tramos rectos G1 (desviación ≤ 0,002 mm, como $12). Esa
+// línea se convierte en varias; el resto conserva su línea.
 // Las cuentas se hacen en mm; con G20 se convierte al leer y al escribir.
 #pragma once
 
 #include "GcodeProgram.h"
 
 #include <string>
+#include <vector>
 
 namespace adza::gcode {
 
@@ -51,7 +53,8 @@ Affine2D makeAffine(const JobTransform &t, double pivotX, double pivotY);
 
 struct TransformResult {
     std::string text;
-    Diagnostics diagnostics;        ///< errores = el programa no se pudo transformar bien
+    Diagnostics diagnostics;        ///< errores = el programa no se pudo transformar bien (línea = la original)
+    std::vector<int> lineMap;       ///< línea del resultado (índice + 1) → línea del original
 };
 
 TransformResult transformProgram(const std::string &text, const Affine2D &t);

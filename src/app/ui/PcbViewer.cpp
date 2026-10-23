@@ -67,6 +67,7 @@ PcbViewer::PcbViewer(ProjectModel *model, QWidget *parent)
     pool_.setMaxThreadCount(std::max(1, QThread::idealThreadCount() - 1));
     pool_.setExpiryTimeout(5000);
     connect(&geomBuild_, &QFutureWatcher<GeomBuild>::finished, this, &PcbViewer::geometryBuilt);
+    connect(&stdRender_, &QFutureWatcher<QImage>::finished, this, &PcbViewer::standardRenderFinished);
     connect(model_, &ProjectModel::layersReset, this, [this] {
         if (!fittedOnce_ && model_->count() > 0) {
             fittedOnce_ = true;
@@ -93,6 +94,7 @@ PcbViewer::~PcbViewer()
     pool_.clear();
     pool_.waitForDone();
     geomBuild_.waitForFinished();
+    stdRender_.waitForFinished();
 }
 
 void PcbViewer::invalidateScene()
@@ -668,9 +670,23 @@ void PcbViewer::paintEvent(QPaintEvent *)
             // Imagen en caché: solo se vuelve a dibujar al cambiar la vista o el programa
             // (mover el ratón, medir o las notificaciones repintan sin coste)
             const qreal dpr = devicePixelRatioF();
-            if (stdCacheDirty_ || stdCacheXf_ != worldToScreen() || stdCache_.size() != size() * dpr)
-                renderStandardCache();
-            p.drawImage(QPointF(0, 0), stdCache_);
+            const QTransform xf = worldToScreen();
+            const bool sizeOk = !stdCache_.isNull() && stdCache_.size() == size() * dpr;
+            const bool interacting = lastInteraction_.isValid() && lastInteraction_.elapsed() < 300;
+            if (!stdCacheDirty_ && sizeOk && stdCacheXf_ != xf && interacting) {
+                // Arrastrando o con la rueda: la imagen anterior, llevada a la vista actual; la
+                // nueva se dibuja en otro hilo y sustituye a esta al terminar
+                requestStandardRender();
+                p.save();
+                p.setRenderHint(QPainter::SmoothPixmapTransform, false);
+                p.setTransform(stdCacheXf_.inverted() * xf, true);
+                p.drawImage(QPointF(0, 0), stdCache_);
+                p.restore();
+            } else {
+                if (stdCacheDirty_ || !sizeOk || stdCacheXf_ != xf)
+                    renderStandardCache();
+                p.drawImage(QPointF(0, 0), stdCache_);
+            }
         }
         drawMeasurement(p);
         everPainted_ = true;
@@ -824,45 +840,82 @@ namespace {
 constexpr double kStdLodTol[] = {0.0, 0.02, 0.08, 0.3, 1.2};   // mm
 }
 
-void PcbViewer::renderStandardCache()
+QImage PcbViewer::renderStandardImage(const StdPaths &paths, const QTransform &xf, QSize size, qreal dpr, double scale)
 {
-    const qreal dpr = devicePixelRatioF();
-    stdCache_ = QImage(size() * dpr, QImage::Format_ARGB32_Premultiplied);
-    stdCache_.setDevicePixelRatio(dpr);
-    stdCache_.fill(Qt::transparent);
-    stdCacheXf_ = worldToScreen();
-    stdCacheDirty_ = false;
+    QImage img(size * dpr, QImage::Format_ARGB32_Premultiplied);
+    img.setDevicePixelRatio(dpr);
+    img.fill(Qt::transparent);
     // Nivel de detalle: el más simple cuyo error queda por debajo de medio píxel
-    const double tolWorld = 0.5 / std::max(1e-9, scale_);
+    const double tolWorld = 0.5 / std::max(1e-9, scale);
     int lod = 0;
     for (int k = 0; k < kStdLods; ++k)
         if (kStdLodTol[k] <= tolWorld)
             lod = k;
-    QPainter p(&stdCache_);
+    QPainter p(&img);
     // Suavizado solo si hay pocos puntos: con decenas de miles es lo que más cuesta
-    p.setRenderHint(QPainter::Antialiasing, stdPoints_[lod] < 20000);
-    p.setWorldTransform(stdCacheXf_);
+    p.setRenderHint(QPainter::Antialiasing, paths.points[lod] < 20000);
+    p.setWorldTransform(xf);
     QPen rapid(QColor(150, 162, 184, 150), 1.0, Qt::DashLine);
     QPen feed(QColor(70, 200, 255), 1.3);
     QPen out(QColor(240, 72, 72), 2.2);
     const QPen pens[3] = {rapid, feed, out};
-    const QRectF visible = stdCacheXf_.inverted().mapRect(QRectF(rect())).adjusted(-1, -1, 1, 1);
+    const QRectF visible = xf.inverted().mapRect(QRectF(QPointF(0, 0), QSizeF(size))).adjusted(-1, -1, 1, 1);
     for (int kind = 0; kind < 3; ++kind) {
         QPen pen = pens[kind];
         pen.setCosmetic(true);
         p.setPen(pen);
-        for (const auto &poly : stdLines_[kind][lod])
+        for (const auto &poly : paths.lines[kind][lod])
             if (poly.boundingRect().intersects(visible))
                 p.drawPolyline(poly);
     }
+    return img;
+}
+
+void PcbViewer::renderStandardCache()
+{
+    stdCacheXf_ = worldToScreen();
+    stdCacheDirty_ = false;
+    ++stdSyncRenders_;
+    stdCache_ = stdPaths_ ? renderStandardImage(*stdPaths_, stdCacheXf_, size(), devicePixelRatioF(), scale_) : QImage();
+}
+
+void PcbViewer::requestStandardRender()
+{
+    if (!stdPaths_)
+        return;
+    if (stdRender_.isRunning()) {
+        stdRenderPending_ = true;   // al terminar se pide otra con la vista de entonces
+        return;
+    }
+    stdRenderPending_ = false;
+    stdRenderXf_ = worldToScreen();
+    stdRenderSerial_ = stdSerial_;
+    stdRender_.setFuture(QtConcurrent::run([paths = stdPaths_, xf = stdRenderXf_, sz = size(), dpr = devicePixelRatioF(),
+                                            scale = scale_] { return renderStandardImage(*paths, xf, sz, dpr, scale); }));
+}
+
+void PcbViewer::standardRenderFinished()
+{
+    QImage img = stdRender_.result();
+    // Solo vale si las trayectorias y el tamaño siguen siendo los mismos
+    if (stdRenderSerial_ == stdSerial_ && !stdCacheDirty_ && img.size() == size() * devicePixelRatioF()) {
+        stdCache_ = std::move(img);
+        stdCacheXf_ = stdRenderXf_;
+        ++stdAsyncRenders_;
+    }
+    if (stdRenderPending_ || stdCacheXf_ != worldToScreen()) {
+        if (stdCacheXf_ != worldToScreen())
+            requestStandardRender();
+        else
+            stdRenderPending_ = false;
+    }
+    update();
 }
 
 void PcbViewer::rebuildStandardPaths()
 {
-    for (auto &kind : stdLines_)
-        for (auto &lod : kind)
-            lod.clear();
-    std::fill(std::begin(stdPoints_), std::end(stdPoints_), size_t(0));
+    auto paths = std::make_shared<StdPaths>();
+    ++stdSerial_;
     stdCacheDirty_ = true;
     stdBounds_ = QRectF();
     const auto &m = model_->material();
@@ -896,12 +949,12 @@ void PcbViewer::rebuildStandardPaths()
     for (int kind = 0; kind < 3; ++kind)
         for (int k = 0; k < kStdLods; ++k) {
             const double tol2 = kStdLodTol[k] * kStdLodTol[k];
-            auto &out = stdLines_[kind][k];
+            auto &out = paths->lines[kind][k];
             out.reserve(full[kind].size());
             for (const auto &poly : full[kind]) {
                 if (k == 0) {
                     out.push_back(poly);
-                    stdPoints_[k] += static_cast<size_t>(poly.size());
+                    paths->points[k] += static_cast<size_t>(poly.size());
                     continue;
                 }
                 QPolygonF q;
@@ -913,10 +966,11 @@ void PcbViewer::rebuildStandardPaths()
                 }
                 if (poly.size() > 1)
                     q << poly.back();
-                stdPoints_[k] += static_cast<size_t>(q.size());
+                paths->points[k] += static_cast<size_t>(q.size());
                 out.push_back(std::move(q));
             }
         }
+    stdPaths_ = std::move(paths);
 }
 
 void PcbViewer::drawWorkMaterial(QPainter &p)
@@ -1065,6 +1119,7 @@ void PcbViewer::mousePressEvent(QMouseEvent *e)
 void PcbViewer::mouseMoveEvent(QMouseEvent *e)
 {
     if (panning_) {
+        lastInteraction_.start();
         origin_ += QPointF(e->pos() - lastMouse_);
         lastMouse_ = e->pos();
         viewChanged();
@@ -1095,6 +1150,7 @@ void PcbViewer::mouseDoubleClickEvent(QMouseEvent *e)
 void PcbViewer::wheelEvent(QWheelEvent *e)
 {
     const double steps = e->angleDelta().y() / 120.0;
+    lastInteraction_.start();
     zoomAt(e->position(), std::pow(1.2, steps));
     e->accept();
 }
@@ -1108,10 +1164,12 @@ void PcbViewer::keyPressEvent(QKeyEvent *e)
         return;
     }
     if (e->key() == Qt::Key_Plus || e->key() == Qt::Key_Equal) {
+        lastInteraction_.start();
         zoomBy(1.25);
         return;
     }
     if (e->key() == Qt::Key_Minus) {
+        lastInteraction_.start();
         zoomBy(1 / 1.25);
         return;
     }

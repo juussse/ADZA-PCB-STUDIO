@@ -87,6 +87,19 @@ struct Program {
     cam::Point3 positionAt(double t, size_t *moveIndex = nullptr) const;
 };
 
+/// Resultado de arcPoints().
+enum class ArcCheck {
+    Ok,
+    ImpossibleRadius,   ///< R demasiado pequeño para esos puntos (GRBL: error:33)
+    RadiusMismatch,     ///< el final no está a la misma distancia del centro (GRBL: error:33); se dibuja igual
+};
+
+/// Puntos de un arco G2/G3 (sin el de partida; el último es `to`) en el plano de GRBL: 17 (X, Y;
+/// I, J), 18 (Z, X; K, I) o 19 (Y, Z; J, K). `offA` y `offB` son los desplazamientos al centro en
+/// ese orden de ejes; el eje restante avanza en línea recta (hélice). Cuerdas con desviación ≤ `tol`.
+ArcCheck arcPoints(const cam::Point3 &from, const cam::Point3 &to, int plane, bool cw, bool useR, double R, double offA,
+                   double offB, double tol, std::vector<cam::Point3> &out, double *radiusError = nullptr);
+
 /// Interpreta y planifica un programa.
 Program parseProgram(const std::string &text, const MotionLimits &limits);
 
