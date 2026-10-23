@@ -56,6 +56,8 @@ struct GcodeFile {
     std::string firstTool;              ///< herramienta que hay que montar
     tools::Tool tool;                   ///< esa herramienta (para dibujarla en la simulación)
     bool hasTool = false;
+    /// G-code externo con varias herramientas: (línea desde la que vale, herramienta).
+    std::vector<std::pair<int, tools::Tool>> toolsByLine;
     OperationType operation = OperationType::Isolation;   ///< tipo de la primera operación del archivo
     bool hasOperation = false;
     board::MachiningSide side = board::MachiningSide::Top;   ///< cara que se mecaniza

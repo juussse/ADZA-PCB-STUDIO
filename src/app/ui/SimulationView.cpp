@@ -71,7 +71,33 @@ QPolygonF hull(std::vector<QPointF> pts)
 struct TexStyle {
     float copper = 0.035f;    ///< espesor del cobre (mm)
     bool laser = false;       ///< ya se aplicó la capa protectora (justo antes del primer archivo de láser)
+    QColor surface = kFr4, deep = kFr4Deep;   ///< material: arriba y en el fondo de un corte hondo
 };
+
+/// Estilo de las texturas: cobre, capa protectora y colores del material.
+TexStyle styleFor(const SimBoard &b, bool laser)
+{
+    TexStyle st;
+    st.copper = static_cast<float>(b.copper);
+    st.laser = laser;
+    if (b.customMaterial) {
+        st.surface = b.surface;
+        st.deep = b.deep;
+    }
+    return st;
+}
+
+/// Herramienta con la que se hace el movimiento (un G-code externo puede cambiarla dentro del archivo).
+const tools::Tool &toolForMove(const SimFile &f, const gcode::Move &m, const tools::Tool &generic)
+{
+    const tools::Tool *t = f.hasTool ? &f.tool : &generic;
+    for (const auto &[line, tool] : f.toolsByLine) {
+        if (line > m.line)
+            break;
+        t = &tool;
+    }
+    return *t;
+}
 
 /// Colorea las celdas [i0,i1]×[j0,j1] del mapa en la imagen (fila 0 = Y máxima).
 /// Recorre los datos directamente; con `parallel`, por bandas en varios hilos.
@@ -89,9 +115,9 @@ void fillHeightTexture(const sim::HeightMap &m, bool copper, const TexStyle &st,
     const float cuB[3] = {float(kCopperBright.red()), float(kCopperBright.green()), float(kCopperBright.blue())};
     const float rs[3] = {float(kResist.red()), float(kResist.green()), float(kResist.blue())};
     const float rd[3] = {float(kResistDark.red()), float(kResistDark.green()), float(kResistDark.blue())};
-    const float fr[3] = {float(kFr4.red()), float(kFr4.green()), float(kFr4.blue())};
-    const float fd[3] = {float(kFr4Deep.red() - kFr4.red()), float(kFr4Deep.green() - kFr4.green()),
-                         float(kFr4Deep.blue() - kFr4.blue())};
+    const float fr[3] = {float(st.surface.red()), float(st.surface.green()), float(st.surface.blue())};
+    const float fd[3] = {float(st.deep.red() - st.surface.red()), float(st.deep.green() - st.surface.green()),
+                         float(st.deep.blue() - st.surface.blue())};
     const bool laser = st.laser;
     auto rows = [&](int ja, int jb) {
         for (int j = ja; j <= jb; ++j) {
@@ -200,9 +226,16 @@ const gcode::Program *SimulationView::prog() const
 
 const tools::Tool &SimulationView::tool() const
 {
-    if (current_ >= 0 && current_ < static_cast<int>(files_.size()) && files_[static_cast<size_t>(current_)].hasTool)
-        return files_[static_cast<size_t>(current_)].tool;
-    return generic_;
+    if (current_ < 0 || current_ >= static_cast<int>(files_.size()))
+        return generic_;
+    const SimFile &f = files_[static_cast<size_t>(current_)];
+    if (!f.toolsByLine.empty() && f.prog && !f.prog->moves.empty()) {
+        // La del movimiento en curso
+        size_t i = 0;
+        f.prog->positionAt(t_, &i);
+        return toolForMove(f, f.prog->moves[std::min(i, f.prog->moves.size() - 1)], generic_);
+    }
+    return f.hasTool ? f.tool : generic_;
 }
 
 void SimulationView::setJob(const std::vector<SimFile> &files, int current, const SimBoard &board)
@@ -456,11 +489,11 @@ void SimulationView::rebuildBase()
     auto apply = [&](std::array<sim::HeightMap, 2> &maps, const SimFile &f, size_t upTo) {
         if (!f.prog)
             return;
-        const tools::Tool &t = f.hasTool ? f.tool : generic_;
         const int s = idx(f.side), o = 1 - s;
         const auto &mv = f.prog->moves;
         for (size_t k = 0; k < std::min(upTo, mv.size()); ++k) {
             const auto &m = mv[k];
+            const tools::Tool &t = toolForMove(f, m, generic_);
             if (t.type == tools::ToolType::Laser ? !m.cutting() : std::min(m.from.z, m.to.z) >= 0)
                 continue;
             maps[s].cut(m.from, m.to, t);
@@ -496,7 +529,6 @@ void SimulationView::advanceMaterial(QRectF *dirtyWorld, int *dirtyFace)
     if (!p || p->moves.empty() || !removal_ || current_ < 0)
         return;
     const SimFile &f = files_[static_cast<size_t>(current_)];
-    const tools::Tool &t = tool();
     const int s = idx(f.side), o = 1 - s;
     if (t_ == appliedT_ && !tex_[s].isNull() && !cur_[s].dirty())
         return;   // ya aplicado (setTime() y después paintEvent())
@@ -520,6 +552,7 @@ void SimulationView::advanceMaterial(QRectF *dirtyWorld, int *dirtyFace)
     }
     lastCutT_ = t_;
     auto cut = [&](const cam::Point3 &a, const cam::Point3 &b, const gcode::Move &m) {
+        const tools::Tool &t = toolForMove(f, m, generic_);
         if (t.type == tools::ToolType::Laser ? !m.cutting() : std::min(a.z, b.z) >= 0)
             return;
         cur_[s].cut(a, b, t);
@@ -580,9 +613,11 @@ QRgb SimulationView::cellColor(const sim::HeightMap &m, bool hasCopper, int i, i
         if (hasCopper && jobUsesLaser_ && !m.exposed(i, j)) {
             r = kResistDark.red(), g = kResistDark.green(), b = kResistDark.blue();
         } else {
-            r = kFr4.red() + (kFr4Deep.red() - kFr4.red()) * t;
-            g = kFr4.green() + (kFr4Deep.green() - kFr4.green()) * t;
-            b = kFr4.blue() + (kFr4Deep.blue() - kFr4.blue()) * t;
+            const QColor top = board_.customMaterial ? board_.surface : kFr4;
+            const QColor deep = board_.customMaterial ? board_.deep : kFr4Deep;
+            r = top.red() + (deep.red() - top.red()) * t;
+            g = top.green() + (deep.green() - top.green()) * t;
+            b = top.blue() + (deep.blue() - top.blue()) * t;
         }
     }
     // Relieve: luz desde arriba a la izquierda
@@ -595,10 +630,7 @@ QRgb SimulationView::cellColor(const sim::HeightMap &m, bool hasCopper, int i, i
 
 void SimulationView::fillTexture(const sim::HeightMap &m, bool copper, QImage &img, int i0, int j0, int i1, int j1) const
 {
-    TexStyle st;
-    st.copper = static_cast<float>(board_.copper);
-    st.laser = jobUsesLaser_;
-    fillHeightTexture(m, copper, st, img, i0, j0, i1, j1, true);
+    fillHeightTexture(m, copper, styleFor(board_, jobUsesLaser_), img, i0, j0, i1, j1, true);
 }
 
 void SimulationView::updateTexture(int side)
@@ -799,7 +831,7 @@ void SimulationView::launchDetail(int face, int k, QRectF region, QRectF wanted)
         TexStyle style;
         bool copper;
     } in{files_, current_, cutUpTo_, generic_, tool(), currentSide(), cur_[0].cell(), cur_[0].nx(), cur_[0].ny(),
-         board_.thickness, board_.flip, TexStyle{static_cast<float>(board_.copper), jobUsesLaser_}, faceCopper(face)};
+         board_.thickness, board_.flip, styleFor(board_, jobUsesLaser_), faceCopper(face)};
     detailSnapCut_ = cutUpTo_;
     detailLaunchGen_ = detailGen_;
     detailWanted_ = wanted;
@@ -831,18 +863,20 @@ void SimulationView::launchDetail(int face, int k, QRectF region, QRectF wanted)
             const SimFile &sf = in.files[static_cast<size_t>(f)];
             if (!sf.prog)
                 continue;
-            const tools::Tool &t = sf.hasTool ? sf.tool : in.generic;
-            for (const auto &m : sf.prog->moves)
+            for (const auto &m : sf.prog->moves) {
+                const tools::Tool &t = toolForMove(sf, m, in.generic);
                 if (!skip(t, m))
                     detailCutInto(*d, idx(sf.side), m.from, m.to, t, c, in.nx, in.ny, in.flip);
+            }
         }
         if (in.current >= 0 && in.current < static_cast<int>(in.files.size())) {
             const SimFile &sf = in.files[static_cast<size_t>(in.current)];
             if (sf.prog)
                 for (size_t i = 0; i < in.cutUpTo && i < sf.prog->moves.size(); ++i) {
                     const auto &m = sf.prog->moves[i];
-                    if (!skip(in.tool, m))
-                        detailCutInto(*d, in.side, m.from, m.to, in.tool, c, in.nx, in.ny, in.flip);
+                    const tools::Tool &t = toolForMove(sf, m, in.generic);
+                    if (!skip(t, m))
+                        detailCutInto(*d, in.side, m.from, m.to, t, c, in.nx, in.ny, in.flip);
                 }
         }
         d->tex = QImage(d->map.nx(), d->map.ny(), QImage::Format_ARGB32_Premultiplied);
@@ -867,16 +901,21 @@ void SimulationView::detailFinished()
     detail_.wanted = detailWanted_;
     // Puesta al día: lo que se cortó mientras se calculaba
     if (const auto *p = prog(); p && removal_) {
-        const tools::Tool &t = tool();
+        const SimFile &f = files_[static_cast<size_t>(current_)];
         const int s = currentSide();
-        auto skip = [&](const gcode::Move &m, const cam::Point3 &a, const cam::Point3 &b) {
+        auto skip = [&](const tools::Tool &t, const gcode::Move &m, const cam::Point3 &a, const cam::Point3 &b) {
             return t.type == tools::ToolType::Laser ? !m.cutting() : std::min(a.z, b.z) >= 0;
         };
-        for (size_t i = detailSnapCut_; i < cutUpTo_ && i < p->moves.size(); ++i)
-            if (!skip(p->moves[i], p->moves[i].from, p->moves[i].to))
+        for (size_t i = detailSnapCut_; i < cutUpTo_ && i < p->moves.size(); ++i) {
+            const tools::Tool &t = toolForMove(f, p->moves[i], generic_);
+            if (!skip(t, p->moves[i], p->moves[i].from, p->moves[i].to))
                 detailCut(s, p->moves[i].from, p->moves[i].to, t);
-        if (partialCut_ && cutUpTo_ < p->moves.size() && !skip(p->moves[cutUpTo_], p->moves[cutUpTo_].from, partialTo_))
-            detailCut(s, p->moves[cutUpTo_].from, partialTo_, t);
+        }
+        if (partialCut_ && cutUpTo_ < p->moves.size()) {
+            const tools::Tool &t = toolForMove(f, p->moves[cutUpTo_], generic_);
+            if (!skip(t, p->moves[cutUpTo_], p->moves[cutUpTo_].from, partialTo_))
+                detailCut(s, p->moves[cutUpTo_].from, partialTo_, t);
+        }
     }
     if (detail_.map.dirty())
         updateDetailTexture();
@@ -1059,8 +1098,10 @@ void SimulationView::drawBoard(QPainter &p)
         QPolygonF poly;
         if (!quad(sd.q, poly))
             continue;
-        p.setPen(QPen(kFr4Deep.darker(140), 1));
-        p.setBrush(kFr4.darker(sd.n.x != 0 ? 112 : 100));
+        const QColor sideTop = board_.customMaterial ? board_.surface : kFr4;
+        const QColor sideDeep = board_.customMaterial ? board_.deep : kFr4Deep;
+        p.setPen(QPen(sideDeep.darker(140), 1));
+        p.setBrush(sideTop.darker(sd.n.x != 0 ? 112 : 100));
         p.drawPolygon(poly);
         // Cobre: una línea en cada cara que lo tiene (en el espesor real se vería igual de fino)
         p.setPen(QPen(kCopper, 3, Qt::SolidLine, Qt::FlatCap));

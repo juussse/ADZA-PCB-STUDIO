@@ -45,6 +45,8 @@ public:
         bool doubleSided = false;
         bool copperOnTopSide = false;   ///< una cara: el cobre está en la cara superior
         board::FlipAxis flip = board::FlipAxis::AroundY;
+        bool customMaterial = false;    ///< modo Sender estándar: colores del material
+        QColor surface, deep;
     };
     using StockFn = std::function<Stock()>;
 

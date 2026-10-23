@@ -346,6 +346,17 @@ void GcodeJobPanel::showFile(int index)
                  .arg(p.maxY, 0, 'f', 2)
                  .arg(p.minZ, 0, 'f', 2)
                  .arg(p.maxZ, 0, 'f', 2);
+    // Herramientas que se simulan (cabecera de Fusion y palabras T)
+    if (index < static_cast<int>(job_->job.files.size())) {
+        QStringList names;
+        for (const auto &bt : job_->job.files[static_cast<size_t>(index)].toolsByLine) {
+            const QString n = QString::fromStdString(bt.second.name);
+            if (!names.contains(n))
+                names << n;
+        }
+        if (!names.isEmpty())
+            s += QStringLiteral("<br>Herramientas: %1").arg(names.join(QStringLiteral(", ")).toHtmlEscaped());
+    }
     if (changes > 0)
         s += QStringLiteral("<br>%1 cambio(s) de herramienta → pausa M0").arg(changes);
     if (p.pauseCount > changes)

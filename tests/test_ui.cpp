@@ -2860,3 +2860,52 @@ TEST_CASE("0.10.3: calibración del material en modo estándar: sondas según el
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }
+
+TEST_CASE("0.10.4: simulación del modo estándar con la herramienta real de cada tramo y el material")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.width = 120;
+    mat.height = 80;
+    mat.thickness = 12;
+    m->setMaterial(mat);
+    // Dos herramientas en el mismo archivo: una ranura con la de 6 mm y otra con la de 2 mm
+    QFile f(tmp.path() + "/dos.nc");
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write("(T1  D=6 CR=0 - flat end mill)\n(T2  D=2 CR=0 - flat end mill)\nG90 G21\n"
+            "T1 M6\nS9000 M3\nG0 X20 Y50\nG1 Z-1 F300\nG1 X100 F800\nG0 Z5\n"
+            "T2 M6\nS9000 M3\nG0 X20 Y20\nG1 Z-1 F300\nG1 X100 F800\nG0 Z5\nM30\n");
+    f.close();
+    w.importGcode({f.fileName()});
+    auto *sim = w.simulationPage();
+    REQUIRE(sim->program());
+    REQUIRE(w.standardJob());
+    CHECK(w.standardJob()->job.files[0].toolsByLine.size() == 3);
+    CHECK(w.findChild<QLabel *>("resumenGcode")->text().contains("Ø6"));
+    auto *view = sim->findChild<SimulationView *>();
+    REQUIRE(view);
+    sim->seek(sim->totalTime());
+    view->grab();
+    const auto &hm = view->heightMap(board::MachiningSide::Top);
+    // Ancho cortado en X = 60 alrededor de cada ranura
+    auto widthAt = [&](double y0, double y1) {
+        int cut = 0;
+        const int i = static_cast<int>(60.0 / hm.cell());
+        for (int j = 0; j < hm.ny(); ++j) {
+            const double y = (j + 0.5) * hm.cell();
+            if (y >= y0 && y <= y1 && hm.at(i, j) < -0.5)
+                ++cut;
+        }
+        return cut * hm.cell();
+    };
+    CHECK(widthAt(40, 60) == doctest::Approx(6).epsilon(0.1));
+    CHECK(widthAt(10, 30) == doctest::Approx(2).epsilon(0.2));
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}

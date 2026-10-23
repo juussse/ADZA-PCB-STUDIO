@@ -1258,7 +1258,17 @@ void CncPage::pushJobToView()
         f.tool = sender_->file(i).tool;
         f.hasTool = sender_->file(i).hasTool;
         f.side = sender_->file(i).side;
+        f.toolsByLine = sender_->file(i).toolsByLine;
         job.push_back(f);
+    }
+    if (model_->isStandardMode()) {
+        // Material base: sin cobre y con su color
+        const auto top = board::materialSurfaceColor(model_->material().type);
+        const auto deep = board::materialDeepColor(model_->material().type);
+        b.copperOnTop = b.copperOnBottom = false;
+        b.customMaterial = true;
+        b.surface = QColor(top.r, top.g, top.b);
+        b.deep = QColor(deep.r, deep.g, deep.b);
     }
     view_->setDefaultSide(calib_->side());
     view_->setJob(job, sender_->currentFile(), b);

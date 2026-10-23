@@ -46,6 +46,13 @@ ProbeUse probesFor(MaterialType t);
 /// el recorrido X/Y y que su altura deje sitio a la herramienta en Z.
 Diagnostics validate(const WorkMaterial &m, const machine::MachineProfile *machine);
 
+/// Colores del material en la simulación: superficie y fondo de un corte profundo.
+struct Rgb {
+    int r = 0, g = 0, b = 0;
+};
+Rgb materialSurfaceColor(MaterialType t);
+Rgb materialDeepColor(MaterialType t);
+
 const char *workModeName(WorkMode m);
 const char *materialTypeName(MaterialType t);
 /// Clave estable para guardar en el proyecto ("wood", "metal", "plastic", "other").

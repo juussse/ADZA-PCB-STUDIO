@@ -100,6 +100,13 @@ StandardJob buildStandardJob(const ProjectModel &model, const machine::MachinePr
         f.side = board::MachiningSide::Top;
         f.estimatedSeconds = prog->totalSeconds;
         f.lines = prog->lineCount;
+        // Herramientas del programa (cabecera de Fusion y palabras T): la simulación usa su diámetro
+        gcode::ProgramTools pt = gcode::programTools(rw.text);
+        f.toolsByLine = pt.byLine;
+        f.tool = pt.byLine.front().second;
+        f.hasTool = true;
+        f.firstTool = f.tool.name;
+        d.insert(d.end(), pt.diagnostics.begin(), pt.diagnostics.end());
         if (i > 0) {
             // Cada archivo suele ser de otra herramienta (Fusion exporta uno por herramienta)
             f.toolChange = true;

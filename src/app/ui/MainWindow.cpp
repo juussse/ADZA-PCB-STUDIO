@@ -169,6 +169,11 @@ MainWindow::MainWindow(QWidget *parent)
                                           s.thickness = m.thickness;
                                           s.copper = 0;
                                           s.copperOnTopSide = false;
+                                          const auto top = board::materialSurfaceColor(m.type);
+                                          const auto deep = board::materialDeepColor(m.type);
+                                          s.customMaterial = true;
+                                          s.surface = QColor(top.r, top.g, top.b);
+                                          s.deep = QColor(deep.r, deep.g, deep.b);
                                           return s;
                                       }
                                       s.width = model_->board().stockWidth;

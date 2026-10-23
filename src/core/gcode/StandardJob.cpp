@@ -7,6 +7,8 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <map>
+#include <regex>
 
 namespace adza::gcode {
 
@@ -127,6 +129,128 @@ ToolChangeRewrite rewriteToolChanges(const std::string &text)
             r.text += '\r';
         if (hasNl)
             r.text += '\n';
+    }
+    return r;
+}
+
+tools::Tool defaultProgramTool()
+{
+    tools::Tool t;
+    t.id = "programa-por-defecto";
+    t.type = tools::ToolType::EndMill;
+    t.diameter = 3.175;
+    t.fluteLength = 20;
+    t.name = "Fresa plana Ø3.175 (supuesta)";
+    return t;
+}
+
+ProgramTools programTools(const std::string &text)
+{
+    ProgramTools r;
+    // «(T1  D=6 CR=0 TAPER=45deg - ZMIN=-3 - flat end mill)»: número, diámetro, radio de la
+    // punta, ángulo (en Fusion, el de cada lado respecto al eje) y tipo
+    static const std::regex header(R"(\(\s*T(\d+)\s+D=([0-9.]+)([^)]*)\))", std::regex::icase);
+    static const std::regex taper(R"(TAPER=([0-9.]+))", std::regex::icase);
+    std::map<int, tools::Tool> library;
+    std::vector<std::pair<int, int>> selects;   // (línea, T)
+    int line = 0;
+    size_t start = 0;
+    while (start < text.size()) {
+        size_t end = text.find('\n', start);
+        if (end == std::string::npos)
+            end = text.size();
+        const std::string raw = text.substr(start, end - start);
+        start = end + 1;
+        ++line;
+        std::smatch m;
+        if (std::regex_search(raw, m, header)) {
+            const int n = std::atoi(m[1].str().c_str());
+            const double d = std::strtod(m[2].str().c_str(), nullptr);
+            std::string rest = m[3].str();
+            for (auto &ch : rest)
+                ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            if (d > 0 && !library.count(n)) {
+                tools::Tool t;
+                t.id = "programa-T" + std::to_string(n);
+                t.diameter = d;
+                t.fluteLength = std::max(10.0, 3 * d);
+                std::smatch tm;
+                const bool tapered = std::regex_search(rest, tm, taper) && std::strtod(tm[1].str().c_str(), nullptr) > 0;
+                std::string kind;
+                if (tapered || rest.find("chamfer") != std::string::npos || rest.find("engrav") != std::string::npos
+                    || rest.find("spot") != std::string::npos) {
+                    t.type = tools::ToolType::VBit;
+                    t.angleDeg = tapered ? 2 * std::strtod(tm[1].str().c_str(), nullptr) : 90;
+                    t.tipDiameter = 0.1;
+                    kind = "Fresa en V " + formatNumber(t.angleDeg, 0) + "°";
+                } else if (rest.find("drill") != std::string::npos && rest.find("end mill") == std::string::npos) {
+                    t.type = tools::ToolType::Drill;
+                    kind = "Broca";
+                } else {
+                    t.type = tools::ToolType::EndMill;
+                    kind = rest.find("ball") != std::string::npos ? "Fresa esférica (se simula plana)" : "Fresa plana";
+                }
+                t.name = "T" + std::to_string(n) + " " + kind + " Ø" + formatNumber(d, 3);
+                library[n] = t;
+            }
+        }
+        // Palabras T fuera de los comentarios
+        std::string code;
+        bool inComment = false;
+        for (char ch : raw) {
+            if (ch == ';')
+                break;
+            if (ch == '(')
+                inComment = true;
+            else if (ch == ')')
+                inComment = false;
+            else if (!inComment && !std::isspace(static_cast<unsigned char>(ch)))
+                code.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(ch))));
+        }
+        for (size_t i = 0; i < code.size(); ++i)
+            if (code[i] == 'T') {   // en G-code, la única palabra que empieza por T
+                size_t j = i + 1;
+                while (j < code.size() && std::isdigit(static_cast<unsigned char>(code[j])))
+                    ++j;
+                if (j > i + 1)
+                    selects.push_back({line, std::atoi(code.substr(i + 1, j - i - 1).c_str())});
+            }
+    }
+    const tools::Tool fallback = defaultProgramTool();
+    std::vector<int> unknown;
+    if (selects.empty()) {
+        // Sin palabras T: la única herramienta descrita, o la supuesta
+        if (library.size() == 1) {
+            r.byLine.push_back({1, library.begin()->second});
+        } else {
+            r.byLine.push_back({1, fallback});
+            r.diagnostics.push_back({Severity::Info, 0,
+                                     "El programa no dice qué herramienta usa: la simulación supone una fresa plana de 3,175 mm"});
+        }
+    } else {
+        for (const auto &[l, n] : selects) {
+            auto it = library.find(n);
+            if (it == library.end()) {
+                tools::Tool t = fallback;
+                t.name = "T" + std::to_string(n) + " (sin descripción; se supone Ø3.175)";
+                r.byLine.push_back({l, t});
+                if (std::find(unknown.begin(), unknown.end(), n) == unknown.end())
+                    unknown.push_back(n);
+            } else {
+                r.byLine.push_back({l, it->second});
+            }
+        }
+        if (r.byLine.front().first > 1)   // lo anterior a la primera T: con esa misma herramienta
+            r.byLine.insert(r.byLine.begin(), {1, r.byLine.front().second});
+    }
+    for (int n : unknown)
+        r.diagnostics.push_back({Severity::Info, 0,
+                                 "T" + std::to_string(n) + " no está descrita en el programa: la simulación supone una fresa plana de 3,175 mm"});
+    if (!library.empty()) {
+        std::string list;
+        for (const auto &[n, t] : library)
+            list += (list.empty() ? "" : ", ") + t.name;
+        r.diagnostics.push_back({Severity::Info, 0, "Herramientas del programa: " + list});
     }
     return r;
 }

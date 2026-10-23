@@ -377,6 +377,9 @@ void SimulationPage::pushJobToView()
     b.flip = st.flip;
     b.copperOnTop = st.doubleSided || st.copperOnTopSide;
     b.copperOnBottom = st.doubleSided || !st.copperOnTopSide;
+    b.customMaterial = st.customMaterial;
+    b.surface = st.surface;
+    b.deep = st.deep;
     std::vector<SimFile> job;
     for (size_t i = 0; i < files_.size(); ++i) {
         SimFile f;
@@ -384,6 +387,7 @@ void SimulationPage::pushJobToView()
         f.tool = files_[i].tool;
         f.hasTool = files_[i].hasTool;
         f.side = files_[i].side;
+        f.toolsByLine = files_[i].toolsByLine;
         job.push_back(f);
     }
     view_->setJob(job, current_, b);
@@ -744,9 +748,16 @@ void SimulationPage::refreshTime()
                               : m.spindleDir == 4 ? QStringLiteral("láser S%1").arg(m.spindle, 0, 'f', 0)
                                                   : QStringLiteral("%1 RPM").arg(m.spindle, 0, 'f', 0));
         const bool hasFile = current_ >= 0 && current_ < static_cast<int>(files_.size());
-        lineInfo_[7]->setText(hasFile && !files_[current_].firstTool.empty()
-                                  ? QString::fromStdString(files_[current_].firstTool)
-                                  : QStringLiteral("—"));
+        // La herramienta del movimiento en curso (un G-code externo puede cambiarla dentro del archivo)
+        QString toolName = hasFile && !files_[current_].firstTool.empty() ? QString::fromStdString(files_[current_].firstTool)
+                                                                          : QStringLiteral("—");
+        if (hasFile)
+            for (const auto &bt : files_[current_].toolsByLine) {
+                if (bt.first > m.line)
+                    break;
+                toolName = QString::fromStdString(bt.second.name);
+            }
+        lineInfo_[7]->setText(toolName);
     }
 }
 

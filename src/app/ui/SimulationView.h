@@ -46,6 +46,8 @@ struct SimFile {
     tools::Tool tool;
     bool hasTool = false;
     board::MachiningSide side = board::MachiningSide::Top;
+    /// G-code externo con varias herramientas: (línea desde la que vale, herramienta).
+    std::vector<std::pair<int, tools::Tool>> toolsByLine;
 };
 
 /// Placa para el dibujo: material en coordenadas de trabajo (0..ancho × 0..alto).
@@ -54,6 +56,10 @@ struct SimBoard {
     bool copperOnTop = true;      ///< hay cobre en la cara que se mecaniza como «superior»
     bool copperOnBottom = true;   ///< hay cobre en la cara «inferior»
     board::FlipAxis flip = board::FlipAxis::AroundY;
+    /// Modo Sender estándar: color del material (superficie y fondo de un corte hondo) en
+    /// lugar del FR-4.
+    bool customMaterial = false;
+    QColor surface, deep;
 };
 
 class SimulationView : public QWidget {

@@ -1089,3 +1089,47 @@ TEST_CASE("0.10.2: transformar G-code: pulgadas, posición desconocida y órdene
     CHECK(x1 == doctest::Approx(50));
     CHECK(y1 == doctest::Approx(50));
 }
+
+TEST_CASE("0.10.4: herramientas de un G-code de Fusion (cabecera y palabras T)")
+{
+    const char *text = "%\n"
+                       "(T1  D=6 CR=0 - ZMIN=-3 - flat end mill)\n"
+                       "(T2  D=6.35 CR=0 TAPER=45deg - ZMIN=-1 - chamfer mill)\n"
+                       "(T3  D=3 CR=0 - ZMIN=-12 - drill)\n"
+                       "G90 G21\n"
+                       "T1 M6\n"
+                       "G0 X0 Y0\n"
+                       "T2 M6\n"
+                       "G0 X1 Y0\n"
+                       "T3 M6\n"
+                       "G0 X2 Y0\n"
+                       "T7 M6\n"
+                       "M30\n";
+    const auto pt = gcode::programTools(text);
+    REQUIRE(pt.byLine.size() == 5);
+    CHECK(pt.byLine[0].first == 1);              // lo anterior a la primera T: con T1
+    CHECK(pt.byLine[1].first == 6);
+    CHECK(pt.byLine[1].second.type == tools::ToolType::EndMill);
+    CHECK(pt.byLine[1].second.diameter == doctest::Approx(6));
+    CHECK(pt.byLine[2].first == 8);
+    CHECK(pt.byLine[2].second.type == tools::ToolType::VBit);
+    CHECK(pt.byLine[2].second.angleDeg == doctest::Approx(90));   // TAPER de Fusion: el de cada lado
+    CHECK(pt.byLine[2].second.diameter == doctest::Approx(6.35));
+    CHECK(pt.byLine[3].second.type == tools::ToolType::Drill);
+    CHECK(pt.byLine[4].second.diameter == doctest::Approx(3.175));   // T7 sin describir: la supuesta
+    bool unknown = false;
+    for (const auto &d : pt.diagnostics)
+        unknown |= d.message.find("T7 no está descrita") != std::string::npos;
+    CHECK(unknown);
+    // Sin cabecera ni T: la fresa supuesta de 3,175 mm, con aviso
+    const auto none = gcode::programTools("G21\nG0 X0 Y0\nM30\n");
+    REQUIRE(none.byLine.size() == 1);
+    CHECK(none.byLine[0].second.diameter == doctest::Approx(3.175));
+    CHECK_FALSE(none.diagnostics.empty());
+    // Una sola herramienta descrita y sin T: esa
+    const auto one = gcode::programTools("(T4 D=2 CR=0 - flat end mill)\nG21\nG0 X0\n");
+    REQUIRE(one.byLine.size() == 1);
+    CHECK(one.byLine[0].second.diameter == doctest::Approx(2));
+    // Colores del material: distintos por tipo
+    CHECK(board::materialSurfaceColor(board::MaterialType::Wood).r != board::materialSurfaceColor(board::MaterialType::Metal).r);
+}

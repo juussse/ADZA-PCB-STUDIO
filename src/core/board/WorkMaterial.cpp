@@ -52,6 +52,28 @@ Diagnostics validate(const WorkMaterial &m, const machine::MachineProfile *machi
     return d;
 }
 
+Rgb materialSurfaceColor(MaterialType t)
+{
+    switch (t) {
+    case MaterialType::Wood: return {214, 172, 118};
+    case MaterialType::Metal: return {196, 202, 210};
+    case MaterialType::Plastic: return {168, 210, 236};
+    case MaterialType::Other: break;
+    }
+    return {196, 196, 196};
+}
+
+Rgb materialDeepColor(MaterialType t)
+{
+    switch (t) {
+    case MaterialType::Wood: return {150, 104, 58};
+    case MaterialType::Metal: return {120, 128, 140};
+    case MaterialType::Plastic: return {96, 148, 186};
+    case MaterialType::Other: break;
+    }
+    return {120, 120, 120};
+}
+
 const char *workModeName(WorkMode m)
 {
     return m == WorkMode::Standard ? "Sender estándar" : "PCB";

@@ -16,6 +16,7 @@
 #include "GcodeProgram.h"
 
 #include "../board/WorkMaterial.h"
+#include "../tools/Tool.h"
 
 #include <string>
 #include <vector>
@@ -38,6 +39,19 @@ struct ToolChangeRewrite {
 /// cambiar la herramienta y medir Z. La línea se conserva en su sitio: las líneas de
 /// los avisos del parser siguen coincidiendo con las del archivo original.
 ToolChangeRewrite rewriteToolChanges(const std::string &text);
+
+/// Herramientas del programa, para simularlo con su diámetro real: las de los comentarios
+/// de cabecera de Fusion («(T1  D=6 CR=0 - ZMIN=-3 - flat end mill)», «TAPER=45deg» en las
+/// de chaflán) y las palabras T que las seleccionan. Cada entrada vale desde su línea.
+struct ProgramTools {
+    std::vector<std::pair<int, tools::Tool>> byLine;   ///< (línea desde la que vale, herramienta), en orden
+    Diagnostics diagnostics;                           ///< qué herramientas se usan y cuáles no constan
+};
+
+/// Fresa que se supone cuando el programa no describe la herramienta (1/8", plana).
+tools::Tool defaultProgramTool();
+
+ProgramTools programTools(const std::string &text);
 
 /// Comprueba el programa frente al material y la máquina (si se da). Solo advertencias.
 Diagnostics checkAgainstStock(const Program &p, const board::WorkMaterial &material,
