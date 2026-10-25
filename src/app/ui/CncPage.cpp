@@ -699,6 +699,7 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
     connect(sender_, &JobSender::stateChanged, this, &CncPage::updateState);
     connect(sender_, &JobSender::fileFinished, this, &CncPage::onFileFinished);
     connect(sender_, &JobSender::stopped, this, [this](const QString &why) {
+        markSectionProgress(sender_->currentFile(), false);   // corte por secciones: lo confirmado
         appendConsole(QStringLiteral("** %1").arg(why));
         if (sender_->state() == JobSender::State::Error)
             popup::warning(this, QStringLiteral("Envío detenido"), why);
@@ -710,6 +711,8 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         view_->update();
     });
     connect(calib_, &CalibrationPage::editFiducialsRequested, this, &CncPage::editFiducialsRequested);
+    connect(calib_, &CalibrationPage::cutSectionRequested, this, &CncPage::loadSectionJob);
+    connect(calib_, &CalibrationPage::drillFiducialsRequested, this, &CncPage::loadFiducialDrillJob);
     // Vista previa de los puntos de la calibración: clic izquierdo desactiva, derecho reactiva
     view_->setClickHandler([this](const QPointF &pos, Qt::MouseButton b) {
         if (b != Qt::LeftButton && b != Qt::RightButton)
@@ -1300,6 +1303,9 @@ void CncPage::pushJobToView()
 
 void CncPage::loadFiles(const std::vector<cam::GcodeFile> &files, const QString &source)
 {
+    sectionJob_ = -1;   // otro trabajo (loadSectionJob lo vuelve a fijar)
+    sectionPrograms_.clear();
+    sectionLineMaps_.clear();
     gcode::MotionLimits lim;
     const auto m = machineFn_();
     lim.maxRateXY = m.maxFeedXY;
@@ -1354,6 +1360,204 @@ bool CncPage::loadProjectJob()
                       .arg(r.files.size())
                       .arg(corrected));
     return true;
+}
+
+bool CncPage::loadSectionJob(int k)
+{
+    const auto machine = machineFn_();
+    const auto &plan = model_->sectionPlan();
+    if (!model_->isStandardMode() || !plan.enabled || k < 0 || k >= static_cast<int>(plan.sections.size())) {
+        popup::warning(this, QStringLiteral("Cortar la sección"), QStringLiteral("Elija una sección (Preparar → Placa por secciones)."));
+        return false;
+    }
+    const auto &sec = plan.sections[static_cast<size_t>(k)];
+    if (!sec.fit.ok) {
+        popup::warning(this, QStringLiteral("Cortar la sección"),
+                       QStringLiteral("Mida antes los fiduciales de la sección %1 en esta colocación (Calibración → Secciones).")
+                           .arg(k + 1));
+        return false;
+    }
+    const StandardJob job = buildStandardJob(*model_, machine);
+    if (!job.job.ok()) {
+        popup::warning(this, QStringLiteral("Cortar la sección"),
+                       QStringLiteral("El programa tiene errores: revíselo en Preparar → Programa G-code."));
+        return false;
+    }
+    const SectionsView v = sectionsView(*model_, job, machine, k);
+    if (hasErrors(v.planDiagnostics)) {
+        for (const auto &d : v.planDiagnostics)
+            if (d.severity == Severity::Error) {
+                popup::warning(this, QStringLiteral("Cortar la sección"), QString::fromStdString(d.message));
+                return false;
+            }
+    }
+    const auto ids = sectionTrajectoryIds(v, k);
+    if (ids.empty()) {
+        popup::info(this, QStringLiteral("Cortar la sección"),
+                    QStringLiteral("La sección %1 no tiene nada por cortar (todo hecho o fuera de ella).").arg(k + 1));
+        return false;
+    }
+    // Placa → trabajo de esta colocación (giro + desplazamiento medidos)
+    gcode::Affine2D af;
+    const double c = std::cos(sec.fit.t.angleRad), s = std::sin(sec.fit.t.angleRad);
+    af.a = c, af.b = -s, af.c = s, af.d = c, af.e = sec.fit.t.tx, af.f = sec.fit.t.ty;
+    std::vector<cam::GcodeFile> files;
+    std::vector<calib::SectionProgram> progs;
+    std::vector<std::vector<int>> maps;
+    for (size_t p = 0; p < job.programs.size(); ++p) {
+        std::vector<int> mine;
+        for (int id : ids)
+            if (v.trajectories[static_cast<size_t>(id)].program == static_cast<int>(p))
+                mine.push_back(id);
+        if (mine.empty())
+            continue;
+        const auto sp = calib::sectionProgram(job.job.files[p].text, *job.programs[p], v.trajectories, mine,
+                                              std::max(2.0, machine.safeZ));
+        if (hasErrors(sp.diagnostics)) {
+            popup::warning(this, QStringLiteral("Cortar la sección"), QString::fromStdString(sp.diagnostics.front().message));
+            return false;
+        }
+        const auto tr = gcode::transformProgram(sp.text, af);
+        if (hasErrors(tr.diagnostics)) {
+            popup::warning(this, QStringLiteral("Cortar la sección"), QString::fromStdString(tr.diagnostics.front().message));
+            return false;
+        }
+        cam::GcodeFile f;
+        const auto &src = job.job.files[p];
+        f.name = "seccion" + std::to_string(k + 1) + "_" + src.name;
+        f.title = "Sección " + std::to_string(k + 1) + ": " + std::to_string(mine.size()) + " trayectorias";
+        f.text = tr.text;
+        f.tool = src.tool;
+        f.hasTool = src.hasTool;
+        f.firstTool = src.firstTool;
+        f.side = src.side;
+        f.toolChange = !files.empty();
+        f.index = static_cast<int>(files.size());
+        files.push_back(f);
+        progs.push_back(sp);
+        maps.push_back(tr.lineMap);
+    }
+    for (auto &f : files)
+        f.count = static_cast<int>(files.size());
+    loadFiles(files, QStringLiteral("Sección %1 de %2 (%3 trayectorias)").arg(k + 1).arg(plan.sections.size()).arg(ids.size()));
+    sectionJob_ = k;
+    sectionPrograms_ = std::move(progs);
+    sectionLineMaps_ = std::move(maps);
+    sectionKey_ = v.programKey;
+    sectionTrajectoryCount_ = v.trajectories.size();
+    sectionFileDone_.assign(files.size(), 0);
+    appendConsole(QStringLiteral("** Sección %1 cargada: %2 trayectorias, giro %3°, residuo %4 mm.")
+                      .arg(k + 1)
+                      .arg(ids.size())
+                      .arg(sec.fit.t.angleDeg(), 0, 'f', 3)
+                      .arg(sec.fit.maxResidual, 0, 'f', 3));
+    return true;
+}
+
+bool CncPage::loadFiducialDrillJob()
+{
+    const auto machine = machineFn_();
+    auto plan = model_->sectionPlan();
+    if (!model_->isStandardMode() || !plan.enabled || plan.fiducials.size() != 3) {
+        popup::warning(this, QStringLiteral("Taladrar los fiduciales"),
+                       QStringLiteral("Active el corte por secciones y coloque los tres fiduciales en Preparar."));
+        return false;
+    }
+    if (!plan.firstEdges.measured) {
+        popup::warning(this, QStringLiteral("Taladrar los fiduciales"),
+                       QStringLiteral("Mida antes los bordes inferior e izquierdo (Calibración → Secciones): con ellos se "
+                                      "sabe dónde está la placa."));
+        return false;
+    }
+    // Profundidad: la que necesita la bola de la sonda para tocar la pared (como mucho, atravesar)
+    const auto &m = model_->material();
+    double tip = -m.thickness / 2, rEff = 1;
+    const machine::ProbeConfig *p3 = nullptr;
+    for (const auto &pc : machine.probes)
+        if (pc.type == machine::ProbeType::Mechanical3D)
+            p3 = &pc;
+    const double rb = p3 ? p3->tipDiameter / 2 : 1.0;
+    calib::wallProbeDepth(rb, m.thickness, tip, rEff);
+    const double depth = std::min(m.thickness + 0.3, -tip + rb + 1.5);
+    std::string g = "(Adza: taladrar los fiduciales del corte por secciones, broca de " + gcode::formatNumber(plan.fiducialDiameter, 3)
+                    + " mm)\nG21 G90 G94\nM3 S10000\nG4 P2\n";
+    const double safe = std::max(2.0, machine.safeZ);
+    for (const auto &f : plan.fiducials) {
+        const geo::Point q = plan.firstEdges.t.apply(f);   // placa → trabajo de la primera colocación
+        g += "G0 Z" + gcode::formatNumber(safe, 3) + "\nG0 X" + gcode::formatNumber(q.x, 4) + " Y" + gcode::formatNumber(q.y, 4)
+             + "\nG1 Z" + gcode::formatNumber(-depth, 4) + " F150\nG0 Z" + gcode::formatNumber(safe, 3) + "\n";
+    }
+    g += "M5\nM30\n";
+    cam::GcodeFile f;
+    f.name = "taladrar_fiduciales.nc";
+    f.title = "Fiduciales del corte por secciones";
+    f.text = g;
+    f.tool.type = tools::ToolType::Drill;
+    f.tool.diameter = plan.fiducialDiameter;
+    f.tool.name = "Broca " + gcode::formatNumber(plan.fiducialDiameter, 2) + " mm";
+    f.hasTool = true;
+    f.firstTool = f.tool.name;
+    loadFiles({f}, QStringLiteral("Taladrado de los fiduciales"));
+    sectionJob_ = -2;
+    appendConsole(QStringLiteral("** Taladrado de los fiduciales cargado (profundidad %1 mm).").arg(depth, 0, 'f', 2));
+    return true;
+}
+
+void CncPage::markSectionProgress(int file, bool finished)
+{
+    if (sectionJob_ == -2) {
+        if (finished) {
+            auto plan = model_->sectionPlan();
+            plan.fiducialsDrilled = true;
+            model_->setSectionPlan(plan);
+            appendConsole(QStringLiteral("** Fiduciales taladrados."));
+        }
+        return;
+    }
+    if (sectionJob_ < 0 || file < 0 || file >= static_cast<int>(sectionPrograms_.size()) || sectionFileDone_[static_cast<size_t>(file)])
+        return;
+    const auto &sp = sectionPrograms_[static_cast<size_t>(file)];
+    std::vector<char> confirmed(sp.lineTrajectory.size(), 0);
+    if (finished) {
+        confirmed.assign(confirmed.size(), 1);
+        sectionFileDone_[static_cast<size_t>(file)] = 1;
+    } else if (sender_->currentFile() == file) {
+        // Interrumpido: solo lo que GRBL confirmó (las líneas del archivo enviado → las del programa de la sección)
+        const auto &map = sectionLineMaps_[static_cast<size_t>(file)];
+        for (const auto &row : sender_->rows()) {
+            if (row.state != SenderRow::Done)
+                continue;
+            const int orig = map.empty() ? row.line : (row.line >= 1 && row.line <= static_cast<int>(map.size()) ? map[static_cast<size_t>(row.line - 1)] : 0);
+            if (orig >= 1 && orig <= static_cast<int>(confirmed.size()))
+                confirmed[static_cast<size_t>(orig - 1)] = 1;
+        }
+        // Una línea partida en varias (arcos XZ/YZ girados) solo cuenta si se confirmaron todas
+        for (const auto &row : sender_->rows()) {
+            if (row.state == SenderRow::Done)
+                continue;
+            const int orig = map.empty() ? row.line : (row.line >= 1 && row.line <= static_cast<int>(map.size()) ? map[static_cast<size_t>(row.line - 1)] : 0);
+            if (orig >= 1 && orig <= static_cast<int>(confirmed.size()))
+                confirmed[static_cast<size_t>(orig - 1)] = 0;
+        }
+    }
+    const auto ids = calib::trajectoriesConfirmed(sp, confirmed);
+    auto plan = model_->sectionPlan();
+    if (plan.programKey != sectionKey_ || plan.done.size() != sectionTrajectoryCount_) {
+        plan.done.assign(sectionTrajectoryCount_, 0);   // primera sección (o programas nuevos)
+        plan.programKey = sectionKey_;
+    }
+    for (int id : ids)
+        if (id >= 0 && id < static_cast<int>(plan.done.size()))
+            plan.done[static_cast<size_t>(id)] = 1;
+    const bool all = std::all_of(sectionFileDone_.begin(), sectionFileDone_.end(), [](char d) { return d != 0; });
+    if (all && sectionJob_ < static_cast<int>(plan.sections.size()))
+        plan.sections[static_cast<size_t>(sectionJob_)].cut = true;
+    model_->setSectionPlan(plan);
+    appendConsole(finished ? QStringLiteral("** Sección %1: %2 trayectorias hechas.").arg(sectionJob_ + 1).arg(ids.size())
+                           : QStringLiteral("** Sección %1 interrumpida: %2 trayectorias confirmadas enteras se marcan hechas; "
+                                            "el resto se cortará al volver a cargar la sección.")
+                                 .arg(sectionJob_ + 1)
+                                 .arg(ids.size()));
 }
 
 bool CncPage::confirmFile(int index)
@@ -1533,6 +1737,7 @@ void CncPage::bindKeyboardCheck(QCheckBox *c)
 
 void CncPage::onFileFinished(int index)
 {
+    markSectionProgress(index, true);   // corte por secciones: ese archivo, hecho
     if (index + 1 >= sender_->fileCount()) {
         pendingFile_ = -1;
         calib_->followSequence();

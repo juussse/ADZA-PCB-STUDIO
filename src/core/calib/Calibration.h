@@ -236,9 +236,22 @@ struct EdgeSettings {
     /// Giro máximo esperado de la pieza respecto a los ejes (grados): da la desviación del
     /// canto entre el primer punto de un borde y el último.
     double maxAngleDeg = 1.0;
-    /// Puntos activos (1) de la vista previa: superior 0…n−1, derecho n…2n−1 y, con los cuatro
-    /// bordes, inferior 2n…3n−1 e izquierdo 3n…4n−1. Vacío = todos.
+    /// Solo el borde inferior y el izquierdo (la esquina inferior izquierda = X0 Y0): primera
+    /// colocación del corte por secciones. Con esto, `allEdges` no cuenta.
+    bool bottomLeft = false;
+    /// Puntos activos (1) de la vista previa, por borde medido en su orden (superior, derecho y,
+    /// con los cuatro, inferior e izquierdo; con `bottomLeft`, inferior e izquierdo): n por borde.
+    /// Vacío = todos.
     std::vector<char> active;
+    /// Bordes que se miden, en orden (0 superior, 1 derecho, 2 inferior, 3 izquierdo).
+    std::vector<int> edgeList() const
+    {
+        if (bottomLeft)
+            return {2, 3};
+        if (allEdges)
+            return {0, 1, 2, 3};
+        return {0, 1};
+    }
     /// Subida tras el contacto de la búsqueda rápida, antes de la medición precisa (mm).
     double retract = 1.0;
     /// Medir también el borde inferior y el izquierdo: la placa se centra entre

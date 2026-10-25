@@ -554,7 +554,8 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
     const double step = std::clamp(s.step, 0.2, 5.0);
     const double inset = std::max(s.inset, rb + 1.0);
     const double x0 = s.cornerX, y0 = s.cornerY, W = s.width, H = s.height;
-    const int edges = s.allEdges ? 4 : 2;
+    const auto edgeList = s.edgeList();
+    const int edges = static_cast<int>(edgeList.size());
     if (const std::string why = edgeSelectionProblem(s); !why.empty()) {
         P.fail(why);
         return r;
@@ -695,10 +696,10 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
     const EdgeRun1 order[4] = {{"Borde superior", 0, &top}, {"Borde derecho", 1, &right}, {"Borde inferior", 2, &bottom},
                                {"Borde izquierdo", 3, &left}};
     for (int e = 0; e < edges; ++e) {
-        const auto &E = order[e];
+        const auto &E = order[edgeList[static_cast<size_t>(e)]];
         bool located = false;
         for (int k = 0; k < n; ++k) {
-            const int index = E.edge * n + k;
+            const int index = e * n + k;
             if (!isOn(index))
                 continue;
             P.progress(frac(e, k), std::string(E.name) + ": punto " + std::to_string(k + 1) + " de " + std::to_string(n));

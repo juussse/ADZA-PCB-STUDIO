@@ -3951,3 +3951,164 @@ TEST_CASE("0.10.12: Preparar: placa por secciones, rectángulos y fiduciales en 
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }
+
+namespace {
+struct CutSeg {
+    double ax, ay, bx, by;
+};
+
+/// Tramos dentro del material de las líneas 1…`upToLine` de un programa (0 = todas), llevados a la placa.
+template <class F>
+std::vector<CutSeg> cutSegments(const std::string &text, int upToLine, F toBoard)
+{
+    std::vector<CutSeg> out;
+    const auto p = gcode::parseProgram(text, gcode::MotionLimits{});
+    for (const auto &m : p.moves) {
+        if (upToLine > 0 && m.line > upToLine)
+            break;
+        if (std::min(m.from.z, m.to.z) >= -1e-4)
+            continue;
+        double ax, ay, bx, by;
+        toBoard(m.from.x, m.from.y, ax, ay);
+        toBoard(m.to.x, m.to.y, bx, by);
+        out.push_back({ax, ay, bx, by});
+    }
+    return out;
+}
+
+bool covers(const std::vector<CutSeg> &a, const std::vector<CutSeg> &b, double tol)
+{
+    for (const auto &x : a) {
+        bool found = false;
+        for (const auto &y : b)
+            if (std::hypot(x.ax - y.ax, x.ay - y.ay) < tol && std::hypot(x.bx - y.bx, x.by - y.by) < tol) {
+                found = true;
+                break;
+            }
+        if (!found)
+            return false;
+    }
+    return true;
+}
+} // namespace
+
+TEST_CASE("0.11.0: Dispositivo: placa de 450 × 280 en 4 secciones con la máquina simulada; la unión de lo cortado es el programa")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 450;
+    mat.height = 280;
+    mat.thickness = 18;
+    m->setMaterial(mat);
+    w.importGcode({writeBigBoardProgram(tmp.path())});
+    auto *panel = w.sectionPanel();
+    panel->setEnabledPlan(true);
+    {
+        auto p = m->sectionPlan();
+        p.fiducials = {{212.0, 131.0}, {284.0, 131.0}, {248.0, 190.0}};   // entre los cuadrados
+        m->setSectionPlan(p);
+    }
+    REQUIRE(m->sectionPlan().sections.size() == 4);
+    REQUIRE_FALSE(hasErrors(w.sectionsView()->planDiagnostics));
+    auto *cal = w.calibrationPage();
+    auto *cnc = w.cncPage();
+    w.showTab(MainWindow::TabCnc);
+    cal->selectProbe(1);   // sonda 3D
+    auto *speed = cnc->findChild<QComboBox *>("velocidadEnvio");
+    speed->setCurrentIndex(speed->findData(1000));
+    auto *sim = cal->simulatedMachine();
+    REQUIRE(sim);
+    // Sin medir: no se puede cortar ni taladrar
+    CHECK_FALSE(cnc->loadSectionJob(0));
+    CHECK_FALSE(cnc->loadFiducialDrillJob());
+    // 1a. Primera colocación: bordes inferior e izquierdo
+    REQUIRE(cal->measureFirstEdges());
+    const auto fe = m->sectionPlan().firstEdges;
+    REQUIRE(fe.measured);
+    CHECK(fe.angleDeg == doctest::Approx(0.5).epsilon(0.03));
+    // 1b. Taladrar los fiduciales: en la posición real de la placa
+    REQUIRE(cnc->loadFiducialDrillJob());
+    CHECK(cnc->sectionJob() == -2);
+    {
+        const auto drilled = cutSegments(cnc->sender()->file(0).text, 0, [&](double x, double y, double &u, double &v) {
+            sim->cnc().machineToBoard(x + sim->cnc().wcoX(), y + sim->cnc().wcoY(), u, v);
+        });
+        REQUIRE(drilled.size() == 6);   // bajada y subida de cada agujero
+        for (size_t i = 0; i < 3; ++i) {
+            CHECK(drilled[2 * i].bx == doctest::Approx(m->sectionPlan().fiducials[i].x).epsilon(0.0002));
+            CHECK(drilled[2 * i].by == doctest::Approx(m->sectionPlan().fiducials[i].y).epsilon(0.0002));
+        }
+    }
+    REQUIRE(cnc->startJob());
+    REQUIRE(QTest_wait([&] { return cnc->sender()->state() == JobSender::State::Finished; }, 30000));
+    CHECK(m->sectionPlan().fiducialsDrilled);
+    // Lo original (en la placa) y lo cortado en cada colocación (visto en la placa real)
+    const auto job = w.standardJob();
+    REQUIRE(job);
+    const auto original = cutSegments(job->job.files[0].text, 0, [](double x, double y, double &u, double &v) { u = x, v = y; });
+    std::vector<CutSeg> cut;
+    auto toBoard = [&](double x, double y, double &u, double &v) {
+        sim->cnc().machineToBoard(x + sim->cnc().wcoX(), y + sim->cnc().wcoY(), u, v);
+    };
+    for (int k = 0; k < 4; ++k) {
+        INFO("sección ", k + 1);
+        // 2a. Fiduciales de la sección (la máquina simulada coloca la placa girada y desplazada)
+        REQUIRE(cal->measureSectionFiducials(k));
+        const auto &fit = m->sectionPlan().sections[static_cast<size_t>(k)].fit;
+        REQUIRE(fit.ok);
+        CHECK(fit.maxResidual < 0.05);
+        CHECK(cal->findChild<QLabel *>("ajusteSeccion")->text().contains(QStringLiteral("Sección %1").arg(k + 1)));
+        // 2b. Cortar
+        REQUIRE(cnc->loadSectionJob(k));
+        CHECK(cnc->sectionJob() == k);
+        if (k == 1) {
+            // Interrumpido a mitad: se marcan hechas solo las trayectorias confirmadas enteras
+            speed->setCurrentIndex(speed->findData(5));
+            const int rows = static_cast<int>(cnc->sender()->rows().size());
+            REQUIRE(cnc->startJob());
+            REQUIRE(QTest_wait([&] { return cnc->sender()->sentRows() > rows / 2; }, 60000));
+            cnc->stopJob();
+            QTest_wait([&] { return !cnc->sender()->busy(); }, 10000);
+            int lastDone = 0;
+            for (const auto &r : cnc->sender()->rows())
+                if (r.state == SenderRow::Done)
+                    lastDone = std::max(lastDone, r.line);
+            const auto part = cutSegments(cnc->sender()->file(0).text, lastDone, toBoard);
+            cut.insert(cut.end(), part.begin(), part.end());
+            const auto &pl = m->sectionPlan();
+            const int doneNow = static_cast<int>(std::count(pl.done.begin(), pl.done.end(), 1));
+            CHECK(doneNow > 0);
+            CHECK_FALSE(pl.sections[1].cut);
+            speed->setCurrentIndex(speed->findData(1000));
+            // Se vuelve a cargar: solo lo que falta
+            REQUIRE(cnc->loadSectionJob(1));
+        }
+        REQUIRE(cnc->startJob());
+        REQUIRE(QTest_wait([&] { return cnc->sender()->state() == JobSender::State::Finished; }, 30000));
+        for (int f = 0; f < cnc->sender()->fileCount(); ++f) {
+            const auto c = cutSegments(cnc->sender()->file(f).text, 0, toBoard);
+            cut.insert(cut.end(), c.begin(), c.end());
+        }
+        CHECK(m->sectionPlan().sections[static_cast<size_t>(k)].cut);
+    }
+    // Todo hecho; nada más por cortar
+    const auto &pl = m->sectionPlan();
+    CHECK(std::count(pl.done.begin(), pl.done.end(), 1) == static_cast<long>(w.sectionsView()->trajectories.size()));
+    CHECK_FALSE(cnc->loadSectionJob(3));
+    // La unión de lo cortado (en la placa real) = el programa original, a menos de 0,02 mm
+    CHECK(covers(original, cut, 0.02));   // todo lo del programa se cortó
+    CHECK(covers(cut, original, 0.02));   // y nada fuera de él
+    // En Preparar, todo en gris
+    const auto v = w.sectionsView();
+    for (const auto &st : v->moveState[0])
+        CHECK((st == 0 || st == 1));
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}

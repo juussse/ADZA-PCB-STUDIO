@@ -446,6 +446,53 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         v->addStretch();
         tabs->addTab(w, QStringLiteral("Bordes"));
     }
+    // --- Corte por secciones (modo estándar) -----------------------------------------
+    {
+        auto *w = new QWidget;
+        auto *v = new QVBoxLayout(w);
+        v->addWidget(note(QStringLiteral(
+            "Placa más grande que la máquina, por secciones (se configuran en Preparar → Placa por secciones).<br>"
+            "<b>1. Primera colocación:</b> la esquina inferior izquierda de la placa cerca de X0 Y0. Se miden los bordes "
+            "inferior e izquierdo (escuadrados; su esquina es el origen del programa) y se taladran los tres fiduciales.<br>"
+            "<b>2. Cada sección:</b> mueva la placa para que la esquina de la sección quede cerca de X0 Y0, fije ahí el cero "
+            "XY y mida los tres fiduciales con la sonda 3D: el programa se lleva a la posición real (giro + desplazamiento). "
+            "Después, cargue el corte y envíelo.")));
+        secInfo_ = note(QString());
+        secInfo_->setObjectName(QStringLiteral("estadoSecciones"));
+        v->addWidget(secInfo_);
+        auto *bEdges = new QPushButton(QStringLiteral("1a. Medir bordes inferior e izquierdo"));
+        bEdges->setObjectName(QStringLiteral("medirBordesSecciones"));
+        connect(bEdges, &QPushButton::clicked, this, &CalibrationPage::measureFirstEdges);
+        auto *bDrill = new QPushButton(QStringLiteral("1b. Cargar el taladrado de los fiduciales"));
+        bDrill->setObjectName(QStringLiteral("taladrarFiduciales"));
+        connect(bDrill, &QPushButton::clicked, this, &CalibrationPage::drillFiducialsRequested);
+        v->addWidget(bEdges);
+        v->addWidget(bDrill);
+        auto *row = new QHBoxLayout;
+        row->addWidget(new QLabel(QStringLiteral("2. Sección:")));
+        secChoice_ = new QComboBox;
+        secChoice_->setObjectName(QStringLiteral("seccionDispositivo"));
+        row->addWidget(secChoice_, 1);
+        v->addLayout(row);
+        auto *bFid = new QPushButton(QStringLiteral("2a. Medir los fiduciales"));
+        bFid->setObjectName(QStringLiteral("medirFiducialesSeccion"));
+        connect(bFid, &QPushButton::clicked, this, [this] { measureSectionFiducials(sectionChoice()); });
+        auto *bCut = new QPushButton(QStringLiteral("2b. Cargar el corte de la sección"));
+        bCut->setObjectName(QStringLiteral("cortarSeccion"));
+        connect(bCut, &QPushButton::clicked, this, [this] { emit cutSectionRequested(sectionChoice()); });
+        v->addWidget(bFid);
+        v->addWidget(bCut);
+        secFit_ = note(QString());
+        secFit_->setObjectName(QStringLiteral("ajusteSeccion"));
+        v->addWidget(secFit_);
+        v->addStretch();
+        sectionsTab_ = tabs->addTab(w, QStringLiteral("Secciones"));
+        connect(secChoice_, &QComboBox::currentIndexChanged, this, [this] {
+            if (!updating_)
+                refreshSectionsTab();
+        });
+        connect(model_, &ProjectModel::sectionsChanged, this, &CalibrationPage::refreshSectionsTab);
+    }
     right->addWidget(tabs, 1);
     result_ = note(QString());
     result_->setObjectName(QStringLiteral("resultadoCalibracion"));
@@ -1366,6 +1413,11 @@ void CalibrationPage::onWorkAreaChanged()
 void CalibrationPage::applyWorkMode()
 {
     const bool standard = model_->isStandardMode();
+    if (methods_ && sectionsTab_ >= 0) {
+        methods_->setTabVisible(sectionsTab_, standard);   // el corte por secciones es del modo estándar
+        if (!standard && methods_->currentIndex() == sectionsTab_)
+            methods_->setCurrentIndex(0);
+    }
     if (methods_ && fiducialTab_ >= 0) {
         methods_->setTabVisible(fiducialTab_, !standard);   // los fiduciales son de la PCB
         if (standard && methods_->currentIndex() == fiducialTab_)
@@ -2464,6 +2516,7 @@ void CalibrationPage::refresh()
     cache_ = sideData();
     if (cache_.heightMap.measured() && hExtend_)
         hExtend_->setValue(cache_.heightMap.extend);
+    refreshSectionsTab();
     updateExtendInfo();
     updateSteps();
     const auto &cal = model_->calibration();
@@ -2624,6 +2677,218 @@ void CalibrationPage::updateSteps()
                             : i == current ? StepIndicator::State::Current
                                            : StepIndicator::State::Pending);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Corte por secciones
+// ---------------------------------------------------------------------------
+int CalibrationPage::sectionChoice() const
+{
+    return secChoice_ ? secChoice_->currentIndex() : -1;
+}
+
+void CalibrationPage::setSectionChoice(int k)
+{
+    if (secChoice_)
+        secChoice_->setCurrentIndex(k);
+}
+
+void CalibrationPage::refreshSectionsTab()
+{
+    if (!secChoice_)
+        return;
+    const auto &plan = model_->sectionPlan();
+    const bool wasUpdating = updating_;
+    updating_ = true;
+    const int keep = std::max(0, secChoice_->currentIndex());
+    secChoice_->clear();
+    for (size_t k = 0; k < plan.sections.size(); ++k) {
+        const auto &s = plan.sections[k];
+        secChoice_->addItem(QStringLiteral("Sección %1%2").arg(k + 1).arg(s.cut ? QStringLiteral(" (cortada)")
+                                                                         : s.fit.ok ? QStringLiteral(" (medida)")
+                                                                                    : QString()));
+    }
+    secChoice_->setCurrentIndex(std::min(keep, secChoice_->count() - 1));
+    updating_ = wasUpdating;
+    if (!plan.enabled) {
+        secInfo_->setText(QStringLiteral("<span style='color:#b9770e'>El corte por secciones no está activado (Preparar → "
+                                         "Placa por secciones).</span>"));
+        secFit_->clear();
+        return;
+    }
+    secInfo_->setText(QStringLiteral("Primera colocación: bordes %1; fiduciales %2.")
+                          .arg(plan.firstEdges.measured ? QStringLiteral("<b>medidos</b> (giro %1°)").arg(num(plan.firstEdges.angleDeg, 3))
+                                                        : QStringLiteral("<span style='color:#b9770e'>sin medir</span>"),
+                               plan.fiducialsDrilled ? QStringLiteral("<b>taladrados</b>")
+                                                     : QStringLiteral("<span style='color:#b9770e'>sin taladrar</span>")));
+    const int k = sectionChoice();
+    if (k < 0 || k >= static_cast<int>(plan.sections.size())) {
+        secFit_->clear();
+        return;
+    }
+    const auto &s = plan.sections[static_cast<size_t>(k)];
+    if (!s.fit.ok) {
+        secFit_->setText(QStringLiteral("Sección %1: fiduciales sin medir en esta colocación.").arg(k + 1));
+        return;
+    }
+    secFit_->setText(QStringLiteral("Sección %1: giro <b>%2°</b>, desplazamiento X %3, Y %4 mm; residuo máximo %5%6 mm%7.")
+                         .arg(k + 1)
+                         .arg(num(s.fit.t.angleDeg(), 3), num(s.fit.t.tx), num(s.fit.t.ty))
+                         .arg(s.fit.maxResidual > 0.05 ? QStringLiteral("<span style='color:#c0392b'><b>") : QString())
+                         .arg(num(s.fit.maxResidual))
+                         .arg(s.fit.maxResidual > 0.05 ? QStringLiteral("</b> (más de 0,05: revise la placa y la sonda)</span>")
+                                                       : QString()));
+}
+
+void CalibrationPage::placeSimulatedSection(int k)
+{
+    if (!sim_)
+        return;
+    const auto &m = model_->material();
+    const auto &plan = model_->sectionPlan();
+    sim::VirtualWorld w = sim_->cnc().world();
+    w.width = m.width;
+    w.height = m.height;
+    w.thickness = m.thickness;
+    w.copperOnTop = board::probesFor(m.type).continuity;
+    w.holes.clear();
+    if (plan.fiducialsDrilled)
+        for (const auto &f : plan.fiducials)
+            w.holes.push_back({f.x, f.y, plan.fiducialDiameter});
+    // El operador pone la esquina (de la placa o de la sección) cerca del cero de trabajo; nunca
+    // queda exacta ni recta
+    const double wx = 40, wy = 30, wz = -50 + 0.04;
+    double ox = 0, oy = 0;
+    if (k >= 0 && k < static_cast<int>(plan.sections.size()))
+        ox = plan.sections[static_cast<size_t>(k)].x0, oy = plan.sections[static_cast<size_t>(k)].y0;
+    const double angle = k < 0 ? 0.5 : 0.3 - 0.15 * k;
+    const double ex = k < 0 ? 0.6 : 0.7 - 0.3 * k, ey = k < 0 ? -0.45 : -0.5 + 0.25 * k;
+    const double a = angle * 3.14159265358979323846 / 180;
+    w.angleDeg = angle;
+    w.cornerX = wx + ex - (std::cos(a) * ox - std::sin(a) * oy);
+    w.cornerY = wy + ey - (std::sin(a) * ox + std::cos(a) * oy);
+    w.surfaceZ = -50;
+    sim_->setWorld(w);
+    sim_->cnc().setWorkOffset(wx, wy, wz);
+    sim_->cnc().setMachinePosition(wx + 5, wy + 5, wz + 10);
+    sim_->cnc().clearAlarm();
+    emit sim_->positionChanged();
+}
+
+bool CalibrationPage::measureFirstEdges()
+{
+    machine_ = machineFn_();
+    auto plan = model_->sectionPlan();
+    if (!plan.enabled) {
+        popup::warning(this, QStringLiteral("Secciones"), QStringLiteral("Active antes el corte por secciones en Preparar."));
+        return false;
+    }
+    if (!confirmStart(QStringLiteral("Bordes inferior e izquierdo"), true))
+        return false;
+    if (!mountProbe(*probe()))
+        return false;
+    calib::EdgeSettings s = edgeSettingsFromUi();
+    s.bottomLeft = true;
+    s.allEdges = false;
+    s.active.clear();
+    s.cornerX = s.cornerY = 0;
+    // Solo lo que alcanza la máquina desde esta colocación
+    s.width = std::min(model_->material().width, machine_.travelX - 10);
+    s.height = std::min(model_->material().height, machine_.travelY - 10);
+    placeSimulatedSection(-1);
+    LinkGrblIO io(link_);
+    auto ctx = context();
+    ctx.io = &io;
+    const auto run = runWithProgress<calib::EdgeRun>(this, QStringLiteral("Bordes inferior e izquierdo"), ctx,
+                                                     [&](calib::RoutineContext &c) { return calib::probeEdges(c, s); });
+    if (run.ok) {
+        plan = model_->sectionPlan();
+        plan.firstEdges = run.edges;
+        plan.firstEdgesDate = now().toStdString();
+        model_->setSectionPlan(plan);
+    }
+    report(run, QStringLiteral("Bordes inferior e izquierdo"));
+    return run.ok;
+}
+
+bool CalibrationPage::measureSectionFiducials(int k)
+{
+    machine_ = machineFn_();
+    auto plan = model_->sectionPlan();
+    if (!plan.enabled || k < 0 || k >= static_cast<int>(plan.sections.size())) {
+        popup::warning(this, QStringLiteral("Secciones"), QStringLiteral("Elija una sección (Preparar → Placa por secciones)."));
+        return false;
+    }
+    if (plan.fiducials.size() != 3) {
+        popup::warning(this, QStringLiteral("Secciones"), QStringLiteral("Hacen falta los tres fiduciales."));
+        return false;
+    }
+    if (!plan.fiducialsDrilled
+        && !popup::question(this, QStringLiteral("Secciones"),
+                            QStringLiteral("Los fiduciales no constan como taladrados. ¿Están ya hechos en la placa?"), false))
+        return false;
+    setSectionChoice(k);   // la que se mide queda elegida (su ajuste se ve debajo)
+    if (!confirmStart(QStringLiteral("Fiduciales de la sección %1").arg(k + 1), true))
+        return false;
+    if (!mountProbe(*probe()))
+        return false;
+    placeSimulatedSection(k);
+    const auto &sec = plan.sections[static_cast<size_t>(k)];
+    const calib::Rigid2D nominal = calib::nominalPlacement(sec);
+    std::vector<geo::Point> expected;
+    for (const auto &f : plan.fiducials)
+        expected.push_back(nominal.apply(f));
+    const geo::Point center = nominal.apply(geo::Point(model_->material().width / 2, model_->material().height / 2));
+    std::vector<calib::FiducialMeasurement> meas(3);
+    LinkGrblIO io(link_);
+    auto ctx = context();
+    ctx.io = &io;
+    calib::RoutineResult all;
+    for (size_t i = 0; i < 3; ++i) {
+        // Con los ya medidos se predice mejor dónde está el siguiente
+        const geo::Point start = calib::predictFiducial(expected, meas, i);
+        calib::HoleParams hp;
+        hp.x = start.x, hp.y = start.y;
+        hp.diameter = plan.fiducialDiameter;
+        hp.searchRadius = 3;
+        hp.towardX = center.x - start.x, hp.towardY = center.y - start.y;
+        const auto run = runWithProgress<calib::HoleRun>(
+            this, QStringLiteral("Sección %1: fiducial %2 de 3").arg(k + 1).arg(i + 1), ctx,
+            [&](calib::RoutineContext &c) { return calib::probeHoleCenter(c, hp); });
+        all.log.insert(all.log.end(), run.log.begin(), run.log.end());
+        all.diagnostics.insert(all.diagnostics.end(), run.diagnostics.begin(), run.diagnostics.end());
+        if (!run.ok) {
+            report(all, QStringLiteral("Fiduciales de la sección %1").arg(k + 1));
+            return false;
+        }
+        meas[i] = calib::FiducialMeasurement{true, run.cx, run.cy, true, run.diameter};
+    }
+    std::vector<geo::Point> real;
+    for (const auto &m : meas)
+        real.push_back({m.x, m.y});
+    const auto fit = calib::fitRigid(plan.fiducials, real);
+    plan = model_->sectionPlan();
+    auto &s = plan.sections[static_cast<size_t>(k)];
+    s.fiducials = meas;
+    s.fit = fit;
+    model_->setSectionPlan(plan);
+    all.ok = fit.ok;
+    char buf[200];
+    std::snprintf(buf, sizeof buf, "Sección %d: giro %.3f°, desplazamiento X %.3f, Y %.3f mm, residuo máximo %.3f mm", k + 1,
+                  fit.t.angleDeg(), fit.t.tx, fit.t.ty, fit.maxResidual);
+    all.diagnostics.push_back({Severity::Info, 0, buf});
+    if (fit.ok && fit.maxResidual > 0.05)
+        all.diagnostics.push_back({Severity::Warning, 0,
+                                   "El residuo del ajuste supera 0,05 mm: la placa puede haberse movido o deformado, o un "
+                                   "fiducial está sucio o mal taladrado. Revíselo antes de cortar."});
+    report(all, QStringLiteral("Fiduciales de la sección %1").arg(k + 1), false);
+    if (fit.ok && fit.maxResidual > 0.05)
+        popup::warning(this, QStringLiteral("Fiduciales de la sección %1").arg(k + 1),
+                       QStringLiteral("El residuo del ajuste es de %1 mm (más de 0,05 mm). Revise la placa y los fiduciales "
+                                      "antes de cortar.")
+                           .arg(num(fit.maxResidual)));
+    refreshSectionsTab();
+    return fit.ok;
 }
 
 } // namespace adza::app

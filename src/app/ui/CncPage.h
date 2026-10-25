@@ -13,6 +13,7 @@
 // envío, la consola y los cambios de herramienta usan el mismo.
 #pragma once
 
+#include "calib/Sections.h"
 #include "calib/Calibration.h"
 #include "machine/MachineProfile.h"
 #include "services/JogController.h"
@@ -129,6 +130,13 @@ public:
     // Envío
     /// Genera el trabajo de la secuencia (con las correcciones activas) y lo carga.
     bool loadProjectJob();
+    /// Corte por secciones: carga el corte de la sección `k` (sus trayectorias, llevadas a la
+    /// colocación medida con sus fiduciales) o el taladrado de los fiduciales (primera colocación,
+    /// con los bordes medidos). Al terminar (o al detenerlo) se marcan las trayectorias hechas.
+    bool loadSectionJob(int k);
+    bool loadFiducialDrillJob();
+    /// Lo que está cargado: −1 otro trabajo, −2 el taladrado de los fiduciales, k ≥ 0 la sección k.
+    int sectionJob() const { return sectionJob_; }
     void loadFiles(const std::vector<cam::GcodeFile> &files, const QString &source);
     /// Empieza a enviar (avisos de calibración y lista de seguridad antes).
     bool startJob();
@@ -229,6 +237,15 @@ private:
     QString source_;
     bool updating_ = false;
     bool projectJob_ = false;
+    // Corte por secciones: programas cargados y de qué trayectoria es cada línea
+    int sectionJob_ = -1;
+    std::vector<calib::SectionProgram> sectionPrograms_;
+    std::vector<std::vector<int>> sectionLineMaps_;   ///< línea del archivo enviado → línea del programa de la sección
+    std::string sectionKey_;
+    size_t sectionTrajectoryCount_ = 0;
+    std::vector<char> sectionFileDone_;
+    /// Marca hechas las trayectorias del archivo `file`: todas (terminado) o las confirmadas por GRBL.
+    void markSectionProgress(int file, bool finished);
 
     // Visualizador y programa
     QComboBox *speed_, *fileCombo_;

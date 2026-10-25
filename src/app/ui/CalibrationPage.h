@@ -163,6 +163,19 @@ public:
     /// Retirada del canto mínima en los bordes: radio de la sonda + desviación esperada + 2 mm.
     double edgeRetreatNeeded() const;
 
+    // --- Corte por secciones (modo estándar, pestaña «Secciones») ---------------------
+    /// Primera colocación: bordes inferior e izquierdo de la placa (su esquina = X0 Y0 del
+    /// programa), en la parte que alcanza la máquina.
+    bool measureFirstEdges();
+    /// Mide los tres fiduciales con la placa colocada para la sección `k` (su esquina inferior
+    /// izquierda cerca de X0 Y0 de trabajo) y calcula el ajuste rígido (con residuo).
+    bool measureSectionFiducials(int k);
+    /// Máquina simulada: coloca la placa como la pondría el operador para la sección `k` (−1 =
+    /// primera colocación), algo girada y desplazada, con los fiduciales si ya están taladrados.
+    void placeSimulatedSection(int k);
+    int sectionChoice() const;
+    void setSectionChoice(int k);
+
     /// Vista previa de los puntos antes de medir (mapa de alturas o bordes): se dibujan sobre el
     /// visualizador, activos en rojo e inactivos en gris con una cruz; clic izquierdo desactiva y
     /// derecho reactiva (en 3D, el más cercano a la cámara). «Enviar» mide solo los activos. La
@@ -205,6 +218,9 @@ signals:
     void editFiducialsRequested();
     /// Una rutina falló aquí (trabajo): la vista se queda en ese punto.
     void failureAt(double x, double y, double z);
+    /// Corte por secciones: cargar en Dispositivo el taladrado de los fiduciales o el corte de una sección.
+    void drillFiducialsRequested();
+    void cutSectionRequested(int section);
 
 private:
 
@@ -305,6 +321,11 @@ private:
     void updatePreviewPanel();
     calib::EdgeSettings edgeSettingsFromUi() const;
     void setMask(PreviewKind k, const std::vector<char> &mask);
+    // Corte por secciones
+    int sectionsTab_ = -1;
+    QComboBox *secChoice_ = nullptr;
+    QLabel *secInfo_ = nullptr, *secFit_ = nullptr;
+    void refreshSectionsTab();
 };
 
 } // namespace adza::app

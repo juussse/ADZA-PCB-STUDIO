@@ -782,32 +782,32 @@ std::vector<geo::Point> edgePlanPoints(const EdgeSettings &s)
     const double xa = x0 + cc, xb = x0 + W - cc, ya = y0 + cc, yb = y0 + H - cc;
     auto at = [&](double a, double b, int k) { return a + (b - a) * k / (n - 1); };
     std::vector<geo::Point> out;
-    for (int k = 0; k < n; ++k)
-        out.push_back({at(xa, xb, k), y0 + H});
-    for (int k = 0; k < n; ++k)
-        out.push_back({x0 + W, at(ya, yb, k)});
-    if (s.allEdges) {
+    for (int e : s.edgeList())
         for (int k = 0; k < n; ++k)
-            out.push_back({at(xb, xa, k), y0});
-        for (int k = 0; k < n; ++k)
-            out.push_back({x0, at(ya, yb, k)});
-    }
+            switch (e) {
+            case 0: out.push_back({at(xa, xb, k), y0 + H}); break;
+            case 1: out.push_back({x0 + W, at(ya, yb, k)}); break;
+            case 2: out.push_back({at(xb, xa, k), y0}); break;
+            default: out.push_back({x0, at(ya, yb, k)}); break;
+            }
     return out;
 }
 
 std::string edgeSelectionProblem(const EdgeSettings &s)
 {
     const int n = std::clamp(s.pointsPerEdge, 2, 6);
-    const int edges = s.allEdges ? 4 : 2;
+    const auto list = s.edgeList();
+    const int edges = static_cast<int>(list.size());
     static const char *names[4] = {"superior", "derecho", "inferior", "izquierdo"};
-    for (int e = 0; e < edges; ++e) {
+    for (int pos = 0; pos < edges; ++pos) {
+        const int e = pos;   // índice en `active`
         int on = 0;
         for (int k = 0; k < n; ++k) {
             const size_t i = static_cast<size_t>(e * n + k);
             on += s.active.empty() || (i < s.active.size() && s.active[i]);
         }
         if (on < 2)
-            return std::string("El borde ") + names[e] + " tiene " + std::to_string(on)
+            return std::string("El borde ") + names[list[static_cast<size_t>(pos)]] + " tiene " + std::to_string(on)
                    + " punto(s) activo(s): hacen falta al menos 2 por borde";
     }
     return {};
