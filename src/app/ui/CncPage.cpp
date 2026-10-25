@@ -710,6 +710,14 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         view_->update();
     });
     connect(calib_, &CalibrationPage::editFiducialsRequested, this, &CncPage::editFiducialsRequested);
+    // Vista previa de los puntos de la calibración: clic izquierdo desactiva, derecho reactiva
+    view_->setClickHandler([this](const QPointF &pos, Qt::MouseButton b) {
+        if (b != Qt::LeftButton && b != Qt::RightButton)
+            return false;
+        return calib_->previewClick(
+            pos, b == Qt::RightButton, [this](double x, double y, double z, QPointF &out) { return view_->toScreen(x, y, z, out); },
+            [this](double x, double y, double z) { return view_->cameraDistance(x, y, z); });
+    });
     // Si una medición falla, la vista se queda en el punto del fallo (marcado en naranja)
     connect(calib_, &CalibrationPage::failureAt, this, [this](double x, double y, double z) {
         if (zoomTool_->isChecked())

@@ -280,6 +280,7 @@ TEST_CASE("Rutina: bordes de la placa con la sonda 3D")
     probe.zOffset = 12.3;
     auto ctx = context(io, probe);
     calib::EdgeSettings s;
+    s.cornerClearance = 15;   // lejos de las esquinas (por defecto ahora 5 mm)
     s.cornerX = 0, s.cornerY = 0, s.width = 100, s.height = 70;
     s.pointsPerEdge = 4;
     const auto r = calib::probeEdges(ctx, s);
@@ -549,6 +550,7 @@ TEST_CASE("0.9.6: bordes: el segundo punto de un borde no vuelve a buscar el can
         return n;
     };
     calib::EdgeSettings two;
+    two.cornerClearance = 15;   // lejos de las esquinas (por defecto ahora 5 mm)
     two.width = 100, two.height = 70;
     two.pointsPerEdge = 2;
     calib::EdgeSettings four = two;
@@ -616,6 +618,7 @@ TEST_CASE("0.9.9: bordes en las cuatro caras: la placa se centra aunque mida dis
     probe.zOffset = 12.3;
     auto ctx = context(io, probe);
     calib::EdgeSettings s;
+    s.cornerClearance = 15;   // lejos de las esquinas (por defecto ahora 5 mm)
     s.width = 100, s.height = 70;
     s.pointsPerEdge = 3;
     const auto two = calib::probeEdges(ctx, s);
@@ -730,6 +733,7 @@ TEST_CASE("0.10.8: bordes de un material grande y girado: sin choque, bajadas co
         int commands = 0;
         ctx.command = [&](const std::string &, const std::string &, const std::string &, bool) { ++commands; };
         calib::EdgeSettings s;
+        s.cornerClearance = 15;   // lejos de las esquinas (por defecto ahora 5 mm)
         s.width = 300, s.height = 200;   // retirada automática
         CHECK(calib::edgeRequiredRetreat(s, 1.0) == doctest::Approx(1 + 270 * std::tan(kPi / 180) + 2));
         const auto r = calib::probeEdges(ctx, s);
@@ -753,6 +757,7 @@ TEST_CASE("0.10.8: bordes de un material grande y girado: sin choque, bajadas co
         auto ctx = context(io, probe);
         ctx.boardThickness = 18;
         calib::EdgeSettings s;
+        s.cornerClearance = 15;   // lejos de las esquinas (por defecto ahora 5 mm)
         s.width = 300, s.height = 200, s.retreat = 1.0;
         const auto r = calib::probeEdges(ctx, s);
         CHECK_FALSE(r.ok);
@@ -772,6 +777,7 @@ TEST_CASE("0.10.8: bordes de un material grande y girado: sin choque, bajadas co
                 failedIndex = i;
         };
         calib::EdgeSettings s;
+        s.cornerClearance = 15;   // lejos de las esquinas (por defecto ahora 5 mm)
         s.width = 300, s.height = 200;
         const auto r = calib::probeEdges(ctx, s);
         CHECK_FALSE(r.ok);
@@ -786,4 +792,131 @@ TEST_CASE("0.10.8: bordes de un material grande y girado: sin choque, bajadas co
         CHECK(failedIndex >= 1);
         CHECK_FALSE(rapidBelowSurface(r.log));
     }
+}
+
+TEST_CASE("0.10.9: triangulación de los puntos activos y reglas de la selección")
+{
+    // Rejilla 5 × 4 con un plano conocido y cuatro puntos desactivados (una esquina incluida)
+    calib::HeightGrid g;
+    g.nx = 5, g.ny = 4, g.dx = 10, g.dy = 10, g.x0 = 0, g.y0 = 0;
+    auto plane = [](double x, double y) { return 0.01 * x - 0.02 * y + 0.3; };
+    for (int j = 0; j < g.ny; ++j)
+        for (int i = 0; i < g.nx; ++i)
+            g.z.push_back(plane(i * 10.0, j * 10.0));
+    g.valid.assign(g.z.size(), 1);
+    g.active.assign(g.z.size(), 1);
+    for (int k : {0, 7, 12, 13})
+        g.active[static_cast<size_t>(k)] = 0;
+    for (int k : {0, 7, 12, 13})
+        g.z[static_cast<size_t>(k)] = 99;   // sin medir: no se usan
+    REQUIRE(g.scattered());
+    g.prepareScattered();
+    const auto *m = g.mesh();
+    REQUIRE(m);
+    CHECK(m->nodes.size() == 16);
+    CHECK(m->tris.size() >= 14);
+    // Dentro de los puntos medidos, un plano se reproduce exacto (interpolación lineal por triángulos)
+    for (double x : {12.5, 21.0, 33.3, 38.0})
+        for (double y : {11.0, 17.5, 24.0})
+            CHECK(g.interpolate(x, y) == doctest::Approx(plane(x, y)).epsilon(1e-9));
+    // Los desactivados toman la altura de la malla (para dibujarlos), no la que tenían
+    CHECK(g.at(2, 1) == doctest::Approx(plane(20, 10)));
+    CHECK(g.at(2, 2) == doctest::Approx(plane(20, 20)));
+    // La esquina (0, 0) desactivada queda fuera de la malla: se toma el contorno más cercano
+    CHECK(g.interpolate(0, 0) == doctest::Approx(plane(5, 5)).epsilon(0.05));
+    CHECK(std::isfinite(g.interpolate(-50, 200)));
+    // Sin puntos desactivados, la rejilla de siempre
+    calib::HeightGrid full = g;
+    full.active.clear();
+    full.meshCache.reset();
+    CHECK_FALSE(full.scattered());
+    CHECK(full.mesh() == nullptr);
+
+    // Reglas: al menos 3 activos y no alineados
+    calib::GridSpec spec;
+    spec.x0 = 0, spec.y0 = 0, spec.x1 = 40, spec.y1 = 30, spec.nx = 5, spec.ny = 4;
+    std::vector<char> on(20, 0);
+    on[0] = on[1] = 1;
+    CHECK(calib::heightSelectionProblem(spec, on).find("al menos 3") != std::string::npos);
+    on[2] = 1;   // tres en la misma fila
+    CHECK(calib::heightSelectionProblem(spec, on).find("en línea") != std::string::npos);
+    on[6] = 1;
+    CHECK(calib::heightSelectionProblem(spec, on).empty());
+    CHECK(calib::heightSelectionProblem(spec, {}).empty());
+    // Bordes: al menos 2 activos por borde
+    calib::EdgeSettings es;
+    es.pointsPerEdge = 3;
+    es.active = {1, 1, 0, 1, 0, 0};
+    CHECK(calib::edgeSelectionProblem(es).find("derecho tiene 1") != std::string::npos);
+    es.active = {1, 0, 1, 0, 1, 1};
+    CHECK(calib::edgeSelectionProblem(es).empty());
+    CHECK(calib::edgePlanPoints(es).size() == 6);
+    // Selección guardada: vale para la misma disposición; si cambia, todos activos
+    const auto sel = calib::PointSelection::fromMask(5, 4, on);
+    CHECK(sel.mask(5, 4, 20) == on);
+    CHECK(sel.mask(6, 4, 24) == std::vector<char>(24, 1));
+}
+
+TEST_CASE("0.10.9: mapa de alturas y bordes solo con los puntos activos")
+{
+    auto m = machineWith3D(12.3);
+    calib::VirtualCncIO io(m);
+    auto probe = machine::default3DProbe();
+    probe.zOffset = 12.3;
+    auto ctx = context(io, probe);
+    // Mapa 4 × 3 con 3 puntos desactivados: no se miden, y la altura sale de los triángulos
+    calib::HeightMapParams hp;
+    hp.x0 = 20, hp.y0 = 15, hp.x1 = 80, hp.y1 = 55, hp.nx = 4, hp.ny = 3;
+    hp.setZeroAtReference = false;
+    hp.active.assign(12, 1);
+    hp.active[0] = hp.active[5] = hp.active[11] = 0;
+    std::vector<int> measured;
+    ctx.point = [&](int i, calib::PointState st, double, double) {
+        if (st == calib::PointState::Measured)
+            measured.push_back(i);
+    };
+    const auto r = calib::probeHeightMap(ctx, hp);
+    INFO(firstMessage(r.diagnostics));
+    REQUIRE(r.ok);
+    CHECK(measured.size() == 9);
+    CHECK(std::find(measured.begin(), measured.end(), 5) == measured.end());
+    CHECK(r.grid.scattered());
+    // En un punto desactivado del interior, la altura interpolada se parece a la real (placa
+    // inclinada y algo ondulada): a menos de 0,03 mm
+    {
+        const double x = hp.x0 + 1 * (hp.x1 - hp.x0) / 3, y = hp.y0 + 1 * (hp.y1 - hp.y0) / 2;   // punto 5 = (1, 1)
+        double mx, my;
+        mx = x + m.wcoX(), my = y + m.wcoY();
+        const double truth = m.copperZ(mx, my) - m.wcoZ();
+        const double zref = r.grid.interpolate(r.grid.refX, r.grid.refY);
+        const double trueRef = m.copperZ(r.grid.refX + m.wcoX(), r.grid.refY + m.wcoY()) - m.wcoZ();
+        CHECK(std::abs((r.grid.interpolate(x, y) - zref) - (truth - trueRef)) < 0.03);
+    }
+    // Con 2 puntos activos no empieza (ni se mueve)
+    calib::HeightMapParams two = hp;
+    two.active.assign(12, 0);
+    two.active[1] = two.active[2] = 1;
+    const auto r2 = calib::probeHeightMap(ctx, two);
+    CHECK_FALSE(r2.ok);
+    CHECK(r2.log.empty());
+    CHECK(firstMessage(r2.diagnostics).find("al menos 3") != std::string::npos);
+
+    // Bordes con un punto desactivado en cada uno (3 por borde): solo se miden los activos y el
+    // primero activo es el que busca el canto
+    calib::EdgeSettings s;
+    s.width = 100, s.height = 70, s.cornerClearance = 15, s.pointsPerEdge = 3;
+    s.active = {0, 1, 1, 1, 0, 1};
+    measured.clear();
+    const auto e = calib::probeEdges(ctx, s);
+    INFO(firstMessage(e.diagnostics));
+    REQUIRE(e.ok);
+    CHECK(e.edges.top.size() == 2);
+    CHECK(e.edges.right.size() == 2);
+    CHECK(e.edges.angleDeg == doctest::Approx(0.6).epsilon(0.03));
+    CHECK(measured == std::vector<int>{1, 2, 3, 5});
+    // Un borde con un solo punto activo: no empieza
+    s.active = {1, 0, 0, 1, 1, 1};
+    const auto e2 = calib::probeEdges(ctx, s);
+    CHECK_FALSE(e2.ok);
+    CHECK(firstMessage(e2.diagnostics).find("superior tiene 1") != std::string::npos);
 }

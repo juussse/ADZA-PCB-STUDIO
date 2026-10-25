@@ -256,6 +256,15 @@ QJsonObject calibrationToJson(const calib::ProjectCalibration &c)
             z.append(v);
         for (char v : h.valid)
             valid.append(v != 0);
+        QJsonArray active;
+        for (char v : h.active)
+            active.append(v != 0);
+        auto selection = [](const calib::PointSelection &s) {
+            QJsonArray off;
+            for (int k : s.off)
+                off.append(k);
+            return QJsonObject{{"a", s.a}, {"b", s.b}, {"off", off}};
+        };
         QJsonArray fid;
         for (const auto &f : sc.fiducials)
             fid.append(QJsonObject{{"measured", f.measured}, {"x", f.x}, {"y", f.y}, {"byProbe", f.byProbe}, {"diameter", f.diameter}});
@@ -265,7 +274,9 @@ QJsonObject calibrationToJson(const calib::ProjectCalibration &c)
         const auto &es = sc.edgeSettings;
         sides.append(QJsonObject{
             {"heightMap", QJsonObject{{"x0", h.x0}, {"y0", h.y0}, {"dx", h.dx}, {"dy", h.dy}, {"nx", h.nx}, {"ny", h.ny},
-                                      {"z", z}, {"valid", valid}, {"refX", h.refX}, {"refY", h.refY}}},
+                                      {"z", z}, {"valid", valid}, {"active", active}, {"refX", h.refX}, {"refY", h.refY}}},
+            {"heightSelection", selection(sc.heightSelection)},
+            {"edgeSelection", selection(sc.edgeSelection)},
             {"heightMapDate", QString::fromStdString(sc.heightMapDate)},
             {"heightMapProbe", QString::fromStdString(sc.heightMapProbe)},
             {"heightMapRecovered", sc.heightMapRecovered},
@@ -387,8 +398,21 @@ calib::ProjectCalibration calibrationFromJson(const QJsonObject &o, const board:
             g.z.push_back(v.toDouble());
         for (const auto &v : h.value("valid").toArray())
             g.valid.push_back(v.toBool() ? 1 : 0);
+        for (const auto &v : h.value("active").toArray())
+            g.active.push_back(v.toBool() ? 1 : 0);
+        if (g.active.size() != g.z.size())
+            g.active.clear();   // proyectos anteriores: todos activos
         if (!g.measured() || g.valid.size() != g.z.size())
             g = calib::HeightGrid{};
+        auto selection = [](const QJsonObject &o) {
+            calib::PointSelection s;
+            s.a = o.value("a").toInt(), s.b = o.value("b").toInt();
+            for (const auto &v : o.value("off").toArray())
+                s.off.push_back(v.toInt());
+            return s;
+        };
+        sc.heightSelection = selection(so.value("heightSelection").toObject());
+        sc.edgeSelection = selection(so.value("edgeSelection").toObject());
         sc.heightMapDate = so.value("heightMapDate").toString().toStdString();
         sc.heightMapProbe = so.value("heightMapProbe").toString().toStdString();
         sc.heightMapRecovered = so.value("heightMapRecovered").toBool(false);

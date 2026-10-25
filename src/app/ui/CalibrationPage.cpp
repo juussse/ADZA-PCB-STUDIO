@@ -6,6 +6,7 @@
 #include "Icons.h"
 
 #include "SafetyDialogs.h"
+#include "Theme.h"
 #include "board/Placement.h"
 #include "gcode/GcodeProgram.h"
 #include "machine/GrblCommands.h"
@@ -250,7 +251,9 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         v->addWidget(bArea);
         auto *bMeasure = new QPushButton(QStringLiteral("Medir el mapa de alturas"));
         bMeasure->setObjectName(QStringLiteral("medirMapa"));
-        connect(bMeasure, &QPushButton::clicked, this, &CalibrationPage::measureHeightMap);
+        bMeasure->setToolTip(QStringLiteral("Muestra antes los puntos sobre el visualizador para desactivar los que no deben "
+                                            "medirse (sujeciones, cortes)."));
+        connect(bMeasure, &QPushButton::clicked, this, &CalibrationPage::previewHeightMap);
         auto *bRef = new QPushButton(QStringLiteral("Ir al punto de referencia"));
         connect(bRef, &QPushButton::clicked, this, &CalibrationPage::goToReference);
         auto *bClear = new QPushButton(QStringLiteral("Borrar el mapa"));
@@ -366,9 +369,11 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         f->addRow(QString(), eAll_);
         eStep_ = spin(0.2, 5, 1.0, 2);
         f->addRow(QStringLiteral("Avance de la búsqueda:"), eStep_);
-        eCorner_ = spin(0, 100, 15.0, 1);
+        eCorner_ = spin(0, 100, 5.0, 1);
         eCorner_->setObjectName(QStringLiteral("distanciaEsquinas"));
-        eCorner_->setToolTip(QStringLiteral("No se sondea a menos de esta distancia de las esquinas (tornillos y sujeciones)"));
+        eCorner_->setToolTip(QStringLiteral("Los puntos se reparten por todo el borde hasta esta distancia de las esquinas "
+                                            "(las esquinas no se omiten): los que caigan sobre una sujeción se desactivan "
+                                            "en la vista previa."));
         f->addRow(QStringLiteral("Lejos de las esquinas:"), eCorner_);
         eInset_ = spin(1, 30, 3.0, 1);
         eInset_->setObjectName(QStringLiteral("entradaBordes"));
@@ -408,7 +413,9 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         v->addLayout(f);
         auto *bEdges = new QPushButton(QStringLiteral("Medir los bordes"));
         bEdges->setObjectName(QStringLiteral("medirBordes"));
-        connect(bEdges, &QPushButton::clicked, this, &CalibrationPage::measureEdges);
+        bEdges->setToolTip(QStringLiteral("Muestra antes los puntos sobre el visualizador para desactivar los que caen "
+                                          "sobre una sujeción."));
+        connect(bEdges, &QPushButton::clicked, this, &CalibrationPage::previewEdges);
         v->addWidget(bEdges);
         eInfo_ = note(QString());
         eInfo_->setObjectName(QStringLiteral("infoBordes"));
@@ -421,6 +428,59 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
     result_->setObjectName(QStringLiteral("resultadoCalibracion"));
     result_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     right->addWidget(result_);
+    // Vista previa de los puntos: contador, motivo si no se puede enviar y botones
+    previewBox_ = new QFrame;
+    previewBox_->setObjectName(QStringLiteral("vistaPreviaPuntos"));
+    previewBox_->setFrameShape(QFrame::StyledPanel);
+    {
+        auto *pv = new QVBoxLayout(previewBox_);
+        pv->setContentsMargins(8, 6, 8, 6);
+        previewTitle_ = new QLabel;
+        previewTitle_->setWordWrap(true);
+        previewCount_ = new QLabel;
+        previewCount_->setObjectName(QStringLiteral("puntosActivos"));
+        previewWhy_ = note(QString());
+        previewWhy_->setObjectName(QStringLiteral("motivoPuntos"));
+        auto *hint = note(QStringLiteral("En el visualizador: clic izquierdo desactiva un punto y clic derecho lo reactiva "
+                                         "(en 3D, el más cercano a la cámara). Activos en rojo; inactivos en gris con una cruz."));
+        auto *cuts = new QPushButton(QStringLiteral("Desactivar los que caen en cortes"));
+        cuts->setObjectName(QStringLiteral("desactivarEnCortes"));
+        cuts->setToolTip(QStringLiteral("Desactiva los puntos que caen sobre lo que corta el G-code de esta cara (con el "
+                                        "radio de la herramienta y el de la sonda de margen). Solo al pulsarlo."));
+        auto *all = new QPushButton(QStringLiteral("Activar todos"));
+        all->setObjectName(QStringLiteral("activarTodos"));
+        previewSend_ = new QPushButton(icons::icon(QStringLiteral("send"), Qt::white), QStringLiteral("Enviar"));
+        previewSend_->setObjectName(QStringLiteral("enviarPuntos"));
+        theme::setRole(previewSend_, theme::Role::Primary);
+        auto *cancel = new QPushButton(QStringLiteral("Cancelar"));
+        cancel->setObjectName(QStringLiteral("cancelarPuntos"));
+        auto *row = new QHBoxLayout;
+        row->addWidget(previewSend_);
+        row->addWidget(cancel);
+        row->addStretch();
+        auto *row2 = new QHBoxLayout;
+        row2->addWidget(cuts);
+        row2->addWidget(all);
+        row2->addStretch();
+        pv->addWidget(previewTitle_);
+        pv->addWidget(previewCount_);
+        pv->addWidget(previewWhy_);
+        pv->addWidget(hint);
+        pv->addLayout(row2);
+        pv->addLayout(row);
+        connect(previewSend_, &QPushButton::clicked, this, [this] { sendPreview(); });
+        connect(cancel, &QPushButton::clicked, this, &CalibrationPage::cancelPreview);
+        connect(cuts, &QPushButton::clicked, this, [this] {
+            const int n = deactivatePointsInCuts();
+            result_->setText(n ? QStringLiteral("Desactivados %1 puntos que caen en cortes del G-code.").arg(n)
+                               : QStringLiteral("Ningún punto activo cae en los cortes del G-code de esta cara."));
+        });
+        connect(all, &QPushButton::clicked, this, [this] {
+            setMask(preview_, std::vector<char>(previewPoints().size(), 1));
+        });
+    }
+    previewBox_->hide();
+    right->addWidget(previewBox_);
     // Registro de la rutina: cada paso con su orden y la respuesta, mientras se mide
     routineLog_ = new QPlainTextEdit;
     routineLog_->setObjectName(QStringLiteral("registroRutina"));
@@ -773,6 +833,28 @@ void CalibrationPage::paintOverlay(QPainter &p, const std::function<bool(double,
             p.drawLine(a + QPointF(-8, 8), a + QPointF(8, -8));
             p.drawEllipse(a, 11, 11);
             p.drawText(a + QPointF(14, -10), QStringLiteral("falló aquí"));
+        }
+    }
+    // Vista previa: los puntos que se medirán (rojo) y los desactivados (gris con una cruz)
+    if (preview_ != PreviewKind::None) {
+        const auto pts = previewPoints();
+        const auto mask = previewMask();
+        for (size_t k = 0; k < pts.size(); ++k) {
+            QPointF a;
+            if (!pt(pts[k].x, pts[k].y, a))
+                continue;
+            const bool on = k < mask.size() && mask[k];
+            if (on) {
+                p.setPen(QPen(QColor(120, 20, 20), 1));
+                p.setBrush(QColor(231, 76, 60));
+                p.drawEllipse(a, 5, 5);
+            } else {
+                p.setPen(QPen(QColor(150, 150, 150), 1.4));
+                p.setBrush(QColor(90, 90, 90, 150));
+                p.drawEllipse(a, 5, 5);
+                p.drawLine(a + QPointF(-4, -4), a + QPointF(4, 4));
+                p.drawLine(a + QPointF(-4, 4), a + QPointF(4, -4));
+            }
         }
     }
 }
@@ -1446,6 +1528,233 @@ void CalibrationPage::endTrace(bool ok)
     emit overlayChanged();
 }
 
+calib::EdgeSettings CalibrationPage::edgeSettingsFromUi() const
+{
+    calib::EdgeSettings s;
+    s.cornerX = eX_->value();
+    s.cornerY = eY_->value();
+    s.width = eW_->value();
+    s.height = eH_->value();
+    s.pointsPerEdge = ePts_->value();
+    s.step = eStep_->value();
+    s.cornerClearance = eCorner_->value();
+    s.inset = eInset_->value();
+    s.maxSearch = eSearch_->value();
+    s.clearance = eClear_->value();
+    s.retreat = eRetreat_->value();
+    s.maxAngleDeg = eAngle_->value();
+    s.retract = eRetract_->value();
+    s.allEdges = eAll_->isChecked();
+    s.active = edgeMask();
+    return s;
+}
+
+std::vector<char> CalibrationPage::heightMapMask() const
+{
+    const auto g = heightMapGrid();
+    return sideData().heightSelection.mask(g.nx, g.ny, g.nx * g.ny);
+}
+
+std::vector<char> CalibrationPage::edgeMask() const
+{
+    const int n = ePts_->value(), edges = eAll_->isChecked() ? 4 : 2;
+    return sideData().edgeSelection.mask(n, edges, n * edges);
+}
+
+void CalibrationPage::setMask(PreviewKind k, const std::vector<char> &mask)
+{
+    auto sc = sideData();
+    if (k == PreviewKind::HeightMap) {
+        const auto g = heightMapGrid();
+        sc.heightSelection = calib::PointSelection::fromMask(g.nx, g.ny, mask);
+    } else if (k == PreviewKind::Edges) {
+        sc.edgeSelection = calib::PointSelection::fromMask(ePts_->value(), eAll_->isChecked() ? 4 : 2, mask);
+    } else {
+        return;
+    }
+    commit(sc);   // se guarda con el proyecto (y se puede deshacer)
+    updatePreviewPanel();
+    emit overlayChanged();
+}
+
+std::vector<geo::Point> CalibrationPage::previewPoints() const
+{
+    std::vector<geo::Point> out;
+    if (preview_ == PreviewKind::HeightMap) {
+        const auto g = heightMapGrid();
+        for (int j = 0; j < g.ny; ++j)
+            for (int i = 0; i < g.nx; ++i)
+                out.push_back({g.px(i), g.py(j)});
+    } else if (preview_ == PreviewKind::Edges) {
+        out = calib::edgePlanPoints(edgeSettingsFromUi());
+    }
+    return out;
+}
+
+std::vector<char> CalibrationPage::previewMask() const
+{
+    return preview_ == PreviewKind::HeightMap ? heightMapMask() : preview_ == PreviewKind::Edges ? edgeMask()
+                                                                                                   : std::vector<char>{};
+}
+
+QString CalibrationPage::previewProblem() const
+{
+    if (preview_ == PreviewKind::HeightMap)
+        return QString::fromStdString(calib::heightSelectionProblem(heightMapGrid(), heightMapMask()));
+    if (preview_ == PreviewKind::Edges)
+        return QString::fromStdString(calib::edgeSelectionProblem(edgeSettingsFromUi()));
+    return {};
+}
+
+void CalibrationPage::startPreview(PreviewKind k)
+{
+    preview_ = k;
+    previewTitle_->setText(k == PreviewKind::HeightMap
+                               ? QStringLiteral("<b>Mapa de alturas: puntos que se medirán</b>")
+                               : QStringLiteral("<b>Bordes: puntos que se medirán</b> (todo el borde, también cerca de "
+                                                "las esquinas: desactive los que caigan sobre una sujeción)"));
+    previewBox_->show();
+    updatePreviewPanel();
+    emit overlayChanged();
+}
+
+void CalibrationPage::previewHeightMap()
+{
+    startPreview(PreviewKind::HeightMap);
+}
+
+void CalibrationPage::previewEdges()
+{
+    startPreview(PreviewKind::Edges);
+}
+
+void CalibrationPage::cancelPreview()
+{
+    preview_ = PreviewKind::None;
+    previewBox_->hide();
+    emit overlayChanged();
+}
+
+bool CalibrationPage::sendPreview()
+{
+    const PreviewKind k = preview_;
+    if (k == PreviewKind::None)
+        return false;
+    const QString why = previewProblem();
+    if (!why.isEmpty()) {
+        popup::warning(this, QStringLiteral("Puntos de la medición"), why);
+        return false;
+    }
+    cancelPreview();
+    return k == PreviewKind::HeightMap ? measureHeightMap() : measureEdges();
+}
+
+void CalibrationPage::updatePreviewPanel()
+{
+    if (preview_ == PreviewKind::None)
+        return;
+    const auto mask = previewMask();
+    const int on = static_cast<int>(std::count(mask.begin(), mask.end(), 1));
+    previewCount_->setText(QStringLiteral("<b>%1 de %2 activos</b>").arg(on).arg(mask.size()));
+    const QString why = previewProblem();
+    previewWhy_->setText(why.isEmpty() ? QString()
+                                       : QStringLiteral("<span style='color:#c0392b'>No se puede enviar: %1.</span>")
+                                             .arg(why.toHtmlEscaped()));
+    previewWhy_->setVisible(!why.isEmpty());
+    previewSend_->setEnabled(why.isEmpty());
+}
+
+void CalibrationPage::setPreviewPointActive(int index, bool on)
+{
+    auto mask = previewMask();
+    if (index < 0 || index >= static_cast<int>(mask.size()) || (mask[static_cast<size_t>(index)] != 0) == on)
+        return;
+    mask[static_cast<size_t>(index)] = on ? 1 : 0;
+    setMask(preview_, mask);
+}
+
+bool CalibrationPage::previewClick(const QPointF &pos, bool activate, const ScreenFn &toScreen, const DepthFn &depth)
+{
+    if (preview_ == PreviewKind::None)
+        return false;
+    const auto pts = previewPoints();
+    constexpr double kPickPx = 12;
+    int best = -1;
+    double bestKey = 1e300;
+    for (size_t k = 0; k < pts.size(); ++k) {
+        QPointF s;
+        if (!toScreen(pts[k].x, pts[k].y, 0.0, s))
+            continue;
+        const double d = QLineF(s, pos).length();
+        if (d > kPickPx)
+            continue;
+        // En 3D, de los que hay bajo el cursor, el más cercano a la cámara; en planta, al cursor
+        const double dc = depth ? depth(pts[k].x, pts[k].y, 0.0) : 0.0;
+        const double key = dc > 0 ? dc : d;
+        if (key < bestKey)
+            bestKey = key, best = static_cast<int>(k);
+    }
+    if (best < 0)
+        return false;
+    setPreviewPointActive(best, activate);
+    return true;
+}
+
+int CalibrationPage::deactivatePointsInCuts()
+{
+    if (preview_ == PreviewKind::None)
+        return 0;
+    machine_ = machineFn_();
+    // Lo que corta el G-code de esta cara (trabajo), con el radio de su herramienta
+    struct Seg {
+        double ax, ay, bx, by, r;
+    };
+    std::vector<Seg> segs;
+    const auto post = buildGcode(*model_, machine_, QStringLiteral("calibracion"));
+    for (const auto &f : post.files) {
+        if (!model_->isStandardMode() && f.side != side())
+            continue;
+        if (f.hasTool && f.tool.type == tools::ToolType::Laser)
+            continue;   // el láser no retira material donde apoya la sonda
+        const auto prog = gcode::parseProgram(f.text, gcode::MotionLimits{});
+        for (const auto &mv : prog.moves) {
+            if (mv.kind == gcode::MoveKind::Rapid || std::min(mv.from.z, mv.to.z) >= -0.01)
+                continue;
+            double d = f.hasTool ? f.tool.diameter : 3.175;
+            for (const auto &tl : f.toolsByLine)
+                if (tl.first <= mv.line)
+                    d = tl.second.diameter;
+            segs.push_back(Seg{mv.from.x, mv.from.y, mv.to.x, mv.to.y, d / 2});
+        }
+    }
+    const auto *pr = probe();
+    const double probeR = pr ? std::max(0.0, pr->tipDiameter / 2) : 0.0;
+    const auto pts = previewPoints();
+    auto mask = previewMask();
+    int changed = 0;
+    for (size_t k = 0; k < pts.size(); ++k) {
+        if (!mask[k])
+            continue;
+        const double x = pts[k].x, y = pts[k].y;
+        for (const auto &s : segs) {
+            const double m = s.r + probeR;
+            if (x < std::min(s.ax, s.bx) - m || x > std::max(s.ax, s.bx) + m || y < std::min(s.ay, s.by) - m
+                || y > std::max(s.ay, s.by) + m)
+                continue;
+            const double vx = s.bx - s.ax, vy = s.by - s.ay, L2 = vx * vx + vy * vy;
+            const double t = L2 > 0 ? std::clamp(((x - s.ax) * vx + (y - s.ay) * vy) / L2, 0.0, 1.0) : 0.0;
+            if (std::hypot(x - (s.ax + vx * t), y - (s.ay + vy * t)) < m) {
+                mask[k] = 0;
+                ++changed;
+                break;
+            }
+        }
+    }
+    if (changed)
+        setMask(preview_, mask);
+    return changed;
+}
+
 void CalibrationPage::appendRoutineLog(const QString &line)
 {
     routineLog_->appendPlainText(line);
@@ -1705,11 +2014,18 @@ bool CalibrationPage::measureHeightMap()
             }
         }
     }
+    // Solo los puntos activos de la vista previa (guardados con el proyecto)
+    if (const QString why = QString::fromStdString(calib::heightSelectionProblem(heightMapGrid(), heightMapMask()));
+        !why.isEmpty()) {
+        popup::warning(this, QStringLiteral("Mapa de alturas"), why);
+        return false;
+    }
     if (!confirmStart(QStringLiteral("Mapa de alturas"), false))
         return false;
     if (!mountProbe(*probe()))
         return false;
     calib::HeightMapParams p;
+    p.active = heightMapMask();
     const calib::GridSpec g = heightMapGrid();
     p.x0 = g.x0, p.x1 = g.x1, p.y0 = g.y0, p.y1 = g.y1;
     p.nx = g.nx, p.ny = g.ny;
@@ -1951,6 +2267,10 @@ bool CalibrationPage::measureEdges()
             return false;
         eRetreat_->setValue(need);
     }
+    if (const QString why = QString::fromStdString(calib::edgeSelectionProblem(edgeSettingsFromUi())); !why.isEmpty()) {
+        popup::warning(this, QStringLiteral("Bordes de la placa"), why);
+        return false;
+    }
     if (!confirmStart(QStringLiteral("Bordes de la placa"), true))
         return false;
     if (!mountProbe(*probe()))
@@ -1970,6 +2290,7 @@ bool CalibrationPage::measureEdges()
     s.maxAngleDeg = eAngle_->value();
     s.retract = eRetract_->value();
     s.allEdges = eAll_->isChecked();
+    s.active = edgeMask();
     LinkGrblIO io(link_);
     auto ctx = context();
     ctx.io = &io;
@@ -2083,7 +2404,11 @@ void CalibrationPage::refresh()
                             .arg(h.nx)
                             .arg(h.ny)
                             .arg(num(h.maxZ() - h.minZ()))
-                            .arg(h.invalidCount() ? QStringLiteral(" (%1 sin contacto, rellenados)").arg(h.invalidCount()) : QString())
+                            .arg((h.invalidCount() ? QStringLiteral(" (%1 sin contacto, rellenados)").arg(h.invalidCount()) : QString())
+                                 + (h.scattered() ? QStringLiteral("; %1 desactivados: entre los medidos se interpola por "
+                                                                   "triángulos")
+                                                        .arg(std::count(h.active.begin(), h.active.end(), 0))
+                                                  : QString()))
                             .arg(num(h.refX, 2), num(h.refY, 2))
                             .arg(cal.settings.heightMap ? QStringLiteral("<span style='color:#1e8449'>Activado en Correcciones.</span>")
                                                         : QStringLiteral("<span style='color:#c0392b'>No está activado en Correcciones.</span>"))

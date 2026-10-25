@@ -119,8 +119,15 @@ public:
     /// Centra la vista en un punto (trabajo, mm) sin cambiar la escala: en planta lo lleva al
     /// centro y en 3D la cámara lo mira (p. ej. el punto donde falló una medición).
     void centerOn(double x, double y, double z);
-    /// Dónde se dibuja en la vista un punto de trabajo (pruebas).
+    /// Dónde se dibuja en la vista un punto de trabajo (también para elegir puntos con el ratón).
     bool toScreen(double x, double y, double z, QPointF &out) const { return map(cam::Point3{x, y, z}, out); }
+    /// Distancia de un punto de trabajo a la cámara (mm; en planta, 0).
+    double cameraDistance(double x, double y, double z) const;
+    bool threeD() const { return mode_ == Mode::ThreeD; }
+    /// Clic sin arrastrar (izquierdo o derecho): si el manejador lo usa (devuelve true) no se hace
+    /// nada más. Lo usa la vista previa de los puntos de la calibración.
+    using ClickFn = std::function<bool(const QPointF &pos, Qt::MouseButton button)>;
+    void setClickHandler(ClickFn f) { click_ = std::move(f); }
     /// Planta centrada en la herramienta a esta escala (px/mm); 0 = vista normal.
     void setToolZoom(double pxPerMm);
     double toolZoom() const { return toolZoom_; }
@@ -315,6 +322,7 @@ private:
     cam::Point3 liveShown(qint64 now) const;   ///< posición dibujada en el instante `now`
     size_t liveCompleted_ = 0;
     bool liveOn_ = false;
+    ClickFn click_;
     Overlay overlay_;
     double toolZoom_ = 0;
     QPointF cubeOrigin_{8, 8};

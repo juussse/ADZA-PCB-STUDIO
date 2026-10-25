@@ -265,6 +265,14 @@ HeightMapRun probeHeightMap(RoutineContext &ctx, const HeightMapParams &p)
         P.fail("La zona del mapa debe tener al menos 2 × 2 puntos y 1 mm de lado");
         return r;
     }
+    GridSpec spec;
+    spec.x0 = p.x0, spec.y0 = p.y0, spec.x1 = p.x1, spec.y1 = p.y1, spec.nx = p.nx, spec.ny = p.ny;
+    const std::vector<char> active = p.active.size() == static_cast<size_t>(p.nx) * p.ny ? p.active : std::vector<char>{};
+    if (const std::string why = heightSelectionProblem(spec, active); !why.empty()) {
+        P.fail(why);
+        return r;
+    }
+    auto isOn = [&](int k) { return active.empty() || active[static_cast<size_t>(k)] != 0; };
     const bool continuity = ctx.probe.type == machine::ProbeType::Continuity;
     // Nunca se baja hasta la base: el límite queda por encima del fondo de la placa
     const double below = std::clamp(p.searchBelow, 0.2, std::max(0.2, ctx.boardThickness - 0.3));
@@ -275,10 +283,13 @@ HeightMapRun probeHeightMap(RoutineContext &ctx, const HeightMapParams &p)
     g.dy = (p.y1 - p.y0) / (p.ny - 1);
     g.z.assign(static_cast<size_t>(p.nx) * p.ny, 0.0);
     g.valid.assign(g.z.size(), 0);
+    g.active = active;
     // Punto de referencia: el elegido o, si no, el centro de la zona (las correcciones son relativas a él)
     g.refX = p.customReference ? p.refX : (p.x0 + p.x1) / 2;
     g.refY = p.customReference ? p.refY : (p.y0 + p.y1) / 2;
-    const int total = p.nx * p.ny;
+    int total = 0;
+    for (int k = 0; k < p.nx * p.ny; ++k)
+        total += isOn(k);
 
     P.progress(0, "Punto de referencia");
     if (!P.cmd("G21") || !P.cmd("G90") || !P.moveZ(startHeight(ctx)) || !P.moveXY(g.refX, g.refY))
@@ -302,12 +313,15 @@ HeightMapRun probeHeightMap(RoutineContext &ctx, const HeightMapParams &p)
     }
     for (int j = 0; j < p.ny; ++j)
         for (int i = 0; i < p.nx; ++i)
-            P.point(j * p.nx + i, PointState::Pending, g.x0 + i * g.dx, g.y0 + j * g.dy);
+            if (isOn(j * p.nx + i))
+                P.point(j * p.nx + i, PointState::Pending, g.x0 + i * g.dx, g.y0 + j * g.dy);
     double maxSeen = zref;
     int done = 0;
     for (int j = 0; j < p.ny; ++j) {
         for (int k = 0; k < p.nx; ++k) {
             const int i = (j % 2 == 0) ? k : p.nx - 1 - k;   // en zigzag
+            if (!isOn(j * p.nx + i))
+                continue;   // desactivado en la vista previa: no se mide
             const double x = g.x0 + i * g.dx, y = g.y0 + j * g.dy;
             P.progress(double(done) / total, "Punto " + std::to_string(done + 1) + " de " + std::to_string(total));
             P.setWhere("Mapa de alturas, punto " + std::to_string(done + 1) + " de " + std::to_string(total) + " (X "
@@ -336,7 +350,13 @@ HeightMapRun probeHeightMap(RoutineContext &ctx, const HeightMapParams &p)
     P.setWhere("", -1);
     if (!P.moveZ(maxSeen + p.clearance))
         return r;
-    g.fillInvalid();
+    if (g.scattered()) {
+        g.prepareScattered();   // la altura sale de la triangulación de los puntos medidos
+        P.info("Mapa con " + std::to_string(total) + " de " + std::to_string(p.nx * p.ny)
+               + " puntos activos: entre ellos se interpola por triángulos");
+    } else {
+        g.fillInvalid();
+    }
     P.progress(1, "Mapa terminado");
     P.info("Desnivel medido: " + fmt(g.maxZ() - g.minZ()) + " mm (de " + fmt(g.minZ()) + " a " + fmt(g.maxZ()) + " mm)");
     if (r.zeroSet)
@@ -534,16 +554,20 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
     const double inset = std::max(s.inset, rb + 1.0);
     const double x0 = s.cornerX, y0 = s.cornerY, W = s.width, H = s.height;
     const int edges = s.allEdges ? 4 : 2;
+    if (const std::string why = edgeSelectionProblem(s); !why.empty()) {
+        P.fail(why);
+        return r;
+    }
+    const bool selection = s.active.size() == static_cast<size_t>(edges * n);
+    auto isOn = [&](int index) { return !selection || s.active[static_cast<size_t>(index)] != 0; };
     auto at = [&](double a, double b, int k) { return n > 1 ? a + (b - a) * k / (n - 1) : (a + b) / 2; };
     const double xa = x0 + cc, xb = x0 + W - cc, ya = y0 + cc, yb = y0 + H - cc;
-    // Puntos previstos (pendientes) sobre el canto nominal
-    for (int k = 0; k < n; ++k) {
-        P.point(k, PointState::Pending, at(xa, xb, k), y0 + H);
-        P.point(n + k, PointState::Pending, x0 + W, at(ya, yb, k));
-        if (s.allEdges) {
-            P.point(2 * n + k, PointState::Pending, at(xb, xa, k), y0);
-            P.point(3 * n + k, PointState::Pending, x0, at(ya, yb, k));
-        }
+    // Puntos previstos (pendientes) sobre el canto nominal; los desactivados no se miden
+    {
+        const auto plan = edgePlanPoints(s);
+        for (size_t k = 0; k < plan.size(); ++k)
+            if (isOn(static_cast<int>(k)))
+                P.point(static_cast<int>(k), PointState::Pending, plan[k].x, plan[k].y);
     }
 
     P.progress(0, "Superficie de la placa");
@@ -661,35 +685,34 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
     };
     std::vector<geo::Point> top, right, bottom, left;
     auto frac = [&](int edge, int k) { return 0.05 + 0.9 * (edge + double(k) / n) / edges; };
-    for (int k = 0; k < n; ++k) {
-        P.progress(frac(0, k), "Borde superior: punto " + std::to_string(k + 1) + " de " + std::to_string(n));
-        geo::Point e;
-        if (!edgePoint("Borde superior", k, k, at(xa, xb, k), y0 + H - inset, 0, 1, k > 0, e))
-            return r;
-        top.push_back(e);
-    }
-    for (int k = 0; k < n; ++k) {
-        P.progress(frac(1, k), "Borde derecho: punto " + std::to_string(k + 1) + " de " + std::to_string(n));
-        geo::Point e;
-        if (!edgePoint("Borde derecho", n + k, k, x0 + W - inset, at(ya, yb, k), 1, 0, k > 0, e))
-            return r;
-        right.push_back(e);
-    }
-    if (s.allEdges) {
-        // Los otros dos bordes, recorridos en sentido contrario (sin volver atrás)
+    // Cada borde: sus puntos activos en orden; el primero que se mide busca el canto
+    struct EdgeRun1 {
+        const char *name;
+        int edge;
+        std::vector<geo::Point> *out;
+    };
+    const EdgeRun1 order[4] = {{"Borde superior", 0, &top}, {"Borde derecho", 1, &right}, {"Borde inferior", 2, &bottom},
+                               {"Borde izquierdo", 3, &left}};
+    for (int e = 0; e < edges; ++e) {
+        const auto &E = order[e];
+        bool located = false;
         for (int k = 0; k < n; ++k) {
-            P.progress(frac(2, k), "Borde inferior: punto " + std::to_string(k + 1) + " de " + std::to_string(n));
-            geo::Point e;
-            if (!edgePoint("Borde inferior", 2 * n + k, k, at(xb, xa, k), y0 + inset, 0, -1, k > 0, e))
+            const int index = E.edge * n + k;
+            if (!isOn(index))
+                continue;
+            P.progress(frac(e, k), std::string(E.name) + ": punto " + std::to_string(k + 1) + " de " + std::to_string(n));
+            double ax = 0, ay = 0, ox = 0, oy = 0;
+            switch (E.edge) {
+            case 0: ax = at(xa, xb, k), ay = y0 + H - inset, oy = 1; break;
+            case 1: ax = x0 + W - inset, ay = at(ya, yb, k), ox = 1; break;
+            case 2: ax = at(xb, xa, k), ay = y0 + inset, oy = -1; break;   // en sentido contrario (sin volver atrás)
+            default: ax = x0 + inset, ay = at(ya, yb, k), ox = -1; break;
+            }
+            geo::Point pt;
+            if (!edgePoint(E.name, index, k, ax, ay, ox, oy, located, pt))
                 return r;
-            bottom.push_back(e);
-        }
-        for (int k = 0; k < n; ++k) {
-            P.progress(frac(3, k), "Borde izquierdo: punto " + std::to_string(k + 1) + " de " + std::to_string(n));
-            geo::Point e;
-            if (!edgePoint("Borde izquierdo", 3 * n + k, k, x0 + inset, at(ya, yb, k), -1, 0, k > 0, e))
-                return r;
-            left.push_back(e);
+            located = true;
+            E.out->push_back(pt);
         }
     }
     P.setWhere("", -1);

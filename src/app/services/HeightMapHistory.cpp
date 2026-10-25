@@ -38,6 +38,9 @@ QJsonObject toJson(const HeightMapRecord &r)
         z.append(v);
     for (char v : r.grid.valid)
         valid.append(v != 0);
+    QJsonArray active;
+    for (char v : r.grid.active)
+        active.append(v != 0);
     const auto &g = r.grid;
     return QJsonObject{
         {"formato", "adza-mapa-alturas-1"},
@@ -46,7 +49,7 @@ QJsonObject toJson(const HeightMapRecord &r)
         {"side", r.side == board::MachiningSide::Top ? "top" : "bottom"},
         {"probe", r.probe},
         {"grid", QJsonObject{{"x0", g.x0}, {"y0", g.y0}, {"dx", g.dx}, {"dy", g.dy}, {"nx", g.nx}, {"ny", g.ny},
-                             {"refX", g.refX}, {"refY", g.refY}, {"z", z}, {"valid", valid}}},
+                             {"refX", g.refX}, {"refY", g.refY}, {"z", z}, {"valid", valid}, {"active", active}}},
     };
 }
 
@@ -68,6 +71,10 @@ bool fromJson(const QJsonObject &o, HeightMapRecord &r)
         h.valid.push_back(v.toBool() ? 1 : 0);
     if (h.valid.size() != h.z.size())
         h.valid.assign(h.z.size(), 1);
+    for (const auto &v : g.value("active").toArray())
+        h.active.push_back(v.toBool() ? 1 : 0);
+    if (h.active.size() != h.z.size())
+        h.active.clear();
     return h.measured();
 }
 } // namespace

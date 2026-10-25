@@ -25,6 +25,7 @@
 
 class QCheckBox;
 class QComboBox;
+class QFrame;
 class QDoubleSpinBox;
 class QLabel;
 class QPainter;
@@ -162,6 +163,35 @@ public:
     /// Retirada del canto mínima en los bordes: radio de la sonda + desviación esperada + 2 mm.
     double edgeRetreatNeeded() const;
 
+    /// Vista previa de los puntos antes de medir (mapa de alturas o bordes): se dibujan sobre el
+    /// visualizador, activos en rojo e inactivos en gris con una cruz; clic izquierdo desactiva y
+    /// derecho reactiva (en 3D, el más cercano a la cámara). «Enviar» mide solo los activos. La
+    /// selección se guarda con el proyecto.
+    enum class PreviewKind { None, HeightMap, Edges };
+    void previewHeightMap();
+    void previewEdges();
+    void cancelPreview();
+    /// Mide con los puntos activos (la rutina de la vista previa). Devuelve si salió bien.
+    bool sendPreview();
+    PreviewKind previewKind() const { return preview_; }
+    /// Puntos de la vista previa (trabajo) y cuáles están activos (1).
+    std::vector<geo::Point> previewPoints() const;
+    std::vector<char> previewMask() const;
+    /// Motivo por el que no se puede enviar (vacío = se puede).
+    QString previewProblem() const;
+    void setPreviewPointActive(int index, bool on);
+    /// Clic en el visualizador durante la vista previa: elige el punto más cercano al cursor (en
+    /// 3D, de los que están bajo el cursor, el más cercano a la cámara). Devuelve si eligió uno.
+    using ScreenFn = std::function<bool(double, double, double, QPointF &)>;
+    using DepthFn = std::function<double(double, double, double)>;
+    bool previewClick(const QPointF &pos, bool activate, const ScreenFn &toScreen, const DepthFn &depth);
+    /// «Desactivar los que caen en cortes»: los puntos a menos del radio de la herramienta + el de
+    /// la sonda de un corte del G-code de esta cara. Nunca se hace solo. Devuelve cuántos.
+    int deactivatePointsInCuts();
+    /// Máscaras guardadas (1 = activo) para la rejilla y los bordes actuales.
+    std::vector<char> heightMapMask() const;
+    std::vector<char> edgeMask() const;
+
 signals:
     /// Órdenes y respuestas de la última rutina (para la consola).
     void logText(const QString &text);
@@ -263,6 +293,15 @@ private:
     void beginTrace();
     void endTrace(bool ok);
     void appendRoutineLog(const QString &line);
+    // Vista previa de los puntos
+    PreviewKind preview_ = PreviewKind::None;
+    QFrame *previewBox_ = nullptr;
+    QLabel *previewTitle_ = nullptr, *previewCount_ = nullptr, *previewWhy_ = nullptr;
+    QPushButton *previewSend_ = nullptr;
+    void startPreview(PreviewKind k);
+    void updatePreviewPanel();
+    calib::EdgeSettings edgeSettingsFromUi() const;
+    void setMask(PreviewKind k, const std::vector<char> &mask);
 };
 
 } // namespace adza::app

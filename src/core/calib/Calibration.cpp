@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <set>
 
 namespace adza::calib {
@@ -48,10 +49,193 @@ Rigid2D Rigid2D::inverse() const
 }
 
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+std::vector<std::array<int, 3>> delaunay(const std::vector<geo::Point> &input)
+{
+    std::vector<std::array<int, 3>> out;
+    const int n = static_cast<int>(input.size());
+    if (n < 3)
+        return out;
+    // Escala a [0, 1] y una perturbación mínima y determinista: en una rejilla regular cuatro
+    // puntos están siempre en la misma circunferencia y así la triangulación es estable
+    double minX = input[0].x, maxX = minX, minY = input[0].y, maxY = minY;
+    for (const auto &p : input) {
+        minX = std::min(minX, p.x), maxX = std::max(maxX, p.x);
+        minY = std::min(minY, p.y), maxY = std::max(maxY, p.y);
+    }
+    const double span = std::max({maxX - minX, maxY - minY, 1e-9});
+    std::vector<geo::Point> p(static_cast<size_t>(n) + 3);
+    for (int i = 0; i < n; ++i) {
+        const double jx = 1e-9 * ((i * 7919) % 101) / 101.0, jy = 1e-9 * ((i * 104729) % 103) / 103.0;
+        p[static_cast<size_t>(i)] = {(input[static_cast<size_t>(i)].x - minX) / span + jx,
+                                     (input[static_cast<size_t>(i)].y - minY) / span + jy};
+    }
+    // Triángulo que lo contiene todo
+    p[static_cast<size_t>(n)] = {-10, -10};
+    p[static_cast<size_t>(n) + 1] = {11, -10};
+    p[static_cast<size_t>(n) + 2] = {0.5, 12.0};
+    struct Tri {
+        int a, b, c;
+        double cx, cy, r2;
+    };
+    auto make = [&](int a, int b, int c) {
+        const auto &A = p[static_cast<size_t>(a)], &B = p[static_cast<size_t>(b)], &C = p[static_cast<size_t>(c)];
+        const double d = 2 * (A.x * (B.y - C.y) + B.x * (C.y - A.y) + C.x * (A.y - B.y));
+        Tri t{a, b, c, 0, 0, -1};
+        if (std::fabs(d) < 1e-300)
+            return t;
+        const double a2 = A.x * A.x + A.y * A.y, b2 = B.x * B.x + B.y * B.y, c2 = C.x * C.x + C.y * C.y;
+        t.cx = (a2 * (B.y - C.y) + b2 * (C.y - A.y) + c2 * (A.y - B.y)) / d;
+        t.cy = (a2 * (C.x - B.x) + b2 * (A.x - C.x) + c2 * (B.x - A.x)) / d;
+        t.r2 = (A.x - t.cx) * (A.x - t.cx) + (A.y - t.cy) * (A.y - t.cy);
+        return t;
+    };
+    std::vector<Tri> tris = {make(n, n + 1, n + 2)};
+    for (int i = 0; i < n; ++i) {
+        const auto &q = p[static_cast<size_t>(i)];
+        std::map<std::pair<int, int>, int> edges;   // aristas de la cavidad (cuántas veces aparecen)
+        std::vector<Tri> keep;
+        keep.reserve(tris.size());
+        for (const auto &t : tris) {
+            const double d2 = (q.x - t.cx) * (q.x - t.cx) + (q.y - t.cy) * (q.y - t.cy);
+            if (t.r2 >= 0 && d2 < t.r2) {
+                for (auto e : {std::make_pair(t.a, t.b), std::make_pair(t.b, t.c), std::make_pair(t.c, t.a)})
+                    ++edges[{std::min(e.first, e.second), std::max(e.first, e.second)}];
+            } else {
+                keep.push_back(t);
+            }
+        }
+        for (const auto &e : edges)
+            if (e.second == 1)
+                keep.push_back(make(e.first.first, e.first.second, i));
+        tris = std::move(keep);
+    }
+    for (const auto &t : tris) {
+        if (t.a >= n || t.b >= n || t.c >= n)
+            continue;
+        const auto &A = input[static_cast<size_t>(t.a)], &B = input[static_cast<size_t>(t.b)], &C = input[static_cast<size_t>(t.c)];
+        const double area = (B.x - A.x) * (C.y - A.y) - (B.y - A.y) * (C.x - A.x);
+        if (std::fabs(area) < 1e-9 * span * span)
+            continue;   // alineados
+        out.push_back(area > 0 ? std::array<int, 3>{t.a, t.b, t.c} : std::array<int, 3>{t.a, t.c, t.b});
+    }
+    return out;
+}
+
+bool HeightGrid::scattered() const
+{
+    return measured() && active.size() == z.size() && std::find(active.begin(), active.end(), 0) != active.end();
+}
+
+const ScatterMesh *HeightGrid::mesh() const
+{
+    if (!scattered())
+        return nullptr;
+    if (meshCache)
+        return meshCache.get();
+    auto m = std::make_shared<ScatterMesh>();
+    std::vector<geo::Point> pts;
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const int k = j * nx + i;
+            if (isActive(k) && (valid.empty() || valid[static_cast<size_t>(k)])) {
+                m->nodes.push_back(k);
+                pts.push_back({x0 + i * dx, y0 + j * dy});
+            }
+        }
+    for (const auto &t : delaunay(pts))
+        m->tris.push_back({m->nodes[static_cast<size_t>(t[0])], m->nodes[static_cast<size_t>(t[1])],
+                           m->nodes[static_cast<size_t>(t[2])]});
+    // Triángulos por celda (por su caja en índices de la rejilla) y aristas del contorno
+    m->cells.assign(static_cast<size_t>(std::max(1, (nx - 1) * (ny - 1))), {});
+    std::map<std::pair<int, int>, int> edgeCount;
+    for (size_t t = 0; t < m->tris.size(); ++t) {
+        int i0 = nx, i1 = 0, j0 = ny, j1 = 0;
+        for (int v : m->tris[t]) {
+            i0 = std::min(i0, v % nx), i1 = std::max(i1, v % nx);
+            j0 = std::min(j0, v / nx), j1 = std::max(j1, v / nx);
+        }
+        for (int j = j0; j < std::max(j0 + 1, j1) && j < ny - 1; ++j)
+            for (int i = i0; i < std::max(i0 + 1, i1) && i < nx - 1; ++i)
+                m->cells[static_cast<size_t>(j) * (nx - 1) + i].push_back(static_cast<int>(t));
+        const auto &tr = m->tris[t];
+        for (int e = 0; e < 3; ++e) {
+            const int a = tr[static_cast<size_t>(e)], b = tr[static_cast<size_t>((e + 1) % 3)];
+            ++edgeCount[{std::min(a, b), std::max(a, b)}];
+        }
+    }
+    for (const auto &e : edgeCount)
+        if (e.second == 1)
+            m->hull.push_back({e.first.first, e.first.second});
+    meshCache = m;
+    return m.get();
+}
+
+void HeightGrid::prepareScattered()
+{
+    meshCache.reset();
+    const ScatterMesh *m = mesh();
+    if (!m || m->tris.empty())
+        return;
+    // Los puntos que no entran (desactivados o sin contacto) toman la altura de la malla
+    std::vector<char> used(z.size(), 0);
+    for (int k : m->nodes)
+        used[static_cast<size_t>(k)] = 1;
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+            const size_t k = static_cast<size_t>(j) * nx + i;
+            if (!used[k])
+                z[k] = interpolateMesh(*m, x0 + i * dx, y0 + j * dy);
+        }
+}
+
+double HeightGrid::interpolateMesh(const ScatterMesh &m, double x, double y) const
+{
+    auto px = [&](int k) { return x0 + (k % nx) * dx; };
+    auto py = [&](int k) { return y0 + (k / nx) * dy; };
+    auto zz = [&](int k) { return z[static_cast<size_t>(k)]; };
+    if (m.tris.empty())
+        return m.nodes.empty() ? 0.0 : zz(m.nodes.front());
+    // Fuera de la rejilla se usa el borde (como en la bilineal)
+    x = std::clamp(x, x0, x1());
+    y = std::clamp(y, y0, y1());
+    const int i = std::clamp(static_cast<int>((x - x0) / dx), 0, nx - 2), j = std::clamp(static_cast<int>((y - y0) / dy), 0, ny - 2);
+    const auto &cand = m.cells[static_cast<size_t>(j) * (nx - 1) + i];
+    const double tol = 1e-9 * (dx + dy);
+    for (int t : cand) {
+        const auto &tr = m.tris[static_cast<size_t>(t)];
+        const double ax = px(tr[0]), ay = py(tr[0]), bx = px(tr[1]), by = py(tr[1]), cx = px(tr[2]), cy = py(tr[2]);
+        const double d = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+        if (std::fabs(d) < 1e-300)
+            continue;
+        const double l1 = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / d;
+        const double l2 = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / d;
+        const double l3 = 1 - l1 - l2;
+        if (l1 >= -tol && l2 >= -tol && l3 >= -tol)
+            return l1 * zz(tr[0]) + l2 * zz(tr[1]) + l3 * zz(tr[2]);
+    }
+    // Fuera de los puntos medidos: el punto más cercano del contorno de la malla
+    double best = 1e300, val = 0;
+    for (const auto &e : m.hull) {
+        const double ax = px(e[0]), ay = py(e[0]), bx = px(e[1]), by = py(e[1]);
+        const double vx = bx - ax, vy = by - ay, L2 = vx * vx + vy * vy;
+        const double t = L2 > 0 ? std::clamp(((x - ax) * vx + (y - ay) * vy) / L2, 0.0, 1.0) : 0.0;
+        const double qx = ax + vx * t, qy = ay + vy * t;
+        const double d2 = (x - qx) * (x - qx) + (y - qy) * (y - qy);
+        if (d2 < best) {
+            best = d2;
+            val = zz(e[0]) * (1 - t) + zz(e[1]) * t;
+        }
+    }
+    return val;
+}
+
 double HeightGrid::interpolate(double x, double y) const
 {
     if (!measured())
         return 0;
+    if (const ScatterMesh *m = mesh())
+        return interpolateMesh(*m, x, y);
     const double u = std::clamp((x - x0) / dx, 0.0, nx - 1.0), v = std::clamp((y - y0) / dy, 0.0, ny - 1.0);
     const int i = std::min(static_cast<int>(u), nx - 2), j = std::min(static_cast<int>(v), ny - 2);
     const double fu = u - i, fv = v - j;
@@ -71,7 +255,11 @@ double HeightGrid::maxZ() const
 
 int HeightGrid::invalidCount() const
 {
-    return static_cast<int>(std::count(valid.begin(), valid.end(), 0));
+    // Los desactivados no cuentan: no se intentaron medir
+    int n = 0;
+    for (size_t k = 0; k < valid.size(); ++k)
+        n += !valid[k] && isActive(static_cast<int>(k));
+    return n;
 }
 
 void HeightGrid::fillInvalid()
@@ -115,6 +303,55 @@ void HeightGrid::fillInvalid()
 bool HeightGrid::covers(double minX, double minY, double maxX, double maxY, double tol) const
 {
     return measured() && minX >= x0 - tol && minY >= y0 - tol && maxX <= x1() + tol && maxY <= y1() + tol;
+}
+
+std::string heightSelectionProblem(const GridSpec &g, const std::vector<char> &active)
+{
+    std::vector<geo::Point> pts;
+    for (int j = 0; j < g.ny; ++j)
+        for (int i = 0; i < g.nx; ++i) {
+            const size_t k = static_cast<size_t>(j) * g.nx + i;
+            if (active.empty() || (k < active.size() && active[k]))
+                pts.push_back({g.px(i), g.py(j)});
+        }
+    if (pts.size() < 3)
+        return "Hacen falta al menos 3 puntos activos para el mapa de alturas (hay " + std::to_string(pts.size()) + ")";
+    // ¿Alguno fuera de la recta de los dos más separados?
+    size_t a = 0, b = 1;
+    double far = -1;
+    for (size_t i = 0; i < pts.size(); ++i)
+        for (size_t k = i + 1; k < pts.size(); ++k) {
+            const double d = std::hypot(pts[k].x - pts[i].x, pts[k].y - pts[i].y);
+            if (d > far)
+                far = d, a = i, b = k;
+        }
+    for (const auto &q : pts) {
+        const double cross = (pts[b].x - pts[a].x) * (q.y - pts[a].y) - (pts[b].y - pts[a].y) * (q.x - pts[a].x);
+        if (std::fabs(cross) / std::max(1e-9, far) > 1e-3)
+            return {};
+    }
+    return "Los puntos activos del mapa de alturas están en línea: hacen falta al menos 3 que no estén alineados";
+}
+
+std::vector<char> PointSelection::mask(int a2, int b2, int count) const
+{
+    std::vector<char> m(static_cast<size_t>(std::max(0, count)), 1);
+    if (a2 != a || b2 != b)
+        return m;
+    for (int k : off)
+        if (k >= 0 && k < count)
+            m[static_cast<size_t>(k)] = 0;
+    return m;
+}
+
+PointSelection PointSelection::fromMask(int a, int b, const std::vector<char> &mask)
+{
+    PointSelection s;
+    s.a = a, s.b = b;
+    for (size_t k = 0; k < mask.size(); ++k)
+        if (!mask[k])
+            s.off.push_back(static_cast<int>(k));
+    return s;
 }
 
 // ---------------------------------------------------------------------------
@@ -307,6 +544,45 @@ geo::Point predictFiducial(const std::vector<geo::Point> &nominal, const std::ve
 }
 
 // ---------------------------------------------------------------------------
+std::vector<geo::Point> edgePlanPoints(const EdgeSettings &s)
+{
+    const int n = std::clamp(s.pointsPerEdge, 2, 6);
+    const double cc = std::max(0.0, s.cornerClearance);
+    const double x0 = s.cornerX, y0 = s.cornerY, W = s.width, H = s.height;
+    const double xa = x0 + cc, xb = x0 + W - cc, ya = y0 + cc, yb = y0 + H - cc;
+    auto at = [&](double a, double b, int k) { return a + (b - a) * k / (n - 1); };
+    std::vector<geo::Point> out;
+    for (int k = 0; k < n; ++k)
+        out.push_back({at(xa, xb, k), y0 + H});
+    for (int k = 0; k < n; ++k)
+        out.push_back({x0 + W, at(ya, yb, k)});
+    if (s.allEdges) {
+        for (int k = 0; k < n; ++k)
+            out.push_back({at(xb, xa, k), y0});
+        for (int k = 0; k < n; ++k)
+            out.push_back({x0, at(ya, yb, k)});
+    }
+    return out;
+}
+
+std::string edgeSelectionProblem(const EdgeSettings &s)
+{
+    const int n = std::clamp(s.pointsPerEdge, 2, 6);
+    const int edges = s.allEdges ? 4 : 2;
+    static const char *names[4] = {"superior", "derecho", "inferior", "izquierdo"};
+    for (int e = 0; e < edges; ++e) {
+        int on = 0;
+        for (int k = 0; k < n; ++k) {
+            const size_t i = static_cast<size_t>(e * n + k);
+            on += s.active.empty() || (i < s.active.size() && s.active[i]);
+        }
+        if (on < 2)
+            return std::string("El borde ") + names[e] + " tiene " + std::to_string(on)
+                   + " punto(s) activo(s): hacen falta al menos 2 por borde";
+    }
+    return {};
+}
+
 EdgeResult solveEdges(const std::vector<geo::Point> &top, const std::vector<geo::Point> &right, double width,
                       double height, std::string *error)
 {

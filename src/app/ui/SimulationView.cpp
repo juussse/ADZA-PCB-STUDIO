@@ -470,6 +470,15 @@ void SimulationView::fit()
     scheduleDetail();
 }
 
+double SimulationView::cameraDistance(double x, double y, double z) const
+{
+    if (mode_ == Mode::Plan)
+        return 0;
+    const Vec3 e = cam_.position();
+    const double zz = mapZ(z);
+    return std::sqrt((e.x - x) * (e.x - x) + (e.y - y) * (e.y - y) + (e.z - zz) * (e.z - zz));
+}
+
 void SimulationView::centerOn(double x, double y, double z)
 {
     origin_ = QPointF(width() / 2.0 - x * scale_, height() / 2.0 + y * scale_);
@@ -1781,6 +1790,11 @@ void SimulationView::mouseMoveEvent(QMouseEvent *e)
 
 void SimulationView::mouseReleaseEvent(QMouseEvent *e)
 {
+    if (!cubePress_ && click_ && (e->pos() - pressAt_).manhattanLength() < 4 && click_(e->position(), e->button())) {
+        drag_ = Drag::None;
+        update();
+        return;
+    }
     double yaw, pitch;
     if (cubePress_ && (e->pos() - pressAt_).manhattanLength() < 4
         && viewcube::pick(cam_, cubeArea(), QPointF(pressAt_), yaw, pitch)) {

@@ -91,6 +91,9 @@ struct HeightMapParams {
     /// Punto de referencia (trabajo). Sin él, el centro de la zona.
     bool customReference = false;
     double refX = 0, refY = 0;
+    /// Puntos activos (1) de la vista previa, índice j·nx + i. Vacío = todos. Los desactivados no
+    /// se miden y el mapa sale de la triangulación de los medidos.
+    std::vector<char> active;
 };
 struct HeightMapRun : RoutineResult {
     HeightGrid grid;

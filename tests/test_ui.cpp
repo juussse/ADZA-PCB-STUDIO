@@ -3416,6 +3416,8 @@ TEST_CASE("0.10.8: bordes de un material grande: sin choque, rastro y puntos de 
     auto *cnc = w.cncPage();
     w.showTab(MainWindow::TabCnc);
     cal->selectProbe(1);   // sonda 3D
+    // Como en el error del usuario: puntos a 15 mm de las esquinas (hoy, por defecto, 5 mm)
+    w.findChild<QDoubleSpinBox *>("distanciaEsquinas")->setValue(15);
     // La retirada automática ya cubre el radio + la desviación + 2 mm
     auto *retreat = w.findChild<QDoubleSpinBox *>("retiradaCanto");
     REQUIRE(retreat);
@@ -3533,5 +3535,157 @@ TEST_CASE("0.10.8: el mapa de alturas y el Z-probe se ven moverse con la máquin
     CHECK(tr.trail.size() > 6);
     CHECK(cal->routineLog().contains("Punto 6 de 6 · "));
     w.model()->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+namespace {
+/// Clic sin arrastrar en la vista (izquierdo o derecho).
+void clickView(QWidget *view, QPointF at, Qt::MouseButton b)
+{
+    QMouseEvent press(QEvent::MouseButtonPress, at, view->mapToGlobal(at), b, b, Qt::NoModifier);
+    QApplication::sendEvent(view, &press);
+    QMouseEvent release(QEvent::MouseButtonRelease, at, view->mapToGlobal(at), b, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(view, &release);
+}
+} // namespace
+
+TEST_CASE("0.10.9: vista previa de los puntos: clic para desactivar o reactivar, reglas, cortes y se guarda en el proyecto")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 120;
+    mat.height = 80;
+    mat.thickness = 12;
+    m->setMaterial(mat);
+    // Una ranura a lo largo de Y = 40 (fresa de 3,175 mm)
+    QFile f(tmp.path() + "/ranura.nc");
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write("G90 G21\nS9000 M3\nG0 X5 Y40\nG0 Z5\nG1 Z-2 F300\nG1 X115 F800\nG0 Z15\nM30\n");
+    f.close();
+    w.importGcode({f.fileName()});
+    auto *cal = w.calibrationPage();
+    auto *cnc = w.cncPage();
+    w.showTab(MainWindow::TabCnc);
+    cal->selectProbe(1);
+    calib::GridSpec g = cal->heightMapGrid();
+    g.x0 = 10, g.x1 = 110, g.y0 = 10, g.y1 = 70, g.nx = 5, g.ny = 5;   // la fila j = 2 cae en Y = 40
+    cal->setHeightMapGrid(g);
+    auto *view = cnc->findChild<SimulationView *>("visualizadorCnc");
+    REQUIRE(view);
+    auto *box = cal->findChild<QFrame *>("vistaPreviaPuntos");
+    REQUIRE(box);
+    CHECK(box->isHidden());
+    // «Medir el mapa» abre la vista previa (no mide todavía)
+    cal->findChild<QPushButton *>("medirMapa")->click();
+    REQUIRE(cal->previewKind() == CalibrationPage::PreviewKind::HeightMap);
+    CHECK_FALSE(box->isHidden());
+    CHECK_FALSE(m->calibration().side(board::MachiningSide::Top).heightMap.measured());
+    auto *count = cal->findChild<QLabel *>("puntosActivos");
+    CHECK(count->text().contains("25 de 25 activos"));
+    // Ninguno se desactiva solo (tampoco las esquinas ni los que caen en la ranura)
+    for (char c : cal->previewMask())
+        CHECK(c == 1);
+    // Clic izquierdo sobre un punto: inactivo; clic derecho: activo otra vez
+    const auto pts = cal->previewPoints();
+    QPointF s0;
+    REQUIRE(view->toScreen(pts[6].x, pts[6].y, 0, s0));
+    clickView(view, s0 + QPointF(3, -2), Qt::LeftButton);
+    CHECK(cal->previewMask()[6] == 0);
+    CHECK(count->text().contains("24 de 25 activos"));
+    clickView(view, s0, Qt::RightButton);
+    CHECK(cal->previewMask()[6] == 1);
+    // Lejos de cualquier punto, el clic no cambia nada
+    clickView(view, QPointF(3, 3), Qt::LeftButton);
+    CHECK(count->text().contains("25 de 25 activos"));
+    // En 3D, de los que quedan bajo el cursor, el más cercano a la cámara
+    {
+        const auto before = cal->previewMask();
+        const bool picked = cal->previewClick(
+            QPointF(100, 100), false,
+            [](double, double, double, QPointF &o) {
+                o = QPointF(100, 100);   // todos bajo el cursor
+                return true;
+            },
+            [&](double x, double y, double) { return std::hypot(x - pts[18].x, y - pts[18].y) + 50; });
+        CHECK(picked);
+        const auto after = cal->previewMask();
+        CHECK(after[18] == 0);
+        CHECK(std::count(after.begin(), after.end(), 0) == 1);
+        cal->setPreviewPointActive(18, true);
+        CHECK(cal->previewMask() == before);
+    }
+    // «Desactivar los que caen en cortes»: solo al pulsarlo, la fila de la ranura (radio de la
+    // fresa 1,59 + el de la sonda 1)
+    cal->findChild<QPushButton *>("desactivarEnCortes")->click();
+    {
+        const auto mk = cal->previewMask();
+        for (int j = 0; j < 5; ++j)
+            for (int i = 0; i < 5; ++i)
+                CHECK(mk[static_cast<size_t>(j * 5 + i)] == (j == 2 ? 0 : 1));
+    }
+    CHECK(count->text().contains("20 de 25 activos"));
+    // Reglas: con todos menos dos en línea desactivados no se puede enviar, y dice por qué
+    {
+        std::vector<char> bad(25, 0);
+        bad[0] = bad[1] = bad[2] = 1;   // tres en la misma fila
+        for (int k = 0; k < 25; ++k)
+            cal->setPreviewPointActive(k, bad[static_cast<size_t>(k)] != 0);
+        auto *send = cal->findChild<QPushButton *>("enviarPuntos");
+        CHECK_FALSE(send->isEnabled());
+        CHECK(cal->findChild<QLabel *>("motivoPuntos")->text().contains("en línea"));
+        popup::lastMessages().clear();
+        CHECK_FALSE(cal->sendPreview());
+        CHECK(popup::lastMessages().join("\n").contains("en línea"));
+        // Otra vez: todos menos la fila de la ranura
+        cal->findChild<QPushButton *>("activarTodos")->click();
+        cal->findChild<QPushButton *>("desactivarEnCortes")->click();
+        CHECK(send->isEnabled());
+    }
+    // «Enviar»: se miden solo los activos y el mapa sale de su triangulación
+    REQUIRE(cal->sendPreview());
+    CHECK(box->isHidden());
+    const auto &hm = m->calibration().side(board::MachiningSide::Top).heightMap;
+    REQUIRE(hm.measured());
+    CHECK(hm.scattered());
+    CHECK(cal->routineLog().contains("Punto 20 de 20"));
+    CHECK_FALSE(cal->routineLog().contains("Punto 21"));
+    // La selección y los puntos activos del mapa se guardan con el proyecto
+    const QString path = tmp.path() + "/seleccion.adza";
+    REQUIRE(saveProject(path, *m, "x"));
+    auto loaded = loadProject(path);
+    REQUIRE(loaded.ok);
+    const auto &ls = loaded.calibration.side(board::MachiningSide::Top);
+    CHECK(ls.heightSelection.a == 5);
+    CHECK(ls.heightSelection.off == std::vector<int>{10, 11, 12, 13, 14});
+    CHECK(ls.heightMap.scattered());
+    CHECK(ls.heightMap.interpolate(60, 40) == doctest::Approx(hm.interpolate(60, 40)));
+
+    // Bordes: 3 puntos por borde, por todo el borde (cerca de las esquinas también)
+    cal->previewEdges();
+    REQUIRE(cal->previewKind() == CalibrationPage::PreviewKind::Edges);
+    const auto ep = cal->previewPoints();
+    REQUIRE(ep.size() == 6);
+    CHECK(ep[0].x == doctest::Approx(5));   // a 5 mm de la esquina (antes 15 mm y sin elegir)
+    // Dos del borde superior fuera: bloqueado
+    cal->setPreviewPointActive(0, false);
+    cal->setPreviewPointActive(1, false);
+    CHECK(cal->findChild<QLabel *>("motivoPuntos")->text().contains("superior tiene 1"));
+    CHECK_FALSE(cal->findChild<QPushButton *>("enviarPuntos")->isEnabled());
+    cal->setPreviewPointActive(1, true);
+    cal->setPreviewPointActive(5, false);
+    REQUIRE(cal->sendPreview());
+    const auto &ed = m->calibration().side(board::MachiningSide::Top).edges;
+    REQUIRE(ed.measured);
+    CHECK(ed.top.size() == 2);
+    CHECK(ed.right.size() == 2);
+    CHECK(m->calibration().side(board::MachiningSide::Top).edgeSelection.off == std::vector<int>{0, 5});
+    m->setModified(false);
     popup::setAutomaticAnswers(false);
 }

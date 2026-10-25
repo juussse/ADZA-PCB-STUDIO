@@ -19,6 +19,8 @@
 #include "../board/Placement.h"
 #include "../geometry/Geometry.h"
 
+#include <array>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -36,12 +38,26 @@ struct Rigid2D {
 // ---------------------------------------------------------------------------
 // Mapa de alturas
 // ---------------------------------------------------------------------------
+/// Triangulación de Delaunay de puntos sueltos (Bowyer–Watson). Devuelve triángulos de índices
+/// en sentido antihorario; nada si hay menos de 3 puntos no alineados.
+std::vector<std::array<int, 3>> delaunay(const std::vector<geo::Point> &pts);
+
+/// Malla de los puntos medidos de un mapa con puntos desactivados (ver HeightGrid::scattered).
+struct ScatterMesh {
+    std::vector<int> nodes;                         ///< índices de la rejilla que entran (activos y con contacto)
+    std::vector<std::array<int, 3>> tris;           ///< triángulos (índices de la rejilla)
+    std::vector<std::vector<int>> cells;            ///< por celda de la rejilla, triángulos que la tocan
+    std::vector<std::array<int, 2>> hull;           ///< aristas del contorno (índices de la rejilla)
+};
+
 struct HeightGrid {
     double x0 = 0, y0 = 0;          ///< primer punto (trabajo, mm)
     double dx = 1, dy = 1;          ///< separación entre puntos
     int nx = 0, ny = 0;
     std::vector<double> z;          ///< z[j·nx + i], Z de trabajo del cobre
     std::vector<char> valid;        ///< 0 = punto sin contacto (agujero…), rellenado
+    /// 0 = punto desactivado por el operador en la vista previa (no se midió). Vacío = todos.
+    std::vector<char> active;
     /// Punto de referencia: donde el cero Z de la herramienta coincide con la
     /// superficie. La corrección es la altura relativa a ese punto.
     double refX = 0, refY = 0;
@@ -50,8 +66,18 @@ struct HeightGrid {
     double at(int i, int j) const { return z[static_cast<size_t>(j) * nx + i]; }
     double x1() const { return x0 + dx * (nx - 1); }
     double y1() const { return y0 + dy * (ny - 1); }
-    /// Altura interpolada (bilineal; fuera de la rejilla se usa el borde).
+    /// Altura interpolada: bilineal en la rejilla (fuera de ella, el borde) o, con puntos
+    /// desactivados, lineal en la triangulación de los medidos (fuera de ella, el contorno).
     double interpolate(double x, double y) const;
+    /// ¿Hay puntos desactivados? Entonces la altura sale de la triangulación de los puntos
+    /// activos medidos, no de la rejilla completa.
+    bool scattered() const;
+    bool isActive(int k) const { return active.empty() || active[static_cast<size_t>(k)] != 0; }
+    /// Prepara la triangulación (tras medir o abrir) y pone en los puntos que no entran la altura
+    /// interpolada (para dibujarlos). Sin puntos desactivados no hace nada.
+    void prepareScattered();
+    /// Malla en uso (nula sin puntos desactivados). Se calcula al pedirla si hace falta.
+    const ScatterMesh *mesh() const;
     /// Corrección de Z en (x, y): altura relativa al punto de referencia.
     double correction(double x, double y) const { return interpolate(x, y) - interpolate(refX, refY); }
     double minZ() const;
@@ -61,6 +87,12 @@ struct HeightGrid {
     void fillInvalid();
     /// ¿Cubre el rectángulo (con tolerancia)?
     bool covers(double minX, double minY, double maxX, double maxY, double tol = 0.5) const;
+
+    /// Caché de la triangulación (compartida entre copias: solo depende de qué puntos entran).
+    mutable std::shared_ptr<const ScatterMesh> meshCache;
+
+private:
+    double interpolateMesh(const ScatterMesh &m, double x, double y) const;
 };
 
 /// Rejilla de puntos del mapa de alturas (antes de medir).
@@ -69,6 +101,21 @@ struct GridSpec {
     int nx = 5, ny = 4;
     double px(int i) const { return nx > 1 ? x0 + (x1 - x0) * i / (nx - 1) : x0; }
     double py(int j) const { return ny > 1 ? y0 + (y1 - y0) * j / (ny - 1) : y0; }
+};
+
+/// Motivo por el que no se puede medir el mapa con estos puntos activos (vacío = se puede):
+/// hacen falta al menos 3 activos y no alineados (un plano). `active` vacío = todos.
+std::string heightSelectionProblem(const GridSpec &g, const std::vector<char> &active);
+
+/// Puntos desactivados por el operador en la vista previa, guardados con el proyecto. Valen para
+/// la disposición con la que se eligieron (`a` × `b`: puntos de la rejilla en X e Y, o puntos por
+/// borde y número de bordes); si cambia, todos vuelven a estar activos.
+struct PointSelection {
+    int a = 0, b = 0;
+    std::vector<int> off;
+    /// Máscara de `count` puntos (1 = activo) para la disposición `a` × `b`.
+    std::vector<char> mask(int a, int b, int count) const;
+    static PointSelection fromMask(int a, int b, const std::vector<char> &mask);
 };
 
 /// Agujero (taladro, fiducial, tramo de ranura) en coordenadas de trabajo.
@@ -141,9 +188,10 @@ struct EdgeSettings {
     double inset = 3.0;                 ///< se empieza tantos mm dentro del borde nominal
     double maxSearch = 12.0;            ///< se busca hasta tantos mm fuera del borde nominal
     double clearance = 2.0;             ///< altura de desplazamiento sobre la superficie
-    /// No se sondea a menos de tanto de las esquinas (tornillos y piezas de
-    /// sujeción): los puntos van por el centro de cada borde.
-    double cornerClearance = 15.0;
+    /// No se sondea a menos de tanto de las esquinas. Los puntos se reparten por todo el borde
+    /// (las esquinas no se omiten): los que caen sobre una sujeción se desactivan en la vista
+    /// previa. Como mínimo hace falta sitio para buscar el canto sin tocar el borde contiguo.
+    double cornerClearance = 5.0;
     /// Al tocar el canto en Z, la sonda se aleja tanto (mm) antes de medir de lado: es la
     /// distancia de salida a la que se baja junto al borde en todos sus puntos. Debe ser al
     /// menos `edgeRequiredRetreat()` (radio + desviación esperada + 2 mm). 0 = automática
@@ -152,6 +200,9 @@ struct EdgeSettings {
     /// Giro máximo esperado de la pieza respecto a los ejes (grados): da la desviación del
     /// canto entre el primer punto de un borde y el último.
     double maxAngleDeg = 1.0;
+    /// Puntos activos (1) de la vista previa: superior 0…n−1, derecho n…2n−1 y, con los cuatro
+    /// bordes, inferior 2n…3n−1 e izquierdo 3n…4n−1. Vacío = todos.
+    std::vector<char> active;
     /// Subida tras el contacto de la búsqueda rápida, antes de la medición precisa (mm).
     double retract = 1.0;
     /// Medir también el borde inferior y el izquierdo: la placa se centra entre
@@ -159,6 +210,12 @@ struct EdgeSettings {
     /// obtiene su tamaño real. Más lento, más preciso; recomendable en doble cara.
     bool allEdges = false;
 };
+
+/// Puntos previstos de los bordes (sobre el canto nominal), en el orden de `EdgeSettings::active`.
+std::vector<geo::Point> edgePlanPoints(const EdgeSettings &s);
+/// Motivo por el que no se pueden medir los bordes con estos puntos activos (vacío = se puede):
+/// al menos 2 activos por borde.
+std::string edgeSelectionProblem(const EdgeSettings &s);
 
 struct EdgeResult {
     bool measured = false;
@@ -207,6 +264,9 @@ struct SideCalibration {
     /// aplica a los archivos de láser de esta cara en lugar de la alineación general.
     EdgeResult laserEdges;
     std::string laserEdgeDate;
+    /// Puntos desactivados en la vista previa: del mapa de alturas (`a` × `b` = nx × ny) y de
+    /// los bordes (`a` = puntos por borde, `b` = número de bordes).
+    PointSelection heightSelection, edgeSelection;
 };
 
 enum class AlignMethod { None, Fiducials, Edges };
