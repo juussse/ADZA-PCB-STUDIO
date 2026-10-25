@@ -246,6 +246,106 @@ QString alignKey(calib::AlignMethod m)
 }
 } // namespace
 
+namespace {
+QJsonObject fitToJson(const calib::RigidFit &f)
+{
+    QJsonArray res;
+    for (double v : f.residuals)
+        res.append(v);
+    return QJsonObject{{"ok", f.ok}, {"angle", f.t.angleRad}, {"tx", f.t.tx}, {"ty", f.t.ty}, {"residuals", res},
+                       {"rms", f.rms}, {"max", f.maxResidual}};
+}
+
+calib::RigidFit fitFromJson(const QJsonObject &o)
+{
+    calib::RigidFit f;
+    f.ok = o.value("ok").toBool(false);
+    f.t.angleRad = o.value("angle").toDouble();
+    f.t.tx = o.value("tx").toDouble();
+    f.t.ty = o.value("ty").toDouble();
+    for (const auto &v : o.value("residuals").toArray())
+        f.residuals.push_back(v.toDouble());
+    f.rms = o.value("rms").toDouble();
+    f.maxResidual = o.value("max").toDouble();
+    return f;
+}
+
+QJsonArray measurementsToJson(const std::vector<calib::FiducialMeasurement> &v)
+{
+    QJsonArray a;
+    for (const auto &f : v)
+        a.append(QJsonObject{{"measured", f.measured}, {"x", f.x}, {"y", f.y}, {"byProbe", f.byProbe}, {"diameter", f.diameter}});
+    return a;
+}
+
+std::vector<calib::FiducialMeasurement> measurementsFromJson(const QJsonArray &a)
+{
+    std::vector<calib::FiducialMeasurement> v;
+    for (const auto &x : a) {
+        const QJsonObject m = x.toObject();
+        v.push_back({m.value("measured").toBool(), m.value("x").toDouble(), m.value("y").toDouble(),
+                     m.value("byProbe").toBool(), m.value("diameter").toDouble()});
+    }
+    return v;
+}
+
+QJsonObject sectionsToJson(const calib::SectionPlan &p)
+{
+    QJsonArray secs;
+    for (const auto &s : p.sections)
+        secs.append(QJsonObject{{"x0", s.x0}, {"y0", s.y0}, {"w", s.w}, {"h", s.h}, {"cut", s.cut},
+                                {"fiducials", measurementsToJson(s.fiducials)}, {"fit", fitToJson(s.fit)}});
+    QString done;
+    for (char c : p.done)
+        done.append(c ? QLatin1Char('1') : QLatin1Char('0'));
+    return QJsonObject{{"enabled", p.enabled},
+                       {"sectionW", p.sectionW},
+                       {"sectionH", p.sectionH},
+                       {"fiducialDiameter", p.fiducialDiameter},
+                       {"fiducials", pointsToJson(p.fiducials)},
+                       {"sections", secs},
+                       {"done", done},
+                       {"programKey", QString::fromStdString(p.programKey)},
+                       {"firstEdges", QJsonObject{{"measured", p.firstEdges.measured},
+                                                  {"bottom", pointsToJson(p.firstEdges.bottom)},
+                                                  {"left", pointsToJson(p.firstEdges.left)}}},
+                       {"firstEdgesDate", QString::fromStdString(p.firstEdgesDate)},
+                       {"fiducialsDrilled", p.fiducialsDrilled}};
+}
+
+calib::SectionPlan sectionsFromJson(const QJsonObject &o, double boardW, double boardH)
+{
+    calib::SectionPlan p;
+    if (o.isEmpty())
+        return p;
+    p.enabled = o.value("enabled").toBool(false);
+    p.sectionW = o.value("sectionW").toDouble(p.sectionW);
+    p.sectionH = o.value("sectionH").toDouble(p.sectionH);
+    p.fiducialDiameter = o.value("fiducialDiameter").toDouble(p.fiducialDiameter);
+    p.fiducials = pointsFromJson(o.value("fiducials"));
+    for (const auto &v : o.value("sections").toArray()) {
+        const QJsonObject so = v.toObject();
+        calib::Section s;
+        s.x0 = so.value("x0").toDouble(), s.y0 = so.value("y0").toDouble();
+        s.w = so.value("w").toDouble(p.sectionW), s.h = so.value("h").toDouble(p.sectionH);
+        s.cut = so.value("cut").toBool(false);
+        s.fiducials = measurementsFromJson(so.value("fiducials").toArray());
+        s.fit = fitFromJson(so.value("fit").toObject());
+        p.sections.push_back(s);
+    }
+    for (QChar c : o.value("done").toString())
+        p.done.push_back(c == QLatin1Char('1') ? 1 : 0);
+    p.programKey = o.value("programKey").toString().toStdString();
+    const QJsonObject fe = o.value("firstEdges").toObject();
+    if (fe.value("measured").toBool())
+        p.firstEdges = calib::solveEdges({}, {}, pointsFromJson(fe.value("bottom")), pointsFromJson(fe.value("left")), boardW,
+                                         boardH);
+    p.firstEdgesDate = o.value("firstEdgesDate").toString().toStdString();
+    p.fiducialsDrilled = o.value("fiducialsDrilled").toBool(false);
+    return p;
+}
+} // namespace
+
 QJsonObject calibrationToJson(const calib::ProjectCalibration &c)
 {
     QJsonArray sides;
@@ -311,6 +411,7 @@ QJsonObject calibrationToJson(const calib::ProjectCalibration &c)
                                  {"segmentLength", c.settings.segmentLength},
                                  {"shareAlignment", c.settings.shareAlignment}}},
         {"sides", sides},
+        {"sections", sectionsToJson(c.sections)},
     };
 }
 
@@ -464,6 +565,7 @@ calib::ProjectCalibration calibrationFromJson(const QJsonObject &o, const board:
         }
         sc.laserEdgeDate = so.value("laserEdgeDate").toString().toStdString();
     }
+    c.sections = sectionsFromJson(o.value("sections").toObject(), b.stockWidth, b.stockHeight);
     return c;
 }
 

@@ -305,6 +305,35 @@ struct SideCalibration {
     PointSelection heightSelection, edgeSelection;
 };
 
+// ---------------------------------------------------------------------------
+// Corte por secciones (ver Sections.h)
+// ---------------------------------------------------------------------------
+/// Una colocación de la placa en la máquina.
+struct Section {
+    double x0 = 0, y0 = 0, w = 280, h = 180;   ///< rectángulo de la placa (mm)
+    std::vector<FiducialMeasurement> fiducials; ///< medidos en esta colocación (trabajo)
+    RigidFit fit;                               ///< placa → trabajo de esta colocación
+    bool cut = false;                           ///< ya se cortó entera
+    bool contains(const geo::BBox &b) const
+    {
+        return b.minX >= x0 - 1e-9 && b.minY >= y0 - 1e-9 && b.maxX <= x0 + w + 1e-9 && b.maxY <= y0 + h + 1e-9;
+    }
+};
+
+struct SectionPlan {
+    bool enabled = false;
+    double sectionW = 280, sectionH = 180;       ///< tamaño de cada sección
+    double fiducialDiameter = 6;                 ///< agujeros para la sonda 3D
+    std::vector<geo::Point> fiducials;           ///< tres, en la placa
+    std::vector<Section> sections;               ///< en el orden en que se cortan
+    std::vector<char> done;                      ///< por trayectoria: ya cortada
+    std::string programKey;                      ///< firma de los programas a los que se refiere `done`
+    /// Primera colocación: bordes inferior e izquierdo (escuadrados) y esquina = X0 Y0.
+    EdgeResult firstEdges;
+    std::string firstEdgesDate;
+    bool fiducialsDrilled = false;
+};
+
 enum class AlignMethod { None, Fiducials, Edges };
 
 /// Qué correcciones se aplican al G-code (se eligen en la pestaña CNC).
@@ -322,6 +351,7 @@ struct ProjectCalibration {
     board::FiducialSet fiducials;
     SideCalibration sides[2];       ///< 0 = superior, 1 = inferior
     CorrectionSettings settings;
+    SectionPlan sections;           ///< modo estándar: placa más grande que la máquina, por secciones
 
     SideCalibration &side(board::MachiningSide s) { return sides[s == board::MachiningSide::Top ? 0 : 1]; }
     const SideCalibration &side(board::MachiningSide s) const { return sides[s == board::MachiningSide::Top ? 0 : 1]; }

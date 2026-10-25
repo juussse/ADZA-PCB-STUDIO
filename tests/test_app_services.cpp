@@ -863,3 +863,54 @@ TEST_CASE("0.10.2: colocación del programa: se aplica al trabajo, se guarda y s
     CHECK(m.jobTransform().identity());
     CHECK_FALSE(buildStandardJob(m, machine).transformed);
 }
+
+TEST_CASE("0.11.0: plan de secciones: en el proyecto, con deshacer")
+{
+    ProjectModel m;
+    UndoHistory h(&m);
+    int changes = 0;
+    QObject::connect(&m, &ProjectModel::sectionsChanged, [&] { ++changes; });
+    calib::SectionPlan p;
+    p.enabled = true;
+    p.sectionW = 260, p.sectionH = 170, p.fiducialDiameter = 5;
+    p.fiducials = {{100, 90}, {180, 90}, {140, 150}};
+    calib::Section s;
+    s.x0 = 10, s.y0 = 20, s.w = 260, s.h = 170, s.cut = true;
+    s.fiducials = {{true, 90.1, 70.2, true, 5.01}};
+    s.fit.ok = true, s.fit.t.angleRad = 0.003, s.fit.t.tx = -9.9, s.fit.t.ty = -20.1, s.fit.maxResidual = 0.012;
+    p.sections = {s, calib::Section{}};
+    p.done = {1, 0, 1, 1};
+    p.programKey = "abc";
+    p.fiducialsDrilled = true;
+    const std::vector<geo::Point> none, bottom{{20.0, 0.1}, {200.0, 0.4}}, left{{0.2, 20.0}, {0.1, 150.0}};
+    p.firstEdges = calib::solveEdges(none, none, bottom, left, 450, 280);
+    REQUIRE(p.firstEdges.measured);
+    m.setSectionPlan(p);
+    CHECK(changes == 1);
+    h.commit();
+    REQUIRE(h.canUndo());
+    h.undo();
+    CHECK_FALSE(m.sectionPlan().enabled);
+    h.redo();
+    CHECK(m.sectionPlan().enabled);
+    QTemporaryDir tmp;
+    const QString path = tmp.path() + "/secciones.adza";
+    REQUIRE(saveProject(path, m, "x"));
+    const auto r = loadProject(path);
+    REQUIRE(r.ok);
+    const auto &q = r.calibration.sections;
+    CHECK(q.enabled);
+    CHECK(q.sectionW == doctest::Approx(260));
+    CHECK(q.fiducialDiameter == doctest::Approx(5));
+    REQUIRE(q.fiducials.size() == 3);
+    CHECK(q.fiducials[2].y == doctest::Approx(150));
+    REQUIRE(q.sections.size() == 2);
+    CHECK(q.sections[0].cut);
+    CHECK(q.sections[0].fit.t.tx == doctest::Approx(-9.9));
+    CHECK(q.sections[0].fiducials[0].x == doctest::Approx(90.1));
+    CHECK(q.done == std::vector<char>{1, 0, 1, 1});
+    CHECK(q.programKey == "abc");
+    CHECK(q.fiducialsDrilled);
+    CHECK(q.firstEdges.measured);
+    CHECK(q.firstEdges.angleDeg == doctest::Approx(p.firstEdges.angleDeg));
+}

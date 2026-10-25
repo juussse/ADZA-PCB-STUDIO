@@ -342,6 +342,13 @@ void ProjectModel::clearGcodePrograms()
     emit gcodeChanged();
 }
 
+void ProjectModel::setSectionPlan(const calib::SectionPlan &p)
+{
+    calib_.sections = p;
+    setModified(true);
+    emit sectionsChanged();
+}
+
 void ProjectModel::setJobTransform(const gcode::JobTransform &t)
 {
     if (t == jobTransform_)
@@ -721,6 +728,7 @@ void ProjectModel::reset(const QList<LayerItem> &layers, const board::BoardSetup
     emit materialChanged();
     emit gcodeChanged();
     emit jobTransformChanged();
+    emit sectionsChanged();
     if (modeChanged)
         emit workModeChanged(mode_);
     setModified(false);
@@ -761,6 +769,7 @@ void ProjectModel::restore(const ProjectSnapshot &s)
     emit materialChanged();
     emit gcodeChanged();
     emit jobTransformChanged();
+    emit sectionsChanged();
     setModified(true);
 }
 

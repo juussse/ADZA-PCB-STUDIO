@@ -1,4 +1,4 @@
-# Mapa del código — Adza PCB Studio (v0.10.10)
+# Mapa del código — Adza PCB Studio (v0.10.11)
 
 Este documento dice **dónde está cada archivo, qué hace y dónde tocar** para cambiar
 algo. Está pensado para adaptar el programa a tu gusto sin tener que leerlo entero.
@@ -174,6 +174,7 @@ escalados pasan a tramos G1 con `arcPoints()`; `lineMap` da la línea original d
 |---|---|---|
 | `Calibration.h/.cpp` | Estructuras de mapa de alturas, fiduciales y bordes; ajuste rígido (`fitRigid`), rectas, círculo por 3 puntos, avisos de calibración (`correctionNotices`). Puntos activables: `HeightGrid::active`, `scattered()`, `prepareScattered()`, `mesh()` (triangulación `delaunay()` de los puntos medidos; `interpolateMesh`), reglas `heightSelectionProblem()` y `edgeSelectionProblem()`, puntos previstos de los bordes `edgePlanPoints()`, selección guardada `PointSelection` (`SideCalibration::heightSelection`, `edgeSelection`). Extensión del mapa: `HeightGrid::extend`, `maxExtension()` (min(20 mm, 25 %)), `surfaceFit()` (`SurfaceFit`: plano o cuadrática por mínimos cuadrados), `interpolate()` fuera de lo medido (transición `smoothstep`), `inMeasured()`, `inExtrapolated()`, `extrapolatedZone()`; aviso «zona extrapolada» en `correctionNotices()` (usa `JobArea::cutPoints`). | Umbrales de los avisos («desplazamiento grande», etc.); reglas de la selección de puntos. |
 | `ProbeRoutines.h/.cpp` | **Rutinas de sondeo**: `probeHeightMap` (con punto de referencia, centro por defecto), `probeHoleCenter`, `probeEdges` (bordes superior y derecho; con `EdgeSettings::allEdges`, también inferior e izquierdo y `solveEdges` de 4 bordes centra la placa). Usan G38.3 rápido + G38.2 lento; junto al canto, `Prober::guarded()` (G38.3, nunca G0). `edgeRequiredRetreat()` / `edgeExpectedDeviation()`: distancia de salida mínima (radio + desviación + 2 mm). `RoutineContext::point` (puntos pendientes/medidos/fallidos) y `RoutineContext::command` (cada orden con su respuesta) para dibujar y registrar; `Prober::setWhere()` pone el borde y el punto en los errores. | Velocidades, número de toques, orden de la rejilla, punto de referencia, margen de la distancia de salida. |
+| `Sections.h/.cpp` | **Corte por secciones** (placa mayor que la máquina): `splitTrajectories()` (trayectorias del programa), `destroysFiducial()`, `assignSections()` (cada trayectoria a la primera sección que la contiene entera; las que pasan por un fiducial, a la última), `checkSectionPlan()` (recorrido $130/$131, fiduciales al alcance), `nominalPlacement()`, `sectionProgram()` (programa de una sección con `lineTrajectory`), `trajectoriesConfirmed()` (hechas tras una interrupción), `programsKey()`. Los datos (`Section`, `SectionPlan`) están en `Calibration.h` (`ProjectCalibration::sections`). | Margen alrededor de los fiduciales (`destroysFiducial`), alturas de entrada (`sectionProgram`), comprobaciones del plan. |
 | `GcodeCorrector.h/.cpp` | Aplica alineación y mapa de alturas al G-code final (`applyCorrections`), troceando los G1. | Longitud de troceo o interpolación del mapa. |
 | `DoubleSide.h/.cpp` | Doble cara: instrucciones de volteo, comprobación del eje (`checkFlip`), simetría del patrón. | Textos de las instrucciones de volteo. |
 
@@ -190,7 +191,7 @@ escalados pasan a tramos G1 con `arcPoints()`; `lineMap` da la línea original d
 
 | Archivo | Qué hace | Tocar para… |
 |---|---|---|
-| `ProjectModel.h/.cpp` | **Estado del proyecto abierto**: capas (`LayerItem`), placa, colocación, secuencia de operaciones (`OperationItem`), fiduciales, calibración por cara. Emite señales cuando algo cambia (los visores y pestañas se actualizan con ellas). `defaultColor()` = **color por defecto de cada tipo de capa**; también el color de cada tipo de operación. `snapshot()/restore()` para deshacer. | Colores por defecto de capas y operaciones; nuevos datos del proyecto (añadirlos aquí y en `ProjectFile` y `snapshot`). |
+| `ProjectModel.h/.cpp` | **Estado del proyecto abierto** (también el plan de secciones: `sectionPlan()`, `setSectionPlan()`, señal `sectionsChanged`): capas (`LayerItem`), placa, colocación, secuencia de operaciones (`OperationItem`), fiduciales, calibración por cara. Emite señales cuando algo cambia (los visores y pestañas se actualizan con ellas). `defaultColor()` = **color por defecto de cada tipo de capa**; también el color de cada tipo de operación. `snapshot()/restore()` para deshacer. | Colores por defecto de capas y operaciones; nuevos datos del proyecto (añadirlos aquí y en `ProjectFile` y `snapshot`). |
 | `ProjectFile.h/.cpp` | Guardar/abrir **`.adza`** (un ZIP con `project.json` + copia de los archivos importados). | Añadir campos al archivo del proyecto (leer y escribir en las dos funciones). |
 | `ImportService.h/.cpp` | Importar: lee archivos/ZIP, detecta formato, interpreta (núcleo), clasifica y prepara la geometría. Seguro en segundo plano. `ImportMessage` = mensaje que acaba como notificación. | Mensajes de importación; formatos nuevos. |
 | `ArchiveReader.h/.cpp` | Lectura de ZIP (miniz). | — |
@@ -283,6 +284,7 @@ La página se arma en `MainWindow::buildPreparePage`.
 | `test_tools_board.cpp`, `test_machine.cpp` | Herramientas, placa, perfiles. |
 | `test_cam.cpp`, `test_post.cpp` | Operaciones y G-code generado. |
 | `test_sim.cpp`, `test_calib.cpp`, `test_doubleside.cpp` | Simulación, calibración, doble cara. |
+| `test_sections.cpp` | Corte por secciones: trayectorias, reparto, comprobaciones y la placa simulada en 4 secciones. |
 | `test_grbl.cpp`, `test_grbl_link.cpp` | Protocolo, emulador y enlace serie. |
 | `test_app_services.cpp` | Proyecto, guardar/abrir, importar, exportar, deshacer. |
 | `test_ui.cpp` | Interfaz (sin pantalla, `QT_QPA_PLATFORM=offscreen`): cada versión tiene su caso (`"0.9.5: …"`). Buscan los controles por su **`objectName`**: si renombras uno, actualiza la prueba. |

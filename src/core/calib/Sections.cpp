@@ -1,0 +1,360 @@
+// SPDX-License-Identifier: MIT
+#include "Sections.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <sstream>
+
+namespace adza::calib {
+
+namespace {
+constexpr double kEps = 1e-4;   // por debajo de Z0 = dentro del material
+
+std::string fmt(double v, int dec = 1)
+{
+    char b[48];
+    std::snprintf(b, sizeof b, "%.*f", dec, v);
+    std::string s = b;
+    for (char &c : s)
+        if (c == '.')
+            c = ',';
+    return s;
+}
+
+std::string num(double v)
+{
+    return gcode::formatNumber(v, 4);
+}
+
+bool inMaterial(const gcode::Move &m)
+{
+    return std::min(m.from.z, m.to.z) < -kEps;
+}
+
+double segDistance(double px, double py, double ax, double ay, double bx, double by)
+{
+    const double vx = bx - ax, vy = by - ay, L2 = vx * vx + vy * vy;
+    const double t = L2 > 0 ? std::clamp(((px - ax) * vx + (py - ay) * vy) / L2, 0.0, 1.0) : 0.0;
+    return std::hypot(px - (ax + vx * t), py - (ay + vy * t));
+}
+
+/// Palabras G de una línea (sin comentarios), en mayúsculas.
+std::vector<double> gWords(const std::string &line)
+{
+    std::vector<double> out;
+    int paren = 0;
+    std::string s;
+    for (char c : line) {
+        if (c == '(')
+            ++paren;
+        else if (c == ')')
+            paren = std::max(0, paren - 1);
+        else if (c == ';')
+            break;
+        else if (!paren)
+            s.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+    }
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != 'G')
+            continue;
+        size_t j = i + 1;
+        while (j < s.size() && s[j] == ' ')
+            ++j;
+        size_t k = j;
+        while (k < s.size() && (std::isdigit(static_cast<unsigned char>(s[k])) || s[k] == '.'))
+            ++k;
+        if (k > j)
+            out.push_back(std::atof(s.substr(j, k - j).c_str()));
+    }
+    return out;
+}
+
+std::vector<std::string> splitLines(const std::string &text)
+{
+    std::vector<std::string> out;
+    std::string cur;
+    for (char c : text) {
+        if (c == '\n') {
+            if (!cur.empty() && cur.back() == '\r')
+                cur.pop_back();
+            out.push_back(cur);
+            cur.clear();
+        } else {
+            cur.push_back(c);
+        }
+    }
+    if (!cur.empty())
+        out.push_back(cur);
+    return out;
+}
+} // namespace
+
+// ---------------------------------------------------------------------------
+std::vector<Trajectory> splitTrajectories(const gcode::Program &p, int program, int firstId, const std::vector<ToolAt> &tools,
+                                          double defaultDiameter)
+{
+    std::vector<Trajectory> out;
+    auto toolAt = [&](int line) {
+        double d = defaultDiameter;
+        for (const auto &t : tools)
+            if (t.line <= line)
+                d = t.diameter;
+        return d;
+    };
+    const auto &mv = p.moves;
+    for (size_t i = 0; i < mv.size();) {
+        if (!inMaterial(mv[i])) {
+            ++i;
+            continue;
+        }
+        size_t j = i;
+        while (j + 1 < mv.size() && inMaterial(mv[j + 1]))
+            ++j;
+        Trajectory t;
+        t.id = firstId + static_cast<int>(out.size());
+        t.program = program;
+        t.firstMove = i, t.lastMove = j;
+        t.firstLine = mv[i].line, t.lastLine = mv[j].line;
+        t.toolDiameter = toolAt(mv[i].line);
+        t.startX = mv[i].from.x, t.startY = mv[i].from.y;
+        t.spindle = mv[i].spindle, t.spindleDir = mv[i].spindleDir;
+        for (size_t k = i; k <= j; ++k) {
+            if (t.feed <= 0 && mv[k].kind != gcode::MoveKind::Rapid)
+                t.feed = mv[k].feed;
+            t.bounds.extend(geo::Point(mv[k].from.x, mv[k].from.y));
+            t.bounds.extend(geo::Point(mv[k].to.x, mv[k].to.y));
+        }
+        const double r = t.toolDiameter / 2;
+        t.bounds.minX -= r, t.bounds.minY -= r, t.bounds.maxX += r, t.bounds.maxY += r;
+        out.push_back(t);
+        i = j + 1;
+    }
+    return out;
+}
+
+bool destroysFiducial(const Trajectory &t, const gcode::Program &p, const std::vector<geo::Point> &fiducials,
+                      double fiducialDiameter, double margin)
+{
+    const double reach = fiducialDiameter / 2 + t.toolDiameter / 2 + margin;
+    for (const auto &f : fiducials) {
+        if (f.x < t.bounds.minX - reach || f.x > t.bounds.maxX + reach || f.y < t.bounds.minY - reach
+            || f.y > t.bounds.maxY + reach)
+            continue;
+        for (size_t k = t.firstMove; k <= t.lastMove && k < p.moves.size(); ++k) {
+            const auto &m = p.moves[k];
+            if (inMaterial(m) && segDistance(f.x, f.y, m.from.x, m.from.y, m.to.x, m.to.y) < reach)
+                return true;
+        }
+    }
+    return false;
+}
+
+SectionAssignment assignSections(const SectionPlan &plan, const std::vector<Trajectory> &all, const std::vector<char> &hazard)
+{
+    SectionAssignment a;
+    a.owner.assign(all.size(), -1);
+    a.perSection.assign(plan.sections.size(), 0);
+    const int last = static_cast<int>(plan.sections.size()) - 1;
+    for (size_t i = 0; i < all.size(); ++i) {
+        if (i < plan.done.size() && plan.done[i]) {
+            ++a.doneCount;
+            continue;
+        }
+        const bool hz = i < hazard.size() && hazard[i];
+        int k = -1;
+        if (hz) {
+            a.fiducialHazard.push_back(static_cast<int>(i));
+            if (last >= 0 && plan.sections[static_cast<size_t>(last)].contains(all[i].bounds))
+                k = last;   // destruiría un fiducial: cuando ya no hacen falta
+        } else {
+            for (size_t s = 0; s < plan.sections.size() && k < 0; ++s)
+                if (plan.sections[s].contains(all[i].bounds))
+                    k = static_cast<int>(s);
+        }
+        if (k < 0) {
+            a.unplaceable.push_back(static_cast<int>(i));
+            continue;
+        }
+        a.owner[i] = k;
+        ++a.perSection[static_cast<size_t>(k)];
+    }
+    return a;
+}
+
+Diagnostics checkSectionPlan(const SectionPlan &plan, double boardW, double boardH, double travelX, double travelY)
+{
+    Diagnostics d;
+    auto err = [&](const std::string &m) { d.push_back({Severity::Error, 0, m}); };
+    auto warn = [&](const std::string &m) { d.push_back({Severity::Warning, 0, m}); };
+    if (plan.sectionW > travelX + 1e-9 || plan.sectionH > travelY + 1e-9)
+        err("La sección (" + fmt(plan.sectionW) + " × " + fmt(plan.sectionH) + " mm) es mayor que el recorrido de la máquina ("
+            + fmt(travelX) + " × " + fmt(travelY) + " mm, $130/$131)");
+    if (plan.sections.empty())
+        err("No hay ninguna sección: añada al menos una");
+    const double fr = plan.fiducialDiameter / 2;
+    if (plan.fiducials.size() != 3) {
+        err("Hacen falta 3 fiduciales (hay " + std::to_string(plan.fiducials.size()) + ")");
+    } else {
+        for (size_t i = 0; i < 3; ++i) {
+            const auto &f = plan.fiducials[i];
+            if (f.x - fr < 2 || f.y - fr < 2 || f.x + fr > boardW - 2 || f.y + fr > boardH - 2)
+                err("El fiducial " + std::to_string(i + 1) + " está fuera de la placa o a menos de 2 mm del borde");
+        }
+        const auto &a = plan.fiducials[0], &b = plan.fiducials[1], &c = plan.fiducials[2];
+        const double area2 = std::fabs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
+        const double longest = std::max({std::hypot(b.x - a.x, b.y - a.y), std::hypot(c.x - b.x, c.y - b.y),
+                                         std::hypot(a.x - c.x, a.y - c.y)});
+        if (longest < 1e-9 || area2 / longest < 20)
+            err("Los fiduciales están casi alineados (o demasiado juntos): el giro no quedaría bien determinado. "
+                "Sepárelos al menos 20 mm de la recta que une los otros dos");
+        else if (longest < 60)
+            warn("Los fiduciales están a menos de 60 mm entre sí: el giro medido será poco preciso");
+    }
+    // Cada sección, a la vez que los tres fiduciales, cabe en el recorrido
+    for (size_t s = 0; s < plan.sections.size(); ++s) {
+        const auto &sec = plan.sections[s];
+        if (sec.w > travelX + 1e-9 || sec.h > travelY + 1e-9)
+            err("La sección " + std::to_string(s + 1) + " es mayor que el recorrido de la máquina");
+        if (sec.x0 < -1e-9 || sec.y0 < -1e-9 || sec.x0 + sec.w > boardW + 1e-9 || sec.y0 + sec.h > boardH + 1e-9)
+            warn("La sección " + std::to_string(s + 1) + " sale de la placa");
+        if (plan.fiducials.size() != 3)
+            continue;
+        double x0 = sec.x0, y0 = sec.y0, x1 = sec.x0 + sec.w, y1 = sec.y0 + sec.h;
+        for (const auto &f : plan.fiducials)
+            x0 = std::min(x0, f.x - fr), y0 = std::min(y0, f.y - fr), x1 = std::max(x1, f.x + fr), y1 = std::max(y1, f.y + fr);
+        if (x1 - x0 > travelX + 1e-9 || y1 - y0 > travelY + 1e-9)
+            err("Desde la sección " + std::to_string(s + 1) + " no se alcanzan los tres fiduciales: la sección y los "
+                "fiduciales ocupan " + fmt(x1 - x0) + " × " + fmt(y1 - y0) + " mm y el recorrido es " + fmt(travelX) + " × "
+                + fmt(travelY) + " mm. Acerque los fiduciales al centro de la placa o reduzca la sección");
+    }
+    // Primera colocación: la esquina X0 Y0 (bordes) y los fiduciales (se taladran desde ahí)
+    if (plan.fiducials.size() == 3) {
+        double x1 = 0, y1 = 0;
+        for (const auto &f : plan.fiducials)
+            x1 = std::max(x1, f.x + fr), y1 = std::max(y1, f.y + fr);
+        if (x1 > travelX + 1e-9 || y1 > travelY + 1e-9)
+            err("Desde la primera colocación (esquina X0 Y0) no se alcanzan los fiduciales para taladrarlos: ocupan "
+                + fmt(x1) + " × " + fmt(y1) + " mm desde la esquina y el recorrido es " + fmt(travelX) + " × " + fmt(travelY)
+                + " mm");
+    }
+    return d;
+}
+
+Rigid2D nominalPlacement(const Section &s)
+{
+    Rigid2D t;
+    t.tx = -s.x0;
+    t.ty = -s.y0;
+    return t;
+}
+
+SectionProgram sectionProgram(const std::string &text, const gcode::Program &p, const std::vector<Trajectory> &all,
+                              const std::vector<int> &ids, double safeZ)
+{
+    SectionProgram sp;
+    const auto lines = splitLines(text);
+    // Solo mm y absoluto: las líneas se copian tal cual y las de ir y volver se escriben en mm
+    for (size_t i = 0; i < lines.size(); ++i)
+        for (double g : gWords(lines[i])) {
+            if (std::fabs(g - 20) < 1e-6)
+                sp.diagnostics.push_back({Severity::Error, static_cast<int>(i + 1),
+                                          "El corte por secciones necesita el programa en mm (G21), no en pulgadas (G20)"});
+            if (std::fabs(g - 91) < 1e-6)
+                sp.diagnostics.push_back({Severity::Error, static_cast<int>(i + 1),
+                                          "El corte por secciones necesita coordenadas absolutas (G90), no incrementales (G91)"});
+        }
+    if (hasErrors(sp.diagnostics))
+        return sp;
+    std::ostringstream o;
+    int n = 0;
+    auto emit = [&](const std::string &l, int traj) {
+        o << l << '\n';
+        sp.lineTrajectory.push_back(traj);
+        ++n;
+    };
+    // Plano de los arcos vigente en cada línea (G17/G18/G19)
+    std::vector<int> plane(lines.size() + 1, 17);
+    int cur = 17;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        for (double g : gWords(lines[i]))
+            for (int pl : {17, 18, 19})
+                if (std::fabs(g - pl) < 1e-6)
+                    cur = pl;
+        plane[i + 1] = cur;
+    }
+    emit("(Adza: seccion con " + std::to_string(ids.size()) + " trayectorias)", -1);
+    emit("G21 G90 G94 G17", -1);
+    int curPlane = 17, curDir = 0;
+    double curS = -1, curTool = -1;
+    for (int id : ids) {
+        if (id < 0 || id >= static_cast<int>(all.size()))
+            continue;
+        const Trajectory &t = all[static_cast<size_t>(id)];
+        emit("G0 Z" + num(safeZ), -1);
+        if (curTool >= 0 && std::fabs(curTool - t.toolDiameter) > 1e-6)
+            emit("M5 M0 (cambio de herramienta: fresa de " + num(t.toolDiameter) + " mm)", -1), curDir = 0;
+        curTool = t.toolDiameter;
+        if (t.spindleDir != curDir || std::fabs(t.spindle - curS) > 1e-9) {
+            emit(t.spindleDir == 0 ? std::string("M5") : (t.spindleDir == 4 ? "M4 S" : "M3 S") + num(t.spindle), -1);
+            curDir = t.spindleDir, curS = t.spindle;
+        }
+        emit("G0 X" + num(t.startX) + " Y" + num(t.startY), t.id);
+        const double above = std::max(p.moves[t.firstMove].from.z, 0.5);
+        if (above < safeZ - 1e-9)
+            emit("G0 Z" + num(above), t.id);
+        const int pl = t.firstLine >= 1 && t.firstLine <= static_cast<int>(lines.size()) ? plane[static_cast<size_t>(t.firstLine - 1)]
+                                                                                          : 17;
+        if (pl != curPlane)
+            emit("G" + std::to_string(pl), t.id), curPlane = pl;
+        if (t.feed > 0)
+            emit("F" + num(t.feed), t.id);
+        for (int l = t.firstLine; l <= t.lastLine && l <= static_cast<int>(lines.size()); ++l)
+            emit(lines[static_cast<size_t>(l - 1)], t.id);
+        curPlane = plane[static_cast<size_t>(std::min<int>(t.lastLine, static_cast<int>(lines.size())))];
+    }
+    emit("G0 Z" + num(safeZ), -1);
+    emit("M5", -1);
+    emit("M30", -1);
+    sp.text = o.str();
+    (void)n;
+    return sp;
+}
+
+std::vector<int> trajectoriesConfirmed(const SectionProgram &sp, const std::vector<char> &confirmed)
+{
+    std::vector<int> ids;
+    std::vector<int> state;   // por trayectoria: 1 = todas sus líneas confirmadas, 0 = alguna no
+    int maxId = -1;
+    for (int t : sp.lineTrajectory)
+        maxId = std::max(maxId, t);
+    state.assign(static_cast<size_t>(maxId + 1), -1);
+    for (size_t i = 0; i < sp.lineTrajectory.size(); ++i) {
+        const int t = sp.lineTrajectory[i];
+        if (t < 0)
+            continue;
+        const bool ok = i < confirmed.size() && confirmed[i];
+        auto &s = state[static_cast<size_t>(t)];
+        s = (s == -1 ? 1 : s) && ok ? 1 : 0;
+    }
+    for (size_t t = 0; t < state.size(); ++t)
+        if (state[t] == 1)
+            ids.push_back(static_cast<int>(t));
+    return ids;
+}
+
+std::string programsKey(const std::vector<std::string> &texts)
+{
+    unsigned long long h = 1469598103934665603ULL;
+    for (const auto &t : texts) {
+        for (unsigned char c : t)
+            h = (h ^ c) * 1099511628211ULL;
+        h = (h ^ 0xff) * 1099511628211ULL;
+    }
+    char b[24];
+    std::snprintf(b, sizeof b, "%016llx", h);
+    return b;
+}
+
+} // namespace adza::calib

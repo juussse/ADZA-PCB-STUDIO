@@ -23,6 +23,7 @@ add_library(adza_core STATIC
     sim/VirtualCnc.h               sim/VirtualCnc.cpp
     calib/Calibration.h            calib/Calibration.cpp
     calib/ProbeRoutines.h          calib/ProbeRoutines.cpp
+    calib/Sections.h               calib/Sections.cpp
     calib/GcodeCorrector.h         calib/GcodeCorrector.cpp
     calib/DoubleSide.h             calib/DoubleSide.cpp
     grbl/GrblProtocol.h            grbl/GrblProtocol.cpp

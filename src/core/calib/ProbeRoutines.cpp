@@ -458,7 +458,8 @@ HoleRun probeHoleCenter(RoutineContext &ctx, const HoleParams &p)
                        "Pasada " + std::to_string(pass + 1) + ", contacto " + std::to_string(k + 1));
             const double a = (90 + 120 * k) * kPi / 180;
             const double ux = std::cos(a), uy = std::sin(a);
-            c = P.probe(ux, uy, 0, p.diameter / 2 - rEff + 1.0, hit);
+            // La bola puede haber bajado hasta a R − r del centro: la pared puede estar a 2R − r − rEff
+            c = P.probe(ux, uy, 0, (pass == 0 ? p.diameter - rb : p.diameter / 2) - rEff + 1.0, hit);
             if (c < 0)
                 return r;
             if (c == 0) {

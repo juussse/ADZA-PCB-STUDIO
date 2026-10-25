@@ -195,6 +195,9 @@ public:
     void defineFiducials(const board::FiducialSet &f);
     /// Mediciones de una cara (mapa de alturas, fiduciales, bordes).
     void setSideCalibration(board::MachiningSide side, const calib::SideCalibration &c);
+    /// Corte por secciones (modo estándar): plan, fiduciales, mediciones y trayectorias hechas.
+    const calib::SectionPlan &sectionPlan() const { return calib_.sections; }
+    void setSectionPlan(const calib::SectionPlan &p);
     /// Qué correcciones se aplican al G-code (pestaña CNC).
     void setCorrectionSettings(const calib::CorrectionSettings &s);
 
@@ -226,6 +229,7 @@ signals:
     void materialChanged();
     void gcodeChanged();
     void jobTransformChanged();
+    void sectionsChanged();
     void modifiedChanged(bool modified);
     /// Proyecto nuevo o abierto (el historial de deshacer empieza de cero).
     void documentReset();
