@@ -15,7 +15,9 @@
 #include "machine/MachineProfile.h"
 
 #include <algorithm>
+#include <QMetaObject>
 #include <QPointF>
+#include <QPolygonF>
 #include <QStringList>
 #include <QWidget>
 
@@ -26,6 +28,7 @@ class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
 class QPainter;
+class QPlainTextEdit;
 class QPushButton;
 class QSpinBox;
 class QTableWidget;
@@ -140,6 +143,25 @@ public:
     QString lastLog() const;
     QString lastResult() const;
 
+    /// Lo que hizo la sonda en la última rutina, para dibujarlo: el rastro (trabajo, mm) y los
+    /// puntos previstos (rojo), medidos (verde) y fallidos (naranja).
+    struct ProbeTrace {
+        struct Point {
+            double x = 0, y = 0;
+            calib::PointState state = calib::PointState::Pending;
+        };
+        std::vector<Point> points;
+        QPolygonF trail;
+        bool active = false;   ///< la rutina está en marcha
+        bool failed = false;
+        QPointF failAt;
+    };
+    const ProbeTrace &probeTrace() const { return trace_; }
+    /// Registro en vivo de la última rutina: cada paso con su orden y la respuesta de GRBL.
+    QString routineLog() const;
+    /// Retirada del canto mínima en los bordes: radio de la sonda + desviación esperada + 2 mm.
+    double edgeRetreatNeeded() const;
+
 signals:
     /// Órdenes y respuestas de la última rutina (para la consola).
     void logText(const QString &text);
@@ -151,6 +173,8 @@ signals:
     void reviewRequested();
     /// «Definir posiciones en Operaciones»: abrir la operación «Agujeros fiduciales».
     void editFiducialsRequested();
+    /// Una rutina falló aquí (trabajo): la vista se queda en ese punto.
+    void failureAt(double x, double y, double z);
 
 private:
 
@@ -228,6 +252,17 @@ private:
     QSpinBox *ePts_;
     QCheckBox *eAll_ = nullptr;
     QLabel *eInfo_;
+    QDoubleSpinBox *eAngle_ = nullptr;
+    QLabel *eRetreatInfo_ = nullptr;
+    void updateRetreatInfo();
+    // Rastro y registro de la rutina en curso
+    QPlainTextEdit *routineLog_ = nullptr;
+    ProbeTrace trace_;
+    QMetaObject::Connection traceConn_;
+    /// Empieza el rastro (lo llama context(), justo antes de cada rutina) y lo cierra (report()).
+    void beginTrace();
+    void endTrace(bool ok);
+    void appendRoutineLog(const QString &line);
 };
 
 } // namespace adza::app

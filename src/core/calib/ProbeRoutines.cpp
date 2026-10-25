@@ -50,15 +50,30 @@ public:
     bool failed() const { return failed_; }
     bool fail(const std::string &m)
     {
-        if (!failed_)
-            r_.diagnostics.push_back({Severity::Error, 0, m});
+        if (!failed_) {
+            r_.diagnostics.push_back({Severity::Error, 0, where_.empty() ? m : where_ + ": " + m});
+            if (c_.point && failIndex_ >= 0)
+                c_.point(failIndex_, PointState::Failed, pos_.x, pos_.y);
+        }
         failed_ = true;
         return false;
+    }
+    /// Paso en curso (prefijo de los errores) y punto al que se atribuye un fallo.
+    void setWhere(const std::string &w, int pointIndex)
+    {
+        where_ = w;
+        failIndex_ = pointIndex;
+    }
+    void point(int index, PointState s, double x, double y)
+    {
+        if (c_.point)
+            c_.point(index, s, x, y);
     }
     void warn(const std::string &m) { r_.diagnostics.push_back({Severity::Warning, 0, m}); }
     void info(const std::string &m) { r_.diagnostics.push_back({Severity::Info, 0, m}); }
     void progress(double f, const std::string &m)
     {
+        step_ = m;
         if (c_.progress)
             c_.progress(f, m);
     }
@@ -74,6 +89,8 @@ public:
         GrblReply rep = c_.io->send(l);
         r_.log.push_back("> " + l);
         r_.log.push_back("< " + rep.text);
+        if (c_.command)
+            c_.command(step_, l, rep.text, rep.ok);
         if (out)
             *out = rep;
         if (!rep.ok)
@@ -156,6 +173,26 @@ public:
         return 1;
     }
 
+    /// Movimiento vigilado (G38.3 a la velocidad de búsqueda): se detiene si toca algo. 1 =
+    /// tocó (queda ahí), 0 = llegó sin tocar, -1 = error. Para bajar junto al material o
+    /// moverse a su lado: nunca con G0.
+    int guarded(double dx, double dy, double dz)
+    {
+        if (std::fabs(dx) + std::fabs(dy) + std::fabs(dz) < 1e-6)
+            return 0;
+        GrblReply rep;
+        if (!cmd("G91") || !cmd("G38.3" + axes(dx, dy, dz) + " F" + n4(c_.probe.seekFeed), &rep))
+            return -1;
+        if (!rep.probed) {
+            fail("La respuesta de la sonda no trae la posición [PRB]");
+            return -1;
+        }
+        pos_ = {rep.x, rep.y, rep.z};
+        if (!cmd("G90"))
+            return -1;
+        return rep.contact ? 1 : 0;
+    }
+
     /// Posición tras la última orden (trabajo); se fija con un movimiento absoluto.
     const P3 &position() const { return pos_; }
 
@@ -166,6 +203,8 @@ private:
     double retract_;
     P3 pos_;
     bool kxy_ = false, kz_ = false;
+    std::string step_, where_;
+    int failIndex_ = -1;
 };
 } // namespace
 
@@ -261,6 +300,9 @@ HeightMapRun probeHeightMap(RoutineContext &ctx, const HeightMapParams &p)
         zref = 0;
         r.zeroSet = true;
     }
+    for (int j = 0; j < p.ny; ++j)
+        for (int i = 0; i < p.nx; ++i)
+            P.point(j * p.nx + i, PointState::Pending, g.x0 + i * g.dx, g.y0 + j * g.dy);
     double maxSeen = zref;
     int done = 0;
     for (int j = 0; j < p.ny; ++j) {
@@ -268,6 +310,9 @@ HeightMapRun probeHeightMap(RoutineContext &ctx, const HeightMapParams &p)
             const int i = (j % 2 == 0) ? k : p.nx - 1 - k;   // en zigzag
             const double x = g.x0 + i * g.dx, y = g.y0 + j * g.dy;
             P.progress(double(done) / total, "Punto " + std::to_string(done + 1) + " de " + std::to_string(total));
+            P.setWhere("Mapa de alturas, punto " + std::to_string(done + 1) + " de " + std::to_string(total) + " (X "
+                           + fmt(x, 2) + ", Y " + fmt(y, 2) + ")",
+                       j * p.nx + i);
             const double travel = maxSeen + p.clearance;
             if (!P.moveZ(travel) || !P.moveXY(x, y))
                 return r;
@@ -279,13 +324,16 @@ HeightMapRun probeHeightMap(RoutineContext &ctx, const HeightMapParams &p)
                 g.z[idx] = hit.z;
                 g.valid[idx] = 1;
                 maxSeen = std::max(maxSeen, hit.z);
+                P.point(static_cast<int>(idx), PointState::Measured, x, y);
             } else {
                 g.z[idx] = zref;
                 P.warn("Sin contacto en X " + fmt(x, 2) + ", Y " + fmt(y, 2) + " (¿agujero, borde o cobre retirado?)");
+                P.point(static_cast<int>(idx), PointState::Failed, x, y);
             }
             ++done;
         }
     }
+    P.setWhere("", -1);
     if (!P.moveZ(maxSeen + p.clearance))
         return r;
     g.fillInvalid();
@@ -328,6 +376,8 @@ HoleRun probeHoleCenter(RoutineContext &ctx, const HoleParams &p)
     const double tl = std::hypot(p.towardX, p.towardY);
     const double tx = tl > 1e-9 ? p.towardX / tl : 1, ty = tl > 1e-9 ? p.towardY / tl : 0;
 
+    P.point(0, PointState::Pending, p.x, p.y);
+    P.setWhere("Fiducial en X " + fmt(p.x, 2) + ", Y " + fmt(p.y, 2), 0);
     // 1) Superficie junto al agujero (la sonda 3D no tiene el cero de la fresa)
     P.progress(0, "Superficie junto al agujero");
     const double sx = p.x + tx * (p.diameter / 2 + rb + 1.5), sy = p.y + ty * (p.diameter / 2 + rb + 1.5);
@@ -415,6 +465,7 @@ HoleRun probeHoleCenter(RoutineContext &ctx, const HoleParams &p)
     if (!P.moveZ(travel))
         return r;
     r.cx = cx, r.cy = cy;
+    P.point(0, PointState::Measured, cx, cy);
     if (std::fabs(r.diameter - p.diameter) > 0.2)
         P.warn("El agujero mide Ø " + fmt(r.diameter) + " mm (nominal " + fmt(p.diameter, 2)
                + "): revise la broca o el diámetro de la bola en el perfil");
@@ -427,6 +478,19 @@ HoleRun probeHoleCenter(RoutineContext &ctx, const HoleParams &p)
 }
 
 // ---------------------------------------------------------------------------
+double edgeExpectedDeviation(const EdgeSettings &s)
+{
+    // Entre el primer punto de un borde y el último (el borde más largo manda)
+    const double cc = std::max(0.0, s.cornerClearance);
+    const double span = std::max({0.0, s.width - 2 * cc, s.height - 2 * cc});
+    return span * std::tan(std::clamp(s.maxAngleDeg, 0.0, 10.0) * kPi / 180);
+}
+
+double edgeRequiredRetreat(const EdgeSettings &s, double toolRadius)
+{
+    return std::max(0.0, toolRadius) + edgeExpectedDeviation(s) + 2.0;
+}
+
 EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
 {
     EdgeRun r;
@@ -453,10 +517,34 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
         P.fail("La bola es demasiado grande para el espesor de la placa");
         return r;
     }
+    // Los puntos que no vuelven a buscar el canto bajan a la misma distancia que el primero: si
+    // la pieza está girada, el canto se acerca a lo largo del borde. La distancia de salida debe
+    // cubrir el radio de lo que va montado + esa desviación + 2 mm (antes, con 1 mm, la bola caía
+    // sobre el material en bordes largos)
+    const double deviation = edgeExpectedDeviation(s);
+    const double need = edgeRequiredRetreat(s, rb);
+    if (s.retreat > 0 && s.retreat + 1e-9 < need) {
+        P.fail("La retirada del canto (distancia de salida) es de " + fmt(s.retreat, 2) + " mm y hacen falta al menos "
+               + fmt(need, 2) + " mm: radio de la sonda " + fmt(rb, 2) + " + desviación esperada del canto " + fmt(deviation, 2)
+               + " (giro de hasta " + fmt(s.maxAngleDeg, 1) + "°) + 2 mm");
+        return r;
+    }
     const int n = std::clamp(s.pointsPerEdge, 2, 6);
     const double step = std::clamp(s.step, 0.2, 5.0);
     const double inset = std::max(s.inset, rb + 1.0);
     const double x0 = s.cornerX, y0 = s.cornerY, W = s.width, H = s.height;
+    const int edges = s.allEdges ? 4 : 2;
+    auto at = [&](double a, double b, int k) { return n > 1 ? a + (b - a) * k / (n - 1) : (a + b) / 2; };
+    const double xa = x0 + cc, xb = x0 + W - cc, ya = y0 + cc, yb = y0 + H - cc;
+    // Puntos previstos (pendientes) sobre el canto nominal
+    for (int k = 0; k < n; ++k) {
+        P.point(k, PointState::Pending, at(xa, xb, k), y0 + H);
+        P.point(n + k, PointState::Pending, x0 + W, at(ya, yb, k));
+        if (s.allEdges) {
+            P.point(2 * n + k, PointState::Pending, at(xb, xa, k), y0);
+            P.point(3 * n + k, PointState::Pending, x0, at(ya, yb, k));
+        }
+    }
 
     P.progress(0, "Superficie de la placa");
     // La superficie se mide en el centro de la placa (lejos de las sujeciones)
@@ -477,13 +565,17 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
     // avanzando hacia fuera hasta que ya no hay placa. Después la sonda se aleja del
     // canto (`retreat`) antes de medir de lado: así no empieza ya en contacto. Los
     // puntos siguientes del mismo borde no vuelven a buscarlo: se alejan, se desplazan
-    // a su coordenada y miden de lado a la misma distancia del canto.
-    int doneCount = 0;
+    // a su coordenada y miden de lado a la misma distancia del canto. Junto al material
+    // nunca se baja ni se avanza con G0: siempre con G38.3, que se detiene si toca.
     double edgeZ = zs;                  // superficie junto al borde
     geo::Point edgeOut{};               // posición exterior, a «retreat» del canto
-    const double retreat = std::max(0.0, s.retreat);
+    const double retreat = s.retreat > 0 ? s.retreat : need;
     constexpr double kApproach = 1.0;   // altura sobre la superficie desde la que se baja a buscar el canto
-    auto edgePoint = [&](double ax, double ay, double ox, double oy, bool located, geo::Point &out) -> bool {
+    auto depthText = [&](double z) { return fmt(std::max(0.0, zs - z), 2) + " mm bajo la superficie"; };
+    auto edgePoint = [&](const std::string &edge, int index, int k, double ax, double ay, double ox, double oy,
+                         bool located, geo::Point &out) -> bool {
+        const std::string tag = edge + ", punto " + std::to_string(k + 1) + " de " + std::to_string(n);
+        P.setWhere(tag, index);
         if (!P.moveZ(travel))
             return false;
         geo::Point spot;
@@ -523,49 +615,63 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
                 if (cc == 0)
                     break;              // fuera de la placa, ya junto al canto
             }
-            // Se aleja del canto antes de medir de lado
+            // Se aleja del canto antes de medir de lado (vigilado: a esta altura hay sujeciones)
             spot = {px + ox * retreat, py + oy * retreat};
             edgeZ = zc;
             edgeOut = spot;
-            if (!P.moveXY(spot.x, spot.y))
+            const int g = P.guarded(spot.x - P.position().x, spot.y - P.position().y, 0);
+            if (g < 0)
                 return false;
+            if (g == 1) {
+                P.guarded(0, 0, travel - P.position().z);
+                return P.fail("la sonda tocó algo al alejarse del canto en X " + fmt(P.position().x, 2) + ", Y "
+                              + fmt(P.position().y, 2) + " (" + depthText(zc + tip) + "): ¿una sujeción?");
+            }
         } else {
             // El borde ya está localizado: se aleja y se desplaza a la coordenada de este punto
             spot = {ox == 0 ? ax : edgeOut.x, oy == 0 ? ay : edgeOut.y};
             if (!P.moveXY(spot.x, spot.y))
                 return false;
         }
-        // De lado, la bola va a la profundidad de la punta (por debajo de la superficie)
-        if (!P.moveZ(zc + tip))
+        // De lado, la bola va a la profundidad de la punta (por debajo de la superficie). Se baja
+        // con G38.3 a la velocidad de búsqueda: si encuentra material debajo, el canto está más
+        // fuera de lo previsto y se detiene sin chocar
+        const int g = P.guarded(0, 0, (zc + tip) - P.position().z);
+        if (g < 0)
             return false;
-        int cc = P.probe(-ox, -oy, 0, retreat + step + rb + 2.0, hit);
+        if (g == 1) {
+            const P3 at = P.position();
+            P.moveZ(travel);
+            return P.fail("la sonda tocó material al bajar junto al canto en X " + fmt(at.x, 2) + ", Y " + fmt(at.y, 2)
+                          + " (se detuvo a " + depthText(at.z) + "; iba a " + depthText(zc + tip)
+                          + "): el canto está más fuera de lo previsto. Aumente la retirada del canto o el giro máximo "
+                            "esperado, o revise la colocación de la pieza");
+        }
+        int cc = P.probe(-ox, -oy, 0, retreat + deviation + step + rb + 2.0, hit);
         if (cc < 0)
             return false;
         if (cc == 0) {
             P.moveZ(travel);
-            return P.fail("No se tocó el canto de la placa en X " + fmt(spot.x, 2) + ", Y " + fmt(spot.y, 2));
+            return P.fail("No se tocó el canto de la placa en X " + fmt(spot.x, 2) + ", Y " + fmt(spot.y, 2) + " ("
+                          + depthText(zc + tip) + ")");
         }
         out = {hit.x - ox * rEff, hit.y - oy * rEff};
-        ++doneCount;
+        P.point(index, PointState::Measured, out.x, out.y);
         return P.moveZ(travel);
     };
     std::vector<geo::Point> top, right, bottom, left;
-    auto at = [&](double a, double b, int k) { return n > 1 ? a + (b - a) * k / (n - 1) : (a + b) / 2; };
-    const int edges = s.allEdges ? 4 : 2;
     auto frac = [&](int edge, int k) { return 0.05 + 0.9 * (edge + double(k) / n) / edges; };
-    const double xa = x0 + cc, xb = x0 + W - cc;
     for (int k = 0; k < n; ++k) {
         P.progress(frac(0, k), "Borde superior: punto " + std::to_string(k + 1) + " de " + std::to_string(n));
         geo::Point e;
-        if (!edgePoint(at(xa, xb, k), y0 + H - inset, 0, 1, k > 0, e))
+        if (!edgePoint("Borde superior", k, k, at(xa, xb, k), y0 + H - inset, 0, 1, k > 0, e))
             return r;
         top.push_back(e);
     }
-    const double ya = y0 + cc, yb = y0 + H - cc;
     for (int k = 0; k < n; ++k) {
         P.progress(frac(1, k), "Borde derecho: punto " + std::to_string(k + 1) + " de " + std::to_string(n));
         geo::Point e;
-        if (!edgePoint(x0 + W - inset, at(ya, yb, k), 1, 0, k > 0, e))
+        if (!edgePoint("Borde derecho", n + k, k, x0 + W - inset, at(ya, yb, k), 1, 0, k > 0, e))
             return r;
         right.push_back(e);
     }
@@ -574,18 +680,19 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
         for (int k = 0; k < n; ++k) {
             P.progress(frac(2, k), "Borde inferior: punto " + std::to_string(k + 1) + " de " + std::to_string(n));
             geo::Point e;
-            if (!edgePoint(at(xb, xa, k), y0 + inset, 0, -1, k > 0, e))
+            if (!edgePoint("Borde inferior", 2 * n + k, k, at(xb, xa, k), y0 + inset, 0, -1, k > 0, e))
                 return r;
             bottom.push_back(e);
         }
         for (int k = 0; k < n; ++k) {
             P.progress(frac(3, k), "Borde izquierdo: punto " + std::to_string(k + 1) + " de " + std::to_string(n));
             geo::Point e;
-            if (!edgePoint(x0 + inset, at(ya, yb, k), -1, 0, k > 0, e))
+            if (!edgePoint("Borde izquierdo", 3 * n + k, k, x0 + inset, at(ya, yb, k), -1, 0, k > 0, e))
                 return r;
             left.push_back(e);
         }
     }
+    P.setWhere("", -1);
     std::string err;
     r.edges = solveEdges(top, right, bottom, left, W, H, &err);
     if (!r.edges.measured) {
@@ -599,6 +706,9 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
            + fmt(r.edges.corner.y) + ", centro X " + fmt(r.edges.center.x) + ", Y " + fmt(r.edges.center.y));
     if (std::fabs(r.edges.squarenessDeg) > 0.3)
         P.warn("Los bordes no son perpendiculares (" + fmt(90 + r.edges.squarenessDeg, 2) + "°)");
+    if (std::fabs(r.edges.angleDeg) > s.maxAngleDeg)
+        P.warn("La pieza está girada " + fmt(r.edges.angleDeg, 2) + "°, más que el giro máximo esperado ("
+               + fmt(s.maxAngleDeg, 1) + "°): suba ese valor antes de volver a medir");
     const double worstRms = std::max({r.edges.rmsTop, r.edges.rmsRight, r.edges.rmsBottom, r.edges.rmsLeft});
     if (worstRms > 0.05)
         P.warn("Los puntos de un borde no están alineados (desviación " + fmt(worstRms)

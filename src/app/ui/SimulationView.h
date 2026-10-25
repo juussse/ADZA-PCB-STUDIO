@@ -116,6 +116,11 @@ public:
         overlay_ = std::move(o);
         update();
     }
+    /// Centra la vista en un punto (trabajo, mm) sin cambiar la escala: en planta lo lleva al
+    /// centro y en 3D la cámara lo mira (p. ej. el punto donde falló una medición).
+    void centerOn(double x, double y, double z);
+    /// Dónde se dibuja en la vista un punto de trabajo (pruebas).
+    bool toScreen(double x, double y, double z, QPointF &out) const { return map(cam::Point3{x, y, z}, out); }
     /// Planta centrada en la herramienta a esta escala (px/mm); 0 = vista normal.
     void setToolZoom(double pxPerMm);
     double toolZoom() const { return toolZoom_; }

@@ -558,12 +558,12 @@ TEST_CASE("0.9.6: bordes: el segundo punto de un borde no vuelve a buscar el can
     const auto r4 = calib::probeEdges(ctx, four);
     INFO(firstMessage(r4.diagnostics));
     REQUIRE(r4.ok);
-    // Cada punto extra (2 en el borde superior y 2 en el derecho) solo hace una medición
-    // lateral (un G38.3); buscar el canto de nuevo costaría varias bajadas más.
-    CHECK(count(r4.log, "G38.3") - count(r2.log, "G38.3") == 4);
+    // Cada punto extra (2 en el borde superior y 2 en el derecho) solo baja vigilado junto al
+    // canto y mide de lado (dos G38.3); buscar el canto de nuevo costaría varias bajadas más.
+    CHECK(count(r4.log, "G38.3") - count(r2.log, "G38.3") == 8);
     // La medición con la retirada y la subida configuradas también funciona
     calib::EdgeSettings tuned = four;
-    tuned.retreat = 2.0;
+    tuned.retreat = 5.0;   // ≥ radio 1 + desviación 1,22 (70 mm a 1°) + 2
     tuned.retract = 0.5;
     const auto rt = calib::probeEdges(ctx, tuned);
     INFO(firstMessage(rt.diagnostics));
@@ -680,4 +680,110 @@ TEST_CASE("0.9.10: alineación del láser con los bordes inferior e izquierdo")
     CHECK(cl.description.find("laser") != std::string::npos);
     CHECK_FALSE(calib::correctionsFor(pc, board::MachiningSide::Top, false).align);   // la general no está medida
     CHECK_FALSE(calib::correctionsFor(pc, board::MachiningSide::Bottom, true).align);
+}
+
+namespace {
+/// La pieza del error del usuario: material de 300 × 200 × 18 mm en la máquina simulada,
+/// desplazado y girado 0,5° como en `CalibrationPage::resetSimulatedBoard()`.
+sim::VirtualCnc largeStock(double angleDeg = 0.5)
+{
+    sim::VirtualWorld w;
+    w.width = 300, w.height = 200, w.thickness = 18;
+    const double wx = 40, wy = 30, wz = -50 + 0.04;
+    w.cornerX = wx + 0.6, w.cornerY = wy - 0.45, w.angleDeg = angleDeg, w.surfaceZ = -50;
+    w.tiltX = 0.0007, w.tiltY = -0.0004, w.waveAmplitude = 0.025, w.wavePeriod = 45;
+    w.copperOnTop = false;   // madera
+    sim::VirtualCnc m(w);
+    m.setWorkOffset(wx, wy, wz);
+    m.setMachinePosition(wx + 5, wy + 5, wz + 10);
+    const auto probe = machine::default3DProbe();
+    m.setTool(sim::VirtualProbe::Ball3D, probe.tipDiameter / 2, probe.zOffset + 0.37);
+    return m;
+}
+
+/// ¿Alguna orden baja con G0 por debajo de la superficie (Z de trabajo < −0,05)?
+bool rapidBelowSurface(const std::vector<std::string> &log)
+{
+    for (const auto &l : log) {
+        if (l.rfind("> G90 G0 Z", 0) != 0)
+            continue;
+        if (std::stod(l.substr(10)) < -0.05)
+            return true;
+    }
+    return false;
+}
+} // namespace
+
+TEST_CASE("0.10.8: bordes de un material grande y girado: sin choque, bajadas con G38.3 y distancia de salida exigida")
+{
+    // Antes: «G90 G0 Z-9.256» en el tercer punto del borde superior → error:choque. Los puntos que
+    // no buscan el canto bajaban con G0 a la distancia del primero (1 mm) y, con 0,5° de giro en
+    // 270 mm, el canto se acercaba 2,4 mm
+    auto probe = machine::default3DProbe();
+    {
+        auto m = largeStock();
+        calib::VirtualCncIO io(m);
+        auto ctx = context(io, probe);
+        ctx.boardThickness = 18;
+        std::vector<std::pair<int, calib::PointState>> events;
+        ctx.point = [&](int i, calib::PointState st, double, double) { events.push_back({i, st}); };
+        int commands = 0;
+        ctx.command = [&](const std::string &, const std::string &, const std::string &, bool) { ++commands; };
+        calib::EdgeSettings s;
+        s.width = 300, s.height = 200;   // retirada automática
+        CHECK(calib::edgeRequiredRetreat(s, 1.0) == doctest::Approx(1 + 270 * std::tan(kPi / 180) + 2));
+        const auto r = calib::probeEdges(ctx, s);
+        INFO(firstMessage(r.diagnostics));
+        REQUIRE(r.ok);
+        CHECK(r.edges.angleDeg == doctest::Approx(0.5).epsilon(0.02));
+        CHECK_FALSE(m.alarm());
+        CHECK_FALSE(rapidBelowSurface(r.log));
+        CHECK(commands == static_cast<int>(r.log.size() / 2));
+        // 6 puntos previstos (pendientes) y los 6 medidos
+        int pending = 0, measured = 0;
+        for (const auto &e : events)
+            (e.second == calib::PointState::Pending ? pending : measured) += e.second != calib::PointState::Failed;
+        CHECK(pending == 6);
+        CHECK(measured == 6);
+    }
+    // Retirada puesta a mano por debajo del mínimo: no empieza (ni se mueve) y dice cuánto hace falta
+    {
+        auto m = largeStock();
+        calib::VirtualCncIO io(m);
+        auto ctx = context(io, probe);
+        ctx.boardThickness = 18;
+        calib::EdgeSettings s;
+        s.width = 300, s.height = 200, s.retreat = 1.0;
+        const auto r = calib::probeEdges(ctx, s);
+        CHECK_FALSE(r.ok);
+        CHECK(r.log.empty());
+        CHECK(firstMessage(r.diagnostics).find("hacen falta al menos 7,71 mm") != std::string::npos);
+    }
+    // Pieza más girada de lo esperado (3° con 1° previsto): la bajada vigilada toca el material,
+    // se detiene sin choque y el mensaje dice el borde, el punto, X/Y y la profundidad
+    {
+        auto m = largeStock(3.0);
+        calib::VirtualCncIO io(m);
+        auto ctx = context(io, probe);
+        ctx.boardThickness = 18;
+        int failedIndex = -1;
+        ctx.point = [&](int i, calib::PointState st, double, double) {
+            if (st == calib::PointState::Failed)
+                failedIndex = i;
+        };
+        calib::EdgeSettings s;
+        s.width = 300, s.height = 200;
+        const auto r = calib::probeEdges(ctx, s);
+        CHECK_FALSE(r.ok);
+        CHECK_FALSE(m.alarm());
+        const std::string msg = firstMessage(r.diagnostics);
+        INFO(msg);
+        CHECK(msg.find("Borde superior, punto ") != std::string::npos);
+        CHECK(msg.find("tocó material al bajar") != std::string::npos);
+        CHECK(msg.find("bajo la superficie") != std::string::npos);
+        CHECK(msg.find("X ") != std::string::npos);
+        CHECK(msg.find("choque") == std::string::npos);
+        CHECK(failedIndex >= 1);
+        CHECK_FALSE(rapidBelowSurface(r.log));
+    }
 }

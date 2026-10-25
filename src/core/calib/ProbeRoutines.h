@@ -51,6 +51,10 @@ private:
     sim::VirtualCnc &cnc_;
 };
 
+/// Estado de un punto de una rutina (para dibujarlo: pendiente en rojo, medido en verde,
+/// fallido en naranja).
+enum class PointState { Pending, Measured, Failed };
+
 struct RoutineContext {
     GrblIO *io = nullptr;
     machine::ProbeConfig probe;
@@ -59,6 +63,11 @@ struct RoutineContext {
     double startZ = 10;
     std::function<void(double fraction, const std::string &message)> progress;
     std::function<bool()> cancelled;
+    /// Puntos de la rutina (trabajo): al empezar, todos los previstos como pendientes; después,
+    /// cada uno medido (en su posición medida) o fallido (donde falló). Opcional.
+    std::function<void(int index, PointState state, double x, double y)> point;
+    /// Cada orden enviada con su respuesta y el paso en que se envió (registro en vivo). Opcional.
+    std::function<void(const std::string &step, const std::string &line, const std::string &reply, bool ok)> command;
 };
 
 struct RoutineResult {
@@ -113,6 +122,14 @@ struct EdgeRun : RoutineResult {
     EdgeResult edges;
 };
 EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s);
+
+/// Desviación máxima esperada del canto a lo largo de los puntos de un borde (mm): la
+/// separación entre el primero y el último por la tangente del giro máximo esperado.
+double edgeExpectedDeviation(const EdgeSettings &s);
+/// Retirada del canto mínima (la «distancia de salida» a la que se baja junto al borde) para
+/// que, en los puntos que no vuelven a buscar el canto, la sonda o la herramienta montada no
+/// caiga sobre el material: su radio + la desviación esperada + 2 mm.
+double edgeRequiredRetreat(const EdgeSettings &s, double toolRadius);
 
 /// Profundidad de la punta (bajo la superficie) para tocar una pared vertical
 /// con la bola sin rozar la base, y radio horizontal efectivo del contacto.

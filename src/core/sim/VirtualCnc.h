@@ -88,6 +88,17 @@ public:
     /// Z de máquina a la que la punta tocaría la superficie bajo ella (MPos.z).
     double contactMachineZ() const;
 
+    /// Último movimiento de la última orden (para que el enlace simulado lo reproduzca en el
+    /// tiempo): de dónde a dónde (máquina), a qué avance (mm/min; 0 en un G0) y si fue rápido.
+    struct Motion {
+        bool moved = false;
+        double from[3] = {0, 0, 0}, to[3] = {0, 0, 0};
+        double feed = 0;
+        bool rapid = false;
+        bool probe = false;   ///< G38.x
+    };
+    const Motion &lastMotion() const { return motion_last_; }
+
     /// Coordenadas de placa (u, v) ↔ máquina.
     void boardToMachine(double u, double v, double &x, double &y) const;
     void machineToBoard(double x, double y, double &u, double &v) const;
@@ -111,6 +122,10 @@ private:
     bool relative_ = false, alarm_ = false;
     bool spindle_ = false;   ///< husillo en marcha: la herramienta corta (sin choques)
     int motion_ = 0;    ///< 0 = G0, 1 = G1
+    double feed_ = 0;   ///< F modal (mm/min)
+    Motion motion_last_;
+    void beginMotion();
+    void endMotion(double feed, bool rapid, bool probe);
 };
 
 } // namespace adza::sim

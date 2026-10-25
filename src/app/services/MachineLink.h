@@ -10,6 +10,7 @@
 #include "sim/VirtualCnc.h"
 #include "calib/ProbeRoutines.h"
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QString>
 #include <QVector3D>
@@ -78,6 +79,30 @@ public:
     QVector3D workOffset() const override;
     bool inAlarm() const override { return cnc_.alarm(); }
     bool spindleRunning() const override { return cnc_.spindleOn(); }
+    /// Órdenes síncronas (calibración, cero Z, sondeos, ir a un punto): con un factor de tiempo,
+    /// el movimiento dura lo que en la máquina (su F; los G0 a la velocidad máxima) dividido por
+    /// el factor, y mientras tanto la posición avanza (en '?', workPosition() y positionChanged).
+    bool sendSync(const QString &line, QString *reply, int timeoutMs = 120000) override;
+    QString stateText() const override;
+    bool isIdle() const override { return !moving_ && !inAlarm(); }
+    /// Detiene el movimiento en curso donde esté (y para el husillo).
+    void stopMotion() override;
+
+    /// Factor de tiempo del ensayo (el de «Simulación: ×N» de Dispositivo): 1 = tiempo real,
+    /// 0 = al instante. Con `setForceInstant(true)` (pruebas) siempre al instante.
+    void setTimeFactor(double f) { timeFactor_ = std::max(0.0, f); }
+    double timeFactor() const { return forceInstant_ ? 0.0 : timeFactor_; }
+    static void setForceInstant(bool on) { forceInstant_ = on; }
+    /// Velocidades de los G0 (mm/min; las máximas del perfil).
+    void setRapidRates(double xy, double z)
+    {
+        rapidXY_ = std::max(1.0, xy);
+        rapidZ_ = std::max(1.0, z);
+    }
+    /// Hay un movimiento en curso (solo con factor de tiempo).
+    bool moving() const { return moving_; }
+    /// Duración (ms de reloj) del último movimiento reproducido en el tiempo.
+    double lastMotionMs() const { return lastMotionMs_; }
 
     /// Monta una herramienta `lengthDelta` mm más larga (negativa = más corta).
     void simulateToolChange(double lengthDelta);
@@ -101,8 +126,20 @@ public:
     sim::VirtualCnc &cnc() { return cnc_; }
 
 private:
+    /// Posición de máquina en este instante (interpolada si hay un movimiento en curso).
+    void machinePosition(double &x, double &y, double &z) const;
+    /// Reproduce en el tiempo el último movimiento de `cnc_`. Devuelve false si se detuvo antes.
+    bool playMotion();
+
     sim::VirtualCnc cnc_;
     double toolExtra_ = 0;    ///< longitud de la herramienta de corte montada
+    double timeFactor_ = 0;
+    static inline bool forceInstant_ = false;
+    double rapidXY_ = 1000, rapidZ_ = 300;
+    bool moving_ = false, abort_ = false;
+    sim::VirtualCnc::Motion play_;
+    double playMs_ = 0, lastMotionMs_ = 0;
+    QElapsedTimer playClock_;
 };
 
 /// Las rutinas de calibración (síncronas) sobre un enlace con la máquina. Con

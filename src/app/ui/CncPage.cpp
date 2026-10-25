@@ -286,7 +286,8 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         for (int f : {1, 5, 20, 100, 1000})
             speed_->addItem(QStringLiteral("×%1").arg(f), f);
         speed_->setCurrentIndex(1);
-        speed_->setToolTip(QStringLiteral("Velocidad del ensayo con la máquina simulada"));
+        speed_->setToolTip(QStringLiteral("Velocidad del ensayo con la máquina simulada: el envío del programa y también "
+                                          "los movimientos de la calibración, el Z-probe y los sondeos"));
         theme::markExpert(bOpen);
         // Dos filas (en una sola no cabía en una pantalla de portátil)
         row->addWidget(btnSend_);
@@ -341,7 +342,10 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         connect(btnSend_, &QPushButton::clicked, this, &CncPage::openSendDialog);
         connect(btnPause_, &QPushButton::clicked, this, &CncPage::pauseOrResume);
         connect(btnStop_, &QPushButton::clicked, this, &CncPage::stopJob);
-        connect(speed_, &QComboBox::currentIndexChanged, this, [this] { sender_->setSpeed(speed_->currentData().toDouble()); });
+        connect(speed_, &QComboBox::currentIndexChanged, this, [this] {
+        sender_->setSpeed(speed_->currentData().toDouble());
+        simLink_->setTimeFactor(speed_->currentData().toDouble());   // también calibración y sondeos
+    });
         connect(fileCombo_, &QComboBox::currentIndexChanged, this, [this](int i) {
             if (updating_ || i < 0)
                 return;
@@ -706,10 +710,19 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         view_->update();
     });
     connect(calib_, &CalibrationPage::editFiducialsRequested, this, &CncPage::editFiducialsRequested);
+    // Si una medición falla, la vista se queda en el punto del fallo (marcado en naranja)
+    connect(calib_, &CalibrationPage::failureAt, this, [this](double x, double y, double z) {
+        if (zoomTool_->isChecked())
+            zoomTool_->setChecked(false);
+        view_->centerOn(x, y, z);
+    });
     connect(calib_, &CalibrationPage::zoomToToolRequested, zoomTool_, &QToolButton::setChecked);
     connect(calib_, &CalibrationPage::reviewRequested, this, [this] { panelTabs_->setCurrentIndex(2); });
     connect(model_, &ProjectModel::boardChanged, this, &CncPage::pushJobToView);
     sender_->setSpeed(speed_->currentData().toDouble());
+    // La máquina simulada se mueve en el tiempo al mismo ritmo que el ensayo del envío:
+    // así se ven moverse el Z-probe, los bordes, el mapa de alturas y los fiduciales
+    simLink_->setTimeFactor(speed_->currentData().toDouble());
     pushJobToView();
     updateState();
     updateLive();
@@ -1745,6 +1758,7 @@ void CncPage::refreshManualLimits()
         return;
     const auto m = machineFn_();
     manualFeed_->setMaximum(std::max(10, static_cast<int>(m.maxFeedXY)));
+    simLink_->setRapidRates(m.maxFeedXY, m.maxFeedZ);
     calib_->setManualFeed(manualFeed_->value());
     refreshSpindleUi();
 }

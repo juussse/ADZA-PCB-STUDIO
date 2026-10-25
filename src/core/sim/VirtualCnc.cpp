@@ -188,9 +188,26 @@ double VirtualCnc::contactMachineZ() const
     return below + extra_;
 }
 
+void VirtualCnc::beginMotion()
+{
+    motion_last_ = Motion{};
+    motion_last_.from[0] = mx_, motion_last_.from[1] = my_, motion_last_.from[2] = mz_;
+}
+
+void VirtualCnc::endMotion(double feed, bool rapid, bool probe)
+{
+    motion_last_.to[0] = mx_, motion_last_.to[1] = my_, motion_last_.to[2] = mz_;
+    motion_last_.feed = feed;
+    motion_last_.rapid = rapid;
+    motion_last_.probe = probe;
+    const double d = std::hypot(mx_ - motion_last_.from[0], my_ - motion_last_.from[1], mz_ - motion_last_.from[2]);
+    motion_last_.moved = d > 1e-9;
+}
+
 std::string VirtualCnc::execute(const std::string &raw, bool &ok)
 {
     ok = true;
+    motion_last_ = Motion{};
     // Mayúsculas y sin comentarios
     std::string l;
     int paren = 0;
@@ -286,12 +303,17 @@ std::string VirtualCnc::execute(const std::string &raw, bool &ok)
         }
         double tx, ty, tz;
         target(w.hasG(91), tx, ty, tz);
-        if (travel(tx, ty, tz, false)) {
+        beginMotion();
+        const bool crash = travel(tx, ty, tz, false);
+        endMotion(w.f, false, false);
+        if (crash) {
             ok = false;
             return "error:choque (simulación: la herramienta tocaría la placa; movimiento detenido)";
         }
         return "ok";
     }
+    if (w.hasF)
+        feed_ = w.f;
 
     if (w.hasG(91))
         relative_ = true;
@@ -324,7 +346,9 @@ std::string VirtualCnc::execute(const std::string &raw, bool &ok)
         }
         double tx, ty, tz;
         target(relative_, tx, ty, tz);
+        beginMotion();
         const bool hit = travel(tx, ty, tz, true);
+        endMotion(w.f, false, true);
         const bool trig = hit && (ball || touchingCopper());
         const std::string prb = "[PRB:" + fmt3(mx_) + "," + fmt3(my_) + "," + fmt3(mz_) + ":" + (trig ? "1" : "0") + "]";
         if (trig)
@@ -359,7 +383,10 @@ std::string VirtualCnc::execute(const std::string &raw, bool &ok)
     if (hasAxis && !w.hasG(4) && !w.hasG(53) && !w.hasG(28)) {
         double tx, ty, tz;
         target(relative_, tx, ty, tz);
-        if (travel(tx, ty, tz, false)) {
+        beginMotion();
+        const bool crash = travel(tx, ty, tz, false);
+        endMotion(motion_ == 0 ? 0.0 : feed_, motion_ == 0, false);
+        if (crash) {
             ok = false;
             return "error:choque (simulación: la herramienta tocaría la placa; movimiento detenido)";
         }

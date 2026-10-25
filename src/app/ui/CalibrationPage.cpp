@@ -377,11 +377,21 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         eSearch_->setToolTip(QStringLiteral("Hasta cuánto fuera del borde previsto se busca el canto."));
         eClear_ = spin(0.5, 10, 2.0, 1);
         eClear_->setToolTip(QStringLiteral("Altura de desplazamiento sobre la superficie entre puntos."));
-        eRetreat_ = spin(0.1, 10, 1.0, 2);
+        eRetreat_ = spin(0, 40, 0.0, 2);
         eRetreat_->setObjectName(QStringLiteral("retiradaCanto"));
+        eRetreat_->setSpecialValueText(QStringLiteral("automática"));
         eRetreat_->setToolTip(QStringLiteral(
-            "Tras tocar el canto en Z, la sonda se aleja esta distancia antes de medir de lado. "
-            "Debe ser mayor que la desviación del borde real."));
+            "Distancia de salida: tras encontrar el canto, la sonda se aleja tanto de él y baja (con G38.3, que se "
+            "detiene si toca) para medirlo de lado; los demás puntos del borde bajan a la misma distancia. Debe ser al "
+            "menos el radio de la sonda + la desviación esperada del canto + 2 mm. «Automática» usa ese mínimo."));
+        eAngle_ = spin(0, 10, 1.0, 1);
+        eAngle_->setObjectName(QStringLiteral("giroMaximoBordes"));
+        eAngle_->setSuffix(QStringLiteral(" °"));
+        eAngle_->setToolTip(QStringLiteral(
+            "Giro máximo esperado de la pieza respecto a los ejes de la máquina. Con él se calcula cuánto puede "
+            "acercarse el canto entre el primer punto de un borde y el último."));
+        eRetreatInfo_ = note(QString());
+        eRetreatInfo_->setObjectName(QStringLiteral("infoRetiradaCanto"));
         eRetract_ = spin(0.1, 5, 1.0, 2);
         eRetract_->setObjectName(QStringLiteral("subidaBordes"));
         eRetract_->setToolTip(QStringLiteral(
@@ -389,7 +399,11 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         f->addRow(QStringLiteral("Entrar dentro del borde:"), eInset_);
         f->addRow(QStringLiteral("Buscar hasta fuera del borde:"), eSearch_);
         f->addRow(QStringLiteral("Altura de desplazamiento:"), eClear_);
-        f->addRow(QStringLiteral("Retirada del canto al tocarlo:"), eRetreat_);
+        f->addRow(QStringLiteral("Giro máximo esperado:"), eAngle_);
+        f->addRow(QStringLiteral("Retirada del canto (salida):"), eRetreat_);
+        f->addRow(QString(), eRetreatInfo_);
+        for (QDoubleSpinBox *b : {eW_, eH_, eCorner_, eRetreat_, eAngle_})
+            connect(b, &QDoubleSpinBox::valueChanged, this, &CalibrationPage::updateRetreatInfo);
         f->addRow(QStringLiteral("Subida antes de medir con precisión:"), eRetract_);
         v->addLayout(f);
         auto *bEdges = new QPushButton(QStringLiteral("Medir los bordes"));
@@ -407,6 +421,20 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
     result_->setObjectName(QStringLiteral("resultadoCalibracion"));
     result_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     right->addWidget(result_);
+    // Registro de la rutina: cada paso con su orden y la respuesta, mientras se mide
+    routineLog_ = new QPlainTextEdit;
+    routineLog_->setObjectName(QStringLiteral("registroRutina"));
+    routineLog_->setReadOnly(true);
+    routineLog_->setMaximumBlockCount(3000);
+    routineLog_->setPlaceholderText(QStringLiteral("Registro de la rutina: pasos, órdenes y respuestas de la máquina."));
+    routineLog_->setFixedHeight(110);
+    {
+        QFont mono(QStringLiteral("monospace"));
+        mono.setStyleHint(QFont::Monospace);
+        mono.setPointSizeF(std::max(7.0, font().pointSizeF() - 1));
+        routineLog_->setFont(mono);
+    }
+    right->addWidget(routineLog_);
 
     // --- Conexiones ----------------------------------------------------------
     connect(probe_, &QComboBox::currentIndexChanged, this, [this] {
@@ -451,11 +479,13 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         onWorkAreaChanged();
     });
 
+    connect(probe_, &QComboBox::currentIndexChanged, this, &CalibrationPage::updateRetreatInfo);
     applyWorkMode();
     syncProbes();
     refreshMachineInfo();
     resetSimulatedBoard();
     refresh();
+    updateRetreatInfo();
 }
 
 // ---------------------------------------------------------------------------
@@ -709,6 +739,41 @@ void CalibrationPage::paintOverlay(QPainter &p, const std::function<bool(double,
                 if (pt(e.x, e.y, a))
                     p.drawEllipse(a, 3.5, 3.5);
             }
+    }
+    // Rastro de la sonda en la última rutina y sus puntos: previstos (rojo), medidos (verde) y
+    // fallidos (naranja); el punto donde falló, con una cruz
+    if (trace_.trail.size() > 1) {
+        QPolygonF line;
+        for (const QPointF &a : trace_.trail) {
+            QPointF q;
+            if (pt(a.x(), a.y(), q))
+                line << q;
+        }
+        p.setPen(QPen(QColor(120, 210, 255, 170), 1.2));
+        p.setBrush(Qt::NoBrush);
+        p.drawPolyline(line);
+    }
+    for (const auto &tp : trace_.points) {
+        QPointF a;
+        if (!pt(tp.x, tp.y, a))
+            continue;
+        const QColor col = tp.state == calib::PointState::Measured ? QColor(39, 174, 96)
+                           : tp.state == calib::PointState::Failed ? QColor(230, 126, 34)
+                                                                   : QColor(231, 76, 60);
+        p.setPen(QPen(col.darker(140), 1));
+        p.setBrush(col);
+        p.drawEllipse(a, 3.2, 3.2);
+    }
+    if (trace_.failed) {
+        QPointF a;
+        if (pt(trace_.failAt.x(), trace_.failAt.y(), a)) {
+            p.setPen(QPen(QColor(230, 126, 34), 2.2));
+            p.setBrush(Qt::NoBrush);
+            p.drawLine(a + QPointF(-8, -8), a + QPointF(8, 8));
+            p.drawLine(a + QPointF(-8, 8), a + QPointF(8, -8));
+            p.drawEllipse(a, 11, 11);
+            p.drawText(a + QPointF(14, -10), QStringLiteral("falló aquí"));
+        }
     }
 }
 
@@ -1323,7 +1388,99 @@ calib::RoutineContext CalibrationPage::context()
     c.probe = probe() ? *probe() : machine::defaultContinuityProbe();
     c.boardThickness = model_->workBoard().thickness;
     c.startZ = std::max(5.0, machine_.safeZ);
+    beginTrace();
+    c.point = [this](int index, calib::PointState st, double x, double y) {
+        if (index < 0)
+            return;
+        if (static_cast<size_t>(index) >= trace_.points.size())
+            trace_.points.resize(static_cast<size_t>(index) + 1);
+        trace_.points[static_cast<size_t>(index)] = {x, y, st};
+        emit overlayChanged();
+    };
+    c.command = [this](const std::string &step, const std::string &line, const std::string &reply, bool ok) {
+        const QString r = QString::fromStdString(reply).simplified();
+        appendRoutineLog(QStringLiteral("%1%2  →  %3%4")
+                             .arg(step.empty() ? QString() : QString::fromStdString(step) + QStringLiteral(" · "),
+                                  QString::fromStdString(line), r, ok ? QString() : QStringLiteral("   ✗")));
+    };
     return c;
+}
+
+void CalibrationPage::beginTrace()
+{
+    trace_ = ProbeTrace{};
+    trace_.active = true;
+    routineLog_->clear();
+    QObject::disconnect(traceConn_);
+    if (link_) {
+        const QVector3D p = link_->workPosition();
+        trace_.trail << QPointF(p.x(), p.y());
+        // Rastro de la sonda: la posición mientras se mueve (con la máquina simulada en el
+        // tiempo, también las intermedias)
+        traceConn_ = connect(link_, &MachineLink::positionChanged, this, [this] {
+            if (!trace_.active)
+                return;
+            const QVector3D q = link_->workPosition();
+            const QPointF a(q.x(), q.y());
+            if (trace_.trail.isEmpty() || QLineF(trace_.trail.back(), a).length() > 0.05) {
+                trace_.trail << a;
+                emit overlayChanged();
+            }
+        });
+    }
+}
+
+void CalibrationPage::endTrace(bool ok)
+{
+    if (!trace_.active)
+        return;
+    trace_.active = false;
+    QObject::disconnect(traceConn_);
+    if (!ok && link_) {
+        // La vista se queda donde falló (la máquina no se mueve de ahí)
+        const QVector3D q = link_->workPosition();
+        trace_.failed = true;
+        trace_.failAt = QPointF(q.x(), q.y());
+        emit failureAt(q.x(), q.y(), q.z());
+    }
+    emit overlayChanged();
+}
+
+void CalibrationPage::appendRoutineLog(const QString &line)
+{
+    routineLog_->appendPlainText(line);
+}
+
+QString CalibrationPage::routineLog() const
+{
+    return routineLog_->toPlainText();
+}
+
+double CalibrationPage::edgeRetreatNeeded() const
+{
+    // (redondeado hacia arriba a 0,01 mm, lo que admite el campo)
+    calib::EdgeSettings s;
+    s.width = eW_->value();
+    s.height = eH_->value();
+    s.cornerClearance = eCorner_->value();
+    s.maxAngleDeg = eAngle_->value();
+    const auto *p = probe();
+    return std::ceil(calib::edgeRequiredRetreat(s, p ? p->tipDiameter / 2 : 1.0) * 100 - 1e-6) / 100;
+}
+
+void CalibrationPage::updateRetreatInfo()
+{
+    if (!eRetreatInfo_ || !eAngle_)
+        return;
+    const double need = edgeRetreatNeeded();
+    const double used = eRetreat_->value() > 0 ? eRetreat_->value() : need;
+    eRetreatInfo_->setText(eRetreat_->value() > 0 && eRetreat_->value() + 1e-9 < need
+                               ? QStringLiteral("<span style='color:#c0392b'>La retirada (%1 mm) es menor que el mínimo "
+                                                "necesario: %2 mm (radio de la sonda + desviación esperada + 2 mm).</span>")
+                                     .arg(num(used, 2), num(need, 2))
+                               : QStringLiteral("Se bajará a %1 mm del canto (mínimo %2 mm: radio de la sonda + desviación "
+                                                "esperada + 2 mm).")
+                                     .arg(num(used, 2), num(need, 2)));
 }
 
 bool CalibrationPage::send(const std::string &line)
@@ -1331,6 +1488,9 @@ bool CalibrationPage::send(const std::string &line)
     LinkGrblIO io(link_);
     const calib::GrblReply r = io.send(line);
     emit logText(QStringLiteral("> %1\n< %2").arg(QString::fromStdString(line), QString::fromStdString(r.text)));
+    appendRoutineLog(QStringLiteral("%1  →  %2%3")
+                         .arg(QString::fromStdString(line), QString::fromStdString(r.text).simplified(),
+                              r.ok ? QString() : QStringLiteral("   ✗")));
     if (!r.ok)
         result_->setText(QStringLiteral("<span style='color:#c0392b'>%1</span>").arg(QString::fromStdString(r.text).toHtmlEscaped()));
     return r.ok;
@@ -1473,6 +1633,7 @@ R runWithProgress(QWidget *parent, const QString &title, calib::RoutineContext c
 
 void CalibrationPage::report(const calib::RoutineResult &r, const QString &title, bool popupOnSuccess)
 {
+    endTrace(r.ok);
     QStringList lines;
     const int from = std::max(0, static_cast<int>(r.log.size()) - 400);
     for (size_t i = static_cast<size_t>(from); i < r.log.size(); ++i)
@@ -1776,6 +1937,20 @@ void CalibrationPage::clearFiducial(int index)
 bool CalibrationPage::measureEdges()
 {
     machine_ = machineFn_();
+    // La distancia de salida junto al canto, antes de empezar: si se puso a mano por debajo del
+    // mínimo, se avisa y se ofrece usar el mínimo (la rutina no empezaría con menos)
+    const double need = edgeRetreatNeeded();
+    if (eRetreat_->value() > 0 && eRetreat_->value() + 1e-9 < need) {
+        if (!popup::question(this, QStringLiteral("Bordes de la placa"),
+                             QStringLiteral("La retirada del canto (distancia de salida) es de %1 mm y hacen falta al menos "
+                                            "%2 mm: radio de la sonda + desviación esperada del canto (giro de hasta %3°) + "
+                                            "2 mm. Con menos, en un borde largo la sonda podría bajar sobre el material.\n\n"
+                                            "¿Usar %2 mm?")
+                                 .arg(num(eRetreat_->value(), 2), num(need, 2), num(eAngle_->value(), 1)),
+                             true))
+            return false;
+        eRetreat_->setValue(need);
+    }
     if (!confirmStart(QStringLiteral("Bordes de la placa"), true))
         return false;
     if (!mountProbe(*probe()))
@@ -1792,6 +1967,7 @@ bool CalibrationPage::measureEdges()
     s.maxSearch = eSearch_->value();
     s.clearance = eClear_->value();
     s.retreat = eRetreat_->value();
+    s.maxAngleDeg = eAngle_->value();
     s.retract = eRetract_->value();
     s.allEdges = eAll_->isChecked();
     LinkGrblIO io(link_);

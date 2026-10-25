@@ -43,7 +43,9 @@ bool waitFor(const std::function<bool()> &cond, int ms = 10000)
 struct Rig {
     EmulatorTransport *emu;
     GrblMachineLink link;
-    explicit Rig(double scale = 25.0)
+    /// Por defecto, a la velocidad máxima del emulador (las pruebas que miden tiempos o detienen un
+    /// movimiento a medias indican la suya)
+    explicit Rig(double scale = 1000.0)
         : emu(new EmulatorTransport(machine::genmitsu3020ProMaxV2())), link(emu)
     {
         emu->setTimeScale(scale);

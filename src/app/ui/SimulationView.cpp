@@ -470,6 +470,16 @@ void SimulationView::fit()
     scheduleDetail();
 }
 
+void SimulationView::centerOn(double x, double y, double z)
+{
+    origin_ = QPointF(width() / 2.0 - x * scale_, height() / 2.0 + y * scale_);
+    cam_.target = {x, y, z};
+    userMoved_ = true;
+    invalidateLines();
+    scheduleDetail();
+    update();
+}
+
 bool SimulationView::map(const cam::Point3 &p, QPointF &out) const
 {
     if (mode_ == Mode::Plan) {

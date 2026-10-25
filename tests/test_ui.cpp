@@ -1683,6 +1683,9 @@ int main(int argc, char **argv)
     QApplication app(argc, argv);
     QApplication::setOrganizationName("Adza-pruebas");
     QStandardPaths::setTestModeEnabled(true); // no tocar los datos reales del usuario
+    // La máquina simulada responde al instante (el factor «Simulación: ×N» de Dispositivo
+    // haría durar las calibraciones lo que en la máquina): las pruebas, a la velocidad máxima
+    SimulatedMachineLink::setForceInstant(true);
     doctest::Context ctx(argc, argv);
     return ctx.run();
 }
@@ -3331,6 +3334,204 @@ TEST_CASE("0.10.7: Preparar: caché con margen, franja al instante al salir de e
     QMouseEvent release2(QEvent::MouseButtonRelease, q, viewer->mapToGlobal(q), Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
     QApplication::sendEvent(viewer, &release2);
     CHECK(viewer->standardRenders(false) == sync0);
+    w.model()->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("0.10.8: máquina simulada en el tiempo: avanza a su F por el factor y da las posiciones intermedias")
+{
+    SimulatedMachineLink::setForceInstant(false);
+    SimulatedMachineLink link;
+    link.setTimeFactor(5);                  // ×5: G1 de 10 mm a F600 = 1 s → 200 ms
+    link.setRapidRates(1000, 300);
+    QString reply;
+    REQUIRE(link.sendSync("G90 G0 Z5", &reply));   // por encima de la placa simulada
+    const double x0 = link.workPosition().x();
+    int moves = 0;
+    QObject::connect(&link, &MachineLink::positionChanged, [&] { ++moves; });
+    double midX = -1e9;
+    QString midStatus, midState;
+    bool midIdle = true;
+    QTimer::singleShot(90, [&] {
+        midX = link.workPosition().x();
+        midIdle = link.isIdle();
+        midState = link.stateText();
+        QObject::connect(&link, &MachineLink::response, [&](const QString &l, const QString &r, bool) {
+            if (l == "?")
+                midStatus = r;
+        });
+        link.send("?");
+    });
+    QElapsedTimer t;
+    t.start();
+    REQUIRE(link.sendSync(QStringLiteral("G1 X%1 F600").arg(x0 + 10), &reply));
+    const double ms = t.elapsed();
+    CHECK(ms > 150);
+    CHECK(ms < 600);
+    CHECK(link.lastMotionMs() == doctest::Approx(200).epsilon(0.25));
+    CHECK(moves >= 5);   // el visualizador recibe las posiciones intermedias
+    CHECK(midX > x0 + 1);
+    CHECK(midX < x0 + 9);
+    CHECK_FALSE(midIdle);
+    CHECK(midState == "En movimiento");
+    CHECK(midStatus.startsWith("<Run|MPos:"));
+    CHECK(link.workPosition().x() == doctest::Approx(x0 + 10).epsilon(1e-4));
+    CHECK(link.isIdle());
+    // G0 a la velocidad máxima (el eje más lento manda) y G38.3 a la suya
+    REQUIRE(link.sendSync(QStringLiteral("G0 X%1").arg(x0), &reply));
+    CHECK(link.lastMotionMs() == doctest::Approx(10.0 / 1000 * 60000 / 5).epsilon(0.3));
+    REQUIRE(link.sendSync("G91 G38.3 Z-2 F120", &reply));
+    CHECK(link.lastMotionMs() == doctest::Approx(2.0 / 120 * 60000 / 5).epsilon(0.25));
+    link.sendSync("G90", &reply);
+    // Detener en mitad de un movimiento: se queda donde estaba
+    QTimer::singleShot(60, [&] { link.stopMotion(); });
+    CHECK_FALSE(link.sendSync(QStringLiteral("G1 X%1 F600").arg(x0 + 10), &reply));
+    CHECK(reply.contains("detenido"));
+    CHECK(link.workPosition().x() > x0 + 0.5);
+    CHECK(link.workPosition().x() < x0 + 9);
+    // Con el factor 0 (y en las pruebas), al instante
+    link.setTimeFactor(0);
+    t.restart();
+    REQUIRE(link.sendSync(QStringLiteral("G1 X%1 F10").arg(x0 + 20), &reply));
+    CHECK(t.elapsed() < 50);
+    SimulatedMachineLink::setForceInstant(true);
+    CHECK(link.timeFactor() == 0);
+}
+
+TEST_CASE("0.10.8: bordes de un material grande: sin choque, rastro y puntos de la sonda, registro y vista en el fallo")
+{
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 300;
+    mat.height = 200;
+    mat.thickness = 18;
+    m->setMaterial(mat);
+    auto *cal = w.calibrationPage();
+    auto *cnc = w.cncPage();
+    w.showTab(MainWindow::TabCnc);
+    cal->selectProbe(1);   // sonda 3D
+    // La retirada automática ya cubre el radio + la desviación + 2 mm
+    auto *retreat = w.findChild<QDoubleSpinBox *>("retiradaCanto");
+    REQUIRE(retreat);
+    CHECK(retreat->value() == 0);   // automática
+    CHECK(cal->edgeRetreatNeeded() == doctest::Approx(7.72));   // 1 + 270·tan 1° + 2 = 7,713 → 7,72
+    CHECK(w.findChild<QLabel *>("infoRetiradaCanto")->text().contains(QRegularExpression("7[.,]72")));
+    // El caso del error: material de 300 × 200 × 18 girado 0,5° en la máquina simulada
+    REQUIRE(cal->measureEdges());
+    const auto &ed = m->calibration().side(board::MachiningSide::Top).edges;
+    REQUIRE(ed.measured);
+    CHECK(ed.angleDeg == doctest::Approx(0.5).epsilon(0.02));
+    const QString log = cal->routineLog();
+    CHECK(log.contains("Borde superior: punto 3 de 3 · G91"));
+    CHECK(log.contains("G38.3"));
+    CHECK(log.contains("[PRB:"));
+    CHECK_FALSE(log.contains("choque"));
+    const auto &tr = cal->probeTrace();
+    REQUIRE(tr.points.size() == 6);
+    for (const auto &p : tr.points)
+        CHECK(p.state == calib::PointState::Measured);
+    CHECK(tr.trail.size() > 10);
+    CHECK_FALSE(tr.failed);
+    // Retirada puesta a mano por debajo del mínimo: aviso antes de empezar y se usa el mínimo
+    retreat->setValue(1.0);
+    CHECK(w.findChild<QLabel *>("infoRetiradaCanto")->text().contains("menor que el mínimo"));
+    popup::lastMessages().clear();
+    REQUIRE(cal->measureEdges());
+    CHECK(popup::lastMessages().join("\n").contains(QRegularExpression("hacen falta al menos 7[.,]72 mm")));
+    CHECK(retreat->value() == doctest::Approx(cal->edgeRetreatNeeded()));
+    // Pieza más girada de lo previsto: la bajada vigilada toca, se detiene sin choque, el punto
+    // queda en naranja y la vista en la posición del fallo
+    {
+        auto *sim = cal->simulatedMachine();
+        REQUIRE(sim);
+        auto world = sim->cnc().world();
+        world.angleDeg = 3.0;
+        sim->setWorld(world);
+    }
+    int failedSignals = 0;
+    QObject::connect(cal, &CalibrationPage::failureAt, [&] { ++failedSignals; });
+    popup::lastMessages().clear();
+    CHECK_FALSE(cal->measureEdges());
+    CHECK(failedSignals == 1);
+    CHECK_FALSE(cal->simulatedMachine()->inAlarm());
+    const QString msg = popup::lastMessages().join("\n");
+    INFO(msg.toStdString());
+    CHECK(msg.contains("Borde superior, punto "));
+    CHECK(msg.contains("bajo la superficie"));
+    const auto &tf = cal->probeTrace();
+    CHECK(tf.failed);
+    bool orange = false;
+    for (const auto &p : tf.points)
+        orange = orange || p.state == calib::PointState::Failed;
+    CHECK(orange);
+    bool pendingLeft = false;
+    for (const auto &p : tf.points)
+        pendingLeft = pendingLeft || p.state == calib::PointState::Pending;
+    CHECK(pendingLeft);   // los que no llegó a medir siguen en rojo
+    const QVector3D here = cal->link()->workPosition();
+    CHECK(tf.failAt.x() == doctest::Approx(here.x()));
+    auto *view = cnc->findChild<SimulationView *>("visualizadorCnc");
+    REQUIRE(view);
+    QPointF sp;
+    REQUIRE(view->toScreen(here.x(), here.y(), 0, sp));
+    CHECK(std::abs(sp.x() - view->width() / 2.0) < 2);
+    CHECK(std::abs(sp.y() - view->height() / 2.0) < 2);
+    w.model()->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("0.10.8: el mapa de alturas y el Z-probe se ven moverse con la máquina simulada en el tiempo")
+{
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 60;
+    mat.height = 40;
+    mat.thickness = 10;
+    m->setMaterial(mat);
+    auto *cal = w.calibrationPage();
+    auto *cnc = w.cncPage();
+    w.showTab(MainWindow::TabCnc);
+    cal->selectProbe(1);
+    auto *speed = cnc->findChild<QComboBox *>("velocidadEnvio");
+    REQUIRE(speed);
+    speed->setCurrentIndex(speed->findData(20));
+    auto *sim = cal->simulatedMachine();
+    CHECK(sim->timeFactor() == 0);   // en las pruebas, siempre al instante…
+    SimulatedMachineLink::setForceInstant(false);
+    CHECK(sim->timeFactor() == 20);   // …salvo aquí: el factor de «Simulación» de Dispositivo
+    auto *view = cnc->findChild<SimulationView *>("visualizadorCnc");
+    std::vector<double> seenX;
+    auto conn = QObject::connect(sim, &MachineLink::positionChanged,
+                                 [&] { seenX.push_back(view->livePosition().x * 1000 + view->livePosition().z); });
+    calib::GridSpec g = cal->heightMapGrid();
+    g.x0 = 10, g.x1 = 50, g.y0 = 10, g.y1 = 30, g.nx = 3, g.ny = 2;
+    cal->setHeightMapGrid(g);
+    REQUIRE(cal->measureHeightMap());
+    SimulatedMachineLink::setForceInstant(true);
+    QObject::disconnect(conn);
+    // Posiciones intermedias: muchas más que las órdenes, y distintas
+    const auto &tr = cal->probeTrace();
+    CHECK(seenX.size() > 20);
+    std::sort(seenX.begin(), seenX.end());
+    CHECK(std::unique(seenX.begin(), seenX.end(), [](double a, double b) { return std::abs(a - b) < 1e-3; }) - seenX.begin()
+          > 20);
+    REQUIRE(tr.points.size() == 6);
+    for (const auto &p : tr.points)
+        CHECK(p.state == calib::PointState::Measured);
+    CHECK(tr.trail.size() > 6);
+    CHECK(cal->routineLog().contains("Punto 6 de 6 · "));
     w.model()->setModified(false);
     popup::setAutomaticAnswers(false);
 }
