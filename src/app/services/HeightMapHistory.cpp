@@ -49,7 +49,8 @@ QJsonObject toJson(const HeightMapRecord &r)
         {"side", r.side == board::MachiningSide::Top ? "top" : "bottom"},
         {"probe", r.probe},
         {"grid", QJsonObject{{"x0", g.x0}, {"y0", g.y0}, {"dx", g.dx}, {"dy", g.dy}, {"nx", g.nx}, {"ny", g.ny},
-                             {"refX", g.refX}, {"refY", g.refY}, {"z", z}, {"valid", valid}, {"active", active}}},
+                             {"refX", g.refX}, {"refY", g.refY}, {"z", z}, {"valid", valid}, {"active", active},
+                             {"extend", g.extend}}},
     };
 }
 
@@ -75,6 +76,7 @@ bool fromJson(const QJsonObject &o, HeightMapRecord &r)
         h.active.push_back(v.toBool() ? 1 : 0);
     if (h.active.size() != h.z.size())
         h.active.clear();
+    h.extend = g.value("extend").toDouble(0.0);
     return h.measured();
 }
 } // namespace

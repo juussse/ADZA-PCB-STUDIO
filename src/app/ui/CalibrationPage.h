@@ -262,6 +262,9 @@ private:
     // Mapa de alturas
     QDoubleSpinBox *hcx_, *hcy_, *hw_, *hh_, *hClear_, *hBelow_, *hRetract_, *hOffset_;
     QLabel *hOffsetWarn_ = nullptr;
+    QDoubleSpinBox *hExtend_ = nullptr;   ///< «Extender mapa» (mm)
+    QLabel *hExtendInfo_ = nullptr;
+    void updateExtendInfo();
     QSpinBox *hnx_, *hny_;
     QComboBox *hView_;
     QDoubleSpinBox *hExag_;

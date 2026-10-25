@@ -274,7 +274,8 @@ QJsonObject calibrationToJson(const calib::ProjectCalibration &c)
         const auto &es = sc.edgeSettings;
         sides.append(QJsonObject{
             {"heightMap", QJsonObject{{"x0", h.x0}, {"y0", h.y0}, {"dx", h.dx}, {"dy", h.dy}, {"nx", h.nx}, {"ny", h.ny},
-                                      {"z", z}, {"valid", valid}, {"active", active}, {"refX", h.refX}, {"refY", h.refY}}},
+                                      {"z", z}, {"valid", valid}, {"active", active}, {"extend", h.extend}, {"refX", h.refX},
+                                      {"refY", h.refY}}},
             {"heightSelection", selection(sc.heightSelection)},
             {"edgeSelection", selection(sc.edgeSelection)},
             {"heightMapDate", QString::fromStdString(sc.heightMapDate)},
@@ -402,6 +403,7 @@ calib::ProjectCalibration calibrationFromJson(const QJsonObject &o, const board:
             g.active.push_back(v.toBool() ? 1 : 0);
         if (g.active.size() != g.z.size())
             g.active.clear();   // proyectos anteriores: todos activos
+        g.extend = h.value("extend").toDouble(0.0);
         if (!g.measured() || g.valid.size() != g.z.size())
             g = calib::HeightGrid{};
         auto selection = [](const QJsonObject &o) {

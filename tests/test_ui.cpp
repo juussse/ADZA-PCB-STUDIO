@@ -3689,3 +3689,81 @@ TEST_CASE("0.10.9: vista previa de los puntos: clic para desactivar o reactivar,
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }
+
+TEST_CASE("0.10.10: «Extender mapa»: límite, zona rayada, aviso si el programa corta en ella y se guarda")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 120;
+    mat.height = 80;
+    mat.thickness = 12;
+    m->setMaterial(mat);
+    QFile f(tmp.path() + "/marco.nc");
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write("G90 G21\nS9000 M3\nG0 X30 Y20\nG0 Z5\nG1 Z-1 F300\nG1 X90 F800\nG1 Y60\nG1 X30\nG1 Y20\nG0 Z15\nM30\n");
+    f.close();
+    w.importGcode({f.fileName()});
+    auto *cal = w.calibrationPage();
+    auto *cnc = w.cncPage();
+    w.showTab(MainWindow::TabCnc);
+    cal->selectProbe(1);
+    // El mapa mide 5 mm por dentro del marco que corta el programa
+    calib::GridSpec g = cal->heightMapGrid();
+    g.x0 = 35, g.x1 = 85, g.y0 = 25, g.y1 = 55, g.nx = 5, g.ny = 4;
+    cal->setHeightMapGrid(g);
+    auto *ext = cal->findChild<QDoubleSpinBox *>("extenderMapa");
+    REQUIRE(ext);
+    CHECK(ext->value() == 0);   // por defecto, sin extender
+    REQUIRE(cal->measureHeightMap());
+    const auto &hm = m->calibration().side(board::MachiningSide::Top).heightMap;
+    REQUIRE(hm.measured());
+    CHECK(hm.extend == 0);
+    CHECK(hm.maxExtension() == doctest::Approx(7.5));   // 25 % de 30 mm
+    cnc->setHeightMapEnabled(true);
+    machine::MachineProfile prof = machine::genmitsu3020ProMaxV2();
+    auto notices = [&] {
+        QStringList t;
+        for (const auto &n : calibrationNotices(buildGcode(*m, prof, "x"), *m))
+            t << QString::fromStdString(n.title);
+        return t.join("\n");
+    };
+    CHECK(notices().contains("no cubre"));
+    CHECK_FALSE(notices().contains("zona extrapolada"));
+    auto *view = cnc->findChild<SimulationView *>("visualizadorCnc");
+    const QImage before = view->grab().toImage();
+    // Extender 7,2 mm (las esquinas del marco quedan a 7,07 mm de las de lo medido): el marco cae
+    // en la zona extrapolada → aviso propio, sin bloquear
+    ext->setValue(7.2);
+    CHECK(hm.extend == doctest::Approx(7.2));
+    CHECK(hm.inExtrapolated(30, 20));
+    CHECK(hm.inExtrapolated(30, 40));
+    const QString n6 = notices();
+    INFO(n6.toStdString());
+    CHECK(n6.contains("zona extrapolada"));
+    CHECK_FALSE(n6.contains("no cubre"));
+    CHECK(cal->findChild<QLabel *>("infoExtenderMapa")->text().contains("rayada"));
+    QApplication::processEvents();
+    const QImage after = view->grab().toImage();
+    CHECK(before != after);   // la zona rayada se ve
+    // Más de lo permitido: se limita a 7,5 mm y se dice
+    ext->setValue(15);
+    CHECK(hm.effectiveExtension() == doctest::Approx(7.5));
+    CHECK(cal->findChild<QLabel *>("infoExtenderMapa")->text().contains(QRegularExpression("Se limita a 7[.,]5 mm")));
+    // Se puede enviar igual: los avisos no bloquean
+    REQUIRE(cnc->loadProjectJob());
+    // Se guarda con el proyecto
+    const QString path = tmp.path() + "/extension.adza";
+    REQUIRE(saveProject(path, *m, "x"));
+    auto loaded = loadProject(path);
+    REQUIRE(loaded.ok);
+    CHECK(loaded.calibration.side(board::MachiningSide::Top).heightMap.extend == doctest::Approx(15));
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}

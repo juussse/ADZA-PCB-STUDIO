@@ -174,6 +174,9 @@ std::vector<calib::JobArea> jobAreas(const cam::PostResult &r)
         for (const auto &m : p.moves) {
             if (!m.cutting())
                 continue;
+            if (a.cutPoints.empty() || a.cutPoints.back().x != m.from.x || a.cutPoints.back().y != m.from.y)
+                a.cutPoints.push_back({m.from.x, m.from.y});
+            a.cutPoints.push_back({m.to.x, m.to.y});
             for (const auto &q : {m.from, m.to}) {
                 if (!a.hasBounds) {
                     a.minX = a.maxX = q.x, a.minY = a.maxY = q.y;

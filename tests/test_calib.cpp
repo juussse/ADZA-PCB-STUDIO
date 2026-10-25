@@ -920,3 +920,139 @@ TEST_CASE("0.10.9: mapa de alturas y bordes solo con los puntos activos")
     CHECK_FALSE(e2.ok);
     CHECK(firstMessage(e2.diagnostics).find("superior tiene 1") != std::string::npos);
 }
+
+namespace {
+/// Rejilla nx × ny sobre [0, w] × [0, h] con las alturas de `f`.
+template <class F>
+calib::HeightGrid gridOf(int nx, int ny, double w, double h, F f)
+{
+    calib::HeightGrid g;
+    g.nx = nx, g.ny = ny, g.x0 = 0, g.y0 = 0, g.dx = w / (nx - 1), g.dy = h / (ny - 1);
+    for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i)
+            g.z.push_back(f(i * g.dx, j * g.dy));
+    g.valid.assign(g.z.size(), 1);
+    return g;
+}
+} // namespace
+
+TEST_CASE("0.10.10: extender el mapa de alturas: plano o cuadrática ajustados y transición suave")
+{
+    // Plano conocido: fuera de lo medido, el ajuste lo continúa exacto
+    auto plane = [](double x, double y) { return 0.004 * x - 0.003 * y + 0.1; };
+    auto g = gridOf(5, 4, 40, 30, plane);
+    CHECK(g.maxExtension() == doctest::Approx(7.5));   // 25 % del lado menor (30 mm)
+    g.extend = 20;
+    CHECK(g.effectiveExtension() == doctest::Approx(7.5));
+    g.extend = 5;
+    CHECK(g.surfaceFit().ok);
+    CHECK(g.surfaceFit().quadratic);   // 20 puntos: cuadrática (aquí con los términos de 2.º grado nulos)
+    CHECK(g.interpolate(43, 12) == doctest::Approx(plane(43, 12)).epsilon(1e-9));
+    CHECK(g.interpolate(-3, -2) == doctest::Approx(plane(-3, -2)).epsilon(1e-9));   // junto a la esquina
+    CHECK(g.interpolate(20, 33) == doctest::Approx(plane(20, 33)).epsilon(1e-9));
+    // Más allá de la extensión, el valor del límite (no sigue creciendo)
+    CHECK(g.interpolate(60, 12) == doctest::Approx(plane(45, 12)).epsilon(1e-9));
+    // Zona extrapolada: anillo alrededor de lo medido
+    CHECK(g.inMeasured(20, 15));
+    CHECK_FALSE(g.inExtrapolated(20, 15));
+    CHECK(g.inExtrapolated(43, 15));
+    CHECK_FALSE(g.inExtrapolated(46, 15));
+    const double ring = geo::area(g.extrapolatedZone());
+    CHECK(ring == doctest::Approx(2 * (40 + 30) * 5 + 3.14159265 * 25).epsilon(0.01));
+    // Sin extensión: como antes (fuera, la altura del borde)
+    g.extend = 0;
+    CHECK(g.interpolate(43, 12) == doctest::Approx(plane(40, 12)).epsilon(1e-9));
+    CHECK(g.extrapolatedZone().empty());
+    CHECK_FALSE(g.inExtrapolated(43, 15));
+
+    // Cuadrática conocida (≥ 6 puntos): también exacta
+    auto quad = [](double x, double y) { return 0.0002 * x * x - 0.0001 * x * y + 0.0003 * y * y + 0.002 * x - 0.05; };
+    auto q = gridOf(6, 5, 100, 80, quad);
+    q.extend = 15;
+    REQUIRE(q.surfaceFit().quadratic);
+    // Junto a una esquina medida (allí lo medido coincide con el ajuste) y, a la distancia de la
+    // extensión o más (allí ya es solo el ajuste, en el límite), exacta
+    CHECK(q.interpolate(-8, 85) == doctest::Approx(quad(-8, 85)).epsilon(1e-9));
+    CHECK(q.interpolate(115, 40) == doctest::Approx(quad(115, 40)).epsilon(1e-9));
+    CHECK(q.interpolate(50, -20) == doctest::Approx(quad(50, -15)).epsilon(1e-9));
+    // Dos filas: la cuadrática no queda determinada en Y → plano
+    auto two = gridOf(4, 2, 60, 20, plane);
+    two.extend = 3;
+    CHECK(two.surfaceFit().ok);
+    CHECK_FALSE(two.surfaceFit().quadratic);
+    CHECK(two.interpolate(62, 10) == doctest::Approx(plane(62, 10)).epsilon(1e-9));
+
+    // Transición suave: el borde medido tiene un escalón respecto al ajuste (0,05 mm en la
+    // columna derecha). Junto al borde vale lo medido; a la distancia de la extensión, el ajuste
+    auto stepRight = [&](double x, double y) { return plane(x, y) + (x > 39 ? 0.05 : 0.0); };
+    auto s = gridOf(5, 4, 40, 30, stepRight);
+    s.extend = 6;
+    const auto &f = s.surfaceFit();
+    const double border = s.interpolate(40, 15);
+    CHECK(s.interpolate(40.001, 15) == doctest::Approx(border).epsilon(1e-4));
+    CHECK(s.interpolate(46, 15) == doctest::Approx(f.eval(46, 15)).epsilon(1e-9));
+    // Lo que queda de la diferencia con el ajuste baja sin saltos hasta 0
+    double prev = s.interpolate(40, 15) - f.eval(40, 15);
+    CHECK(prev > 0.003);   // la cuadrática se lleva parte del escalón; lo demás es lo que se suaviza
+    bool monotone = true;
+    for (double x = 40.25; x <= 46.001; x += 0.25) {
+        const double v = s.interpolate(x, 15) - f.eval(x, 15);
+        monotone = monotone && v <= prev + 1e-12 && prev - v < 0.01;
+        prev = v;
+    }
+    CHECK(monotone);
+    CHECK(std::abs(prev) < 1e-9);
+    // Con puntos desactivados, la extensión parte de la envolvente de los medidos
+    auto d = gridOf(5, 4, 40, 30, plane);
+    d.active.assign(20, 1);
+    d.active[0] = 0;   // esquina inferior izquierda sin medir
+    d.extend = 4;
+    d.prepareScattered();
+    CHECK_FALSE(d.inMeasured(3, 3));
+    CHECK(d.inExtrapolated(3, 3));    // a 2,8 mm de la diagonal (10, 0)–(0, 10) de la envolvente
+    CHECK(d.interpolate(3, 3) == doctest::Approx(plane(3, 3)).epsilon(1e-9));
+    CHECK_FALSE(d.inExtrapolated(0.5, 0.5));   // a 6,4 mm: más allá de la extensión
+}
+
+TEST_CASE("0.10.10: aviso (sin bloquear) si el G-code corta en la zona extrapolada")
+{
+    calib::ProjectCalibration pc;
+    pc.settings.heightMap = true;
+    auto plane = [](double x, double y) { return 0.004 * x - 0.003 * y; };
+    auto &h = pc.side(board::MachiningSide::Top).heightMap;
+    h = gridOf(5, 4, 40, 30, plane);
+    calib::JobArea job;
+    job.hasBounds = true;
+    job.minX = 2, job.maxX = 43, job.minY = 2, job.maxY = 20;
+    job.cutPoints = {{2, 2}, {43, 2}, {43, 20}, {2, 20}};   // 3 mm fuera, por la derecha
+    auto has = [](const std::vector<calib::Notice> &v, const std::string &t) {
+        for (const auto &n : v)
+            if (n.title.find(t) != std::string::npos)
+                return n.level;
+        return calib::NoticeLevel::Info;
+    };
+    auto titles = [](const std::vector<calib::Notice> &v) {
+        std::string s;
+        for (const auto &n : v)
+            s += n.title + "\n";
+        return s;
+    };
+    // Sin extensión: fuera de lo medido
+    auto n0 = calib::correctionNotices(pc, {job});
+    INFO(titles(n0));
+    CHECK(has(n0, "El mapa no cubre todo el trabajo") == calib::NoticeLevel::Warning);
+    // Con 5 mm de extensión: corta en la zona extrapolada (aviso, no crítico) y sí queda cubierto
+    h.extend = 5;
+    auto n1 = calib::correctionNotices(pc, {job});
+    INFO(titles(n1));
+    CHECK(has(n1, "zona extrapolada") == calib::NoticeLevel::Warning);
+    bool covered = true;
+    for (const auto &n : n1)
+        covered = covered && n.title.find("no cubre") == std::string::npos;
+    CHECK(covered);
+    // Más allá de la extensión: los dos avisos
+    job.cutPoints.push_back({60, 10});
+    auto n2 = calib::correctionNotices(pc, {job});
+    CHECK(has(n2, "zona extrapolada") == calib::NoticeLevel::Warning);
+    CHECK(has(n2, "no cubre") == calib::NoticeLevel::Warning);
+}

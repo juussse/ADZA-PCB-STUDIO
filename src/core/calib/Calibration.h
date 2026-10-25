@@ -50,6 +50,15 @@ struct ScatterMesh {
     std::vector<std::array<int, 2>> hull;           ///< aristas del contorno (índices de la rejilla)
 };
 
+/// Superficie ajustada por mínimos cuadrados a los puntos medidos: plano o, con 6 puntos o más
+/// (y bien repartidos), cuadrática. Para extrapolar el mapa fuera de lo medido.
+struct SurfaceFit {
+    bool ok = false, quadratic = false;
+    double c[6] = {0, 0, 0, 0, 0, 0};   ///< 1, u, v, u², uv, v² con u = (x − cx)/s, v = (y − cy)/s
+    double cx = 0, cy = 0, s = 1;
+    double eval(double x, double y) const;
+};
+
 struct HeightGrid {
     double x0 = 0, y0 = 0;          ///< primer punto (trabajo, mm)
     double dx = 1, dy = 1;          ///< separación entre puntos
@@ -58,6 +67,28 @@ struct HeightGrid {
     std::vector<char> valid;        ///< 0 = punto sin contacto (agujero…), rellenado
     /// 0 = punto desactivado por el operador en la vista previa (no se midió). Vacío = todos.
     std::vector<char> active;
+    /// Extender el mapa fuera de lo medido (mm): allí la altura sigue la superficie ajustada a
+    /// los puntos medidos (SurfaceFit), con una transición suave desde el borde. 0 = sin extender
+    /// (fuera, la altura del borde). Se limita a maxExtension().
+    double extend = 0;
+    /// Límite de la extensión: min(20 mm, 25 % del lado menor de lo medido).
+    double maxExtension() const;
+    double effectiveExtension() const;
+    /// ¿Está (x, y) dentro de lo medido (la rejilla o, con puntos desactivados, la envolvente de
+    /// los medidos)? ¿En la zona extrapolada (fuera de lo medido, a menos de la extensión)?
+    bool inMeasured(double x, double y) const;
+    bool inExtrapolated(double x, double y) const;
+    /// Contorno de lo medido y zona extrapolada (anillo entre lo medido y lo medido + extensión).
+    geo::Path measuredOutline() const;
+    geo::Paths extrapolatedZone() const;
+    /// Ajuste a los puntos medidos (se calcula al pedirlo).
+    const SurfaceFit &surfaceFit() const;
+    /// Olvida la triangulación y el ajuste en caché (tras cambiar alturas o puntos a mano).
+    void resetCaches() const
+    {
+        meshCache.reset();
+        fitCache.reset();
+    }
     /// Punto de referencia: donde el cero Z de la herramienta coincide con la
     /// superficie. La corrección es la altura relativa a ese punto.
     double refX = 0, refY = 0;
@@ -90,9 +121,14 @@ struct HeightGrid {
 
     /// Caché de la triangulación (compartida entre copias: solo depende de qué puntos entran).
     mutable std::shared_ptr<const ScatterMesh> meshCache;
+    mutable std::shared_ptr<const SurfaceFit> fitCache;
 
 private:
     double interpolateMesh(const ScatterMesh &m, double x, double y) const;
+    /// Punto de lo medido más cercano a (x, y) y su altura. Devuelve true si (x, y) está dentro.
+    bool nearestMeasured(double x, double y, double &qx, double &qy, double &qz) const;
+    /// Nodos que entran en el ajuste y en la malla (activos y con contacto).
+    std::vector<int> usedNodes() const;
 };
 
 /// Rejilla de puntos del mapa de alturas (antes de medir).
@@ -310,6 +346,9 @@ struct JobArea {
     board::MachiningSide side = board::MachiningSide::Top;
     double minX = 0, minY = 0, maxX = 0, maxY = 0;
     bool hasBounds = false;
+    /// Extremos de los tramos de corte (para ver si cortan en la zona extrapolada del mapa).
+    /// Vacío: se usan las esquinas de la caja.
+    std::vector<geo::Point> cutPoints;
 };
 
 /// Avisos antes de exportar o enviar: mapa de alturas desactivado (crítico),

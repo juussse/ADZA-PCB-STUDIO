@@ -173,7 +173,7 @@ const ScatterMesh *HeightGrid::mesh() const
 
 void HeightGrid::prepareScattered()
 {
-    meshCache.reset();
+    resetCaches();
     const ScatterMesh *m = mesh();
     if (!m || m->tris.empty())
         return;
@@ -187,6 +187,221 @@ void HeightGrid::prepareScattered()
             if (!used[k])
                 z[k] = interpolateMesh(*m, x0 + i * dx, y0 + j * dy);
         }
+}
+
+namespace {
+double smoothstep(double t)
+{
+    t = std::clamp(t, 0.0, 1.0);
+    return t * t * (3 - 2 * t);
+}
+
+/// Resuelve A·x = b (n × n) por eliminación con pivote parcial. false si es casi singular.
+bool solveLinear(std::vector<double> A, std::vector<double> b, int n, std::vector<double> &x)
+{
+    double scale = 0;
+    for (double v : A)
+        scale = std::max(scale, std::fabs(v));
+    if (scale <= 0)
+        return false;
+    for (int col = 0; col < n; ++col) {
+        int piv = col;
+        for (int r = col + 1; r < n; ++r)
+            if (std::fabs(A[static_cast<size_t>(r * n + col)]) > std::fabs(A[static_cast<size_t>(piv * n + col)]))
+                piv = r;
+        if (std::fabs(A[static_cast<size_t>(piv * n + col)]) < 1e-10 * scale)
+            return false;
+        if (piv != col) {
+            for (int k = 0; k < n; ++k)
+                std::swap(A[static_cast<size_t>(col * n + k)], A[static_cast<size_t>(piv * n + k)]);
+            std::swap(b[static_cast<size_t>(col)], b[static_cast<size_t>(piv)]);
+        }
+        for (int r = col + 1; r < n; ++r) {
+            const double f = A[static_cast<size_t>(r * n + col)] / A[static_cast<size_t>(col * n + col)];
+            for (int k = col; k < n; ++k)
+                A[static_cast<size_t>(r * n + k)] -= f * A[static_cast<size_t>(col * n + k)];
+            b[static_cast<size_t>(r)] -= f * b[static_cast<size_t>(col)];
+        }
+    }
+    x.assign(static_cast<size_t>(n), 0);
+    for (int r = n - 1; r >= 0; --r) {
+        double s = b[static_cast<size_t>(r)];
+        for (int k = r + 1; k < n; ++k)
+            s -= A[static_cast<size_t>(r * n + k)] * x[static_cast<size_t>(k)];
+        x[static_cast<size_t>(r)] = s / A[static_cast<size_t>(r * n + r)];
+    }
+    return true;
+}
+} // namespace
+
+double SurfaceFit::eval(double x, double y) const
+{
+    const double u = (x - cx) / s, v = (y - cy) / s;
+    return c[0] + c[1] * u + c[2] * v + c[3] * u * u + c[4] * u * v + c[5] * v * v;
+}
+
+std::vector<int> HeightGrid::usedNodes() const
+{
+    std::vector<int> out;
+    for (int k = 0; k < nx * ny; ++k)
+        if (isActive(k) && (valid.empty() || valid[static_cast<size_t>(k)]))
+            out.push_back(k);
+    return out;
+}
+
+const SurfaceFit &HeightGrid::surfaceFit() const
+{
+    if (fitCache)
+        return *fitCache;
+    auto f = std::make_shared<SurfaceFit>();
+    const auto nodes = usedNodes();
+    if (measured() && nodes.size() >= 3) {
+        f->cx = (x0 + x1()) / 2, f->cy = (y0 + y1()) / 2;
+        f->s = std::max({x1() - x0, y1() - y0, 1e-9}) / 2;
+        // Cuadrática con 6 puntos o más (si no queda determinada, plano)
+        for (int terms : {nodes.size() >= 6 ? 6 : 3, 3}) {
+            std::vector<double> A(static_cast<size_t>(terms * terms), 0.0), b(static_cast<size_t>(terms), 0.0), x;
+            for (int k : nodes) {
+                const double u = (x0 + (k % nx) * dx - f->cx) / f->s, v = (y0 + (k / nx) * dy - f->cy) / f->s;
+                const double phi[6] = {1, u, v, u * u, u * v, v * v};
+                for (int r = 0; r < terms; ++r) {
+                    for (int q = 0; q < terms; ++q)
+                        A[static_cast<size_t>(r * terms + q)] += phi[r] * phi[q];
+                    b[static_cast<size_t>(r)] += phi[r] * z[static_cast<size_t>(k)];
+                }
+            }
+            if (solveLinear(A, b, terms, x)) {
+                for (int r = 0; r < terms; ++r)
+                    f->c[r] = x[static_cast<size_t>(r)];
+                f->ok = true;
+                f->quadratic = terms == 6;
+                break;
+            }
+        }
+    }
+    fitCache = f;
+    return *fitCache;
+}
+
+double HeightGrid::maxExtension() const
+{
+    if (!measured())
+        return 0;
+    double minX = x0, maxX = x1(), minY = y0, maxY = y1();
+    if (scattered()) {
+        const auto nodes = usedNodes();
+        if (!nodes.empty()) {
+            minX = minY = 1e300, maxX = maxY = -1e300;
+            for (int k : nodes) {
+                const double x = x0 + (k % nx) * dx, y = y0 + (k / nx) * dy;
+                minX = std::min(minX, x), maxX = std::max(maxX, x), minY = std::min(minY, y), maxY = std::max(maxY, y);
+            }
+        }
+    }
+    return std::max(0.0, std::min(20.0, 0.25 * std::min(maxX - minX, maxY - minY)));
+}
+
+double HeightGrid::effectiveExtension() const
+{
+    return std::clamp(extend, 0.0, maxExtension());
+}
+
+bool HeightGrid::nearestMeasured(double x, double y, double &qx, double &qy, double &qz) const
+{
+    const ScatterMesh *m = mesh();
+    if (!m || m->tris.empty()) {
+        // Rejilla completa: lo medido es su rectángulo
+        qx = std::clamp(x, x0, x1());
+        qy = std::clamp(y, y0, y1());
+        const double u = std::clamp((qx - x0) / dx, 0.0, nx - 1.0), v = std::clamp((qy - y0) / dy, 0.0, ny - 1.0);
+        const int i = std::min(static_cast<int>(u), nx - 2), j = std::min(static_cast<int>(v), ny - 2);
+        const double fu = u - i, fv = v - j;
+        qz = at(i, j) * (1 - fu) * (1 - fv) + at(i + 1, j) * fu * (1 - fv) + at(i, j + 1) * (1 - fu) * fv
+             + at(i + 1, j + 1) * fu * fv;
+        return qx == x && qy == y;
+    }
+    auto px = [&](int k) { return x0 + (k % nx) * dx; };
+    auto py = [&](int k) { return y0 + (k / nx) * dy; };
+    auto zz = [&](int k) { return z[static_cast<size_t>(k)]; };
+    if (x >= x0 - 1e-9 && x <= x1() + 1e-9 && y >= y0 - 1e-9 && y <= y1() + 1e-9) {
+        const int i = std::clamp(static_cast<int>((x - x0) / dx), 0, nx - 2), j = std::clamp(static_cast<int>((y - y0) / dy), 0, ny - 2);
+        const double tol = 1e-9 * (dx + dy);
+        for (int t : m->cells[static_cast<size_t>(j) * (nx - 1) + i]) {
+            const auto &tr = m->tris[static_cast<size_t>(t)];
+            const double ax = px(tr[0]), ay = py(tr[0]), bx = px(tr[1]), by = py(tr[1]), cx = px(tr[2]), cy = py(tr[2]);
+            const double d = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+            if (std::fabs(d) < 1e-300)
+                continue;
+            const double l1 = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / d;
+            const double l2 = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / d;
+            const double l3 = 1 - l1 - l2;
+            if (l1 >= -tol && l2 >= -tol && l3 >= -tol) {
+                qx = x, qy = y;
+                qz = l1 * zz(tr[0]) + l2 * zz(tr[1]) + l3 * zz(tr[2]);
+                return true;
+            }
+        }
+    }
+    // Fuera de los puntos medidos: el punto más cercano del contorno de la malla
+    double best = 1e300;
+    qx = x, qy = y, qz = 0;
+    for (const auto &e : m->hull) {
+        const double ax = px(e[0]), ay = py(e[0]), bx = px(e[1]), by = py(e[1]);
+        const double vx = bx - ax, vy = by - ay, L2 = vx * vx + vy * vy;
+        const double t = L2 > 0 ? std::clamp(((x - ax) * vx + (y - ay) * vy) / L2, 0.0, 1.0) : 0.0;
+        const double cx = ax + vx * t, cy = ay + vy * t;
+        const double d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+        if (d2 < best) {
+            best = d2;
+            qx = cx, qy = cy;
+            qz = zz(e[0]) * (1 - t) + zz(e[1]) * t;
+        }
+    }
+    return best < 1e-18;
+}
+
+bool HeightGrid::inMeasured(double x, double y) const
+{
+    double qx, qy, qz;
+    return measured() && nearestMeasured(x, y, qx, qy, qz);
+}
+
+bool HeightGrid::inExtrapolated(double x, double y) const
+{
+    const double ext = effectiveExtension();
+    if (!measured() || ext <= 0)
+        return false;
+    double qx, qy, qz;
+    if (nearestMeasured(x, y, qx, qy, qz))
+        return false;
+    return std::hypot(x - qx, y - qy) <= ext + 1e-9;
+}
+
+geo::Path HeightGrid::measuredOutline() const
+{
+    geo::Path out;
+    if (!measured())
+        return out;
+    if (const ScatterMesh *m = mesh(); m && !m->tris.empty()) {
+        std::vector<geo::Point> pts;
+        for (int k : m->nodes)
+            pts.push_back({x0 + (k % nx) * dx, y0 + (k / nx) * dy});
+        return geo::convexHull(pts);   // la triangulación de Delaunay cubre la envolvente convexa
+    }
+    out.push_back({x0, y0});
+    out.push_back({x1(), y0});
+    out.push_back({x1(), y1()});
+    out.push_back({x0, y1()});
+    return out;
+}
+
+geo::Paths HeightGrid::extrapolatedZone() const
+{
+    const double ext = effectiveExtension();
+    const geo::Path inner = measuredOutline();
+    if (ext <= 0 || inner.size() < 3)
+        return {};
+    return geo::subtract(geo::offsetRound({inner}, ext), {inner});
 }
 
 double HeightGrid::interpolateMesh(const ScatterMesh &m, double x, double y) const
@@ -234,6 +449,21 @@ double HeightGrid::interpolate(double x, double y) const
 {
     if (!measured())
         return 0;
+    // Fuera de lo medido, con extensión: la superficie ajustada, que parte del borde medido y se
+    // le acerca con una transición suave (a la distancia de la extensión ya es solo el ajuste)
+    const double ext = effectiveExtension();
+    if (ext > 0) {
+        double qx, qy, qz;
+        if (!nearestMeasured(x, y, qx, qy, qz)) {
+            const SurfaceFit &f = surfaceFit();
+            if (!f.ok)
+                return qz;
+            const double d = std::hypot(x - qx, y - qy), dd = std::min(d, ext);
+            const double ex = qx + (x - qx) * dd / d, ey = qy + (y - qy) * dd / d;
+            return f.eval(ex, ey) + (qz - f.eval(qx, qy)) * (1 - smoothstep(dd / ext));
+        }
+        return qz;
+    }
     if (const ScatterMesh *m = mesh())
         return interpolateMesh(*m, x, y);
     const double u = std::clamp((x - x0) / dx, 0.0, nx - 1.0), v = std::clamp((y - y0) / dy, 0.0, ny - 1.0);
@@ -806,13 +1036,39 @@ std::vector<Notice> correctionNotices(const ProjectCalibration &pc, const std::v
                     add(NoticeLevel::Warning, "Puntos del mapa sin contacto" + cara,
                         std::to_string(h.invalidCount()) + " punto(s) no tocaron el cobre (¿agujero o borde?): se "
                         "rellenaron con la media de sus vecinos.");
-                for (const auto &j : jobs)
-                    if (j.hasBounds && (j.side == side) && !h.covers(j.minX, j.minY, j.maxX, j.maxY)) {
-                        add(NoticeLevel::Warning, "El mapa no cubre todo el trabajo" + cara,
-                            "Hay cortes fuera de la zona medida (X " + fmt(h.x0, 1) + "–" + fmt(h.x1(), 1) + ", Y "
-                                + fmt(h.y0, 1) + "–" + fmt(h.y1(), 1) + " mm): allí se usa la altura del borde del mapa.");
-                        break;
+                // ¿Corta fuera de lo medido? En la zona extrapolada (aviso propio) o más allá
+                const double ext = h.effectiveExtension();
+                int inExtra = 0, outside = 0;
+                for (const auto &j : jobs) {
+                    if (!j.hasBounds || j.side != side)
+                        continue;
+                    std::vector<geo::Point> pts = j.cutPoints;
+                    if (pts.empty())
+                        pts = {{j.minX, j.minY}, {j.maxX, j.minY}, {j.maxX, j.maxY}, {j.minX, j.maxY}};
+                    for (const auto &q : pts) {
+                        if (h.inMeasured(q.x, q.y))
+                            continue;
+                        if (ext > 0 && h.inExtrapolated(q.x, q.y)) {
+                            ++inExtra;
+                        } else if (!h.covers(q.x, q.y, q.x, q.y)) {
+                            ++outside;
+                        } else if (ext <= 0 && h.scattered()) {
+                            ++outside;   // dentro de la rejilla pero fuera de los puntos medidos
+                        }
                     }
+                }
+                if (inExtra > 0)
+                    add(NoticeLevel::Warning, "El trabajo corta en la zona extrapolada del mapa" + cara,
+                        "Hay cortes fuera de lo medido, en la extensión del mapa (" + fmt(ext, 1)
+                            + " mm, rayada en la vista): allí la altura se estima con "
+                            + (h.surfaceFit().quadratic ? "una cuadrática ajustada" : "un plano ajustado")
+                            + " a los puntos medidos, no se ha medido. Si puede, mida una zona más amplia.");
+                if (outside > 0)
+                    add(NoticeLevel::Warning, "El mapa no cubre todo el trabajo" + cara,
+                        "Hay cortes fuera de la zona medida (X " + fmt(h.x0, 1) + "–" + fmt(h.x1(), 1) + ", Y "
+                            + fmt(h.y0, 1) + "–" + fmt(h.y1(), 1) + " mm"
+                            + (ext > 0 ? " y su extensión de " + fmt(ext, 1) + " mm" : std::string())
+                            + "): allí se usa la altura del borde del mapa.");
                 const double range = h.maxZ() - h.minZ();
                 add(range > 0.3 ? NoticeLevel::Warning : NoticeLevel::Info, "Desnivel medido" + cara,
                     "La superficie varía " + fmt(range) + " mm en la zona medida."

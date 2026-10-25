@@ -199,6 +199,29 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         f->addRow(QStringLiteral("Altura entre puntos:"), hClear_);
         f->addRow(QStringLiteral("Buscar hasta:"), hBelow_);
         f->addRow(QStringLiteral("Subida antes de medir con precisión:"), hRetract_);
+        hExtend_ = spin(0, 20, 0.0, 1);
+        hExtend_->setObjectName(QStringLiteral("extenderMapa"));
+        hExtend_->setToolTip(QStringLiteral(
+            "Extiende el mapa fuera de lo medido: allí la altura sigue un plano (o una cuadrática, con 6 puntos o más) "
+            "ajustado por mínimos cuadrados a los puntos activos, con una transición suave desde el borde medido. Como "
+            "mucho 20 mm o el 25 % del lado menor de lo medido. La zona extrapolada se ve rayada y, si el G-code corta "
+            "en ella, se avisa (sin bloquear)."));
+        f->addRow(QStringLiteral("Extender mapa:"), hExtend_);
+        hExtendInfo_ = note(QString());
+        hExtendInfo_->setObjectName(QStringLiteral("infoExtenderMapa"));
+        f->addRow(QString(), hExtendInfo_);
+        connect(hExtend_, &QDoubleSpinBox::valueChanged, this, [this](double v) {
+            if (!updating_) {
+                auto sc = sideData();
+                if (sc.heightMap.measured() && sc.heightMap.extend != v) {
+                    sc.heightMap.extend = v;   // se aplica al mapa ya medido
+                    sc.heightMap.resetCaches();
+                    commit(sc);
+                }
+            }
+            updateExtendInfo();
+            emit overlayChanged();
+        });
         hBelow_->setToolTip(QStringLiteral("Profundidad máxima de búsqueda por debajo del punto de referencia"));
         hView_ = new QComboBox;
         hView_->setObjectName(QStringLiteral("vistaMapa"));
@@ -799,6 +822,24 @@ void CalibrationPage::paintOverlay(QPainter &p, const std::function<bool(double,
                 if (pt(e.x, e.y, a))
                     p.drawEllipse(a, 3.5, 3.5);
             }
+    }
+    // Zona extrapolada del mapa de alturas (fuera de lo medido, dentro de la extensión): rayada
+    if (cache_.heightMap.measured() && cache_.heightMap.effectiveExtension() > 0) {
+        QPainterPath zone;
+        zone.setFillRule(Qt::OddEvenFill);
+        for (const auto &path : cache_.heightMap.extrapolatedZone()) {
+            QPolygonF poly;
+            for (const auto &q : path) {
+                QPointF a;
+                if (pt(q.x, q.y, a))
+                    poly << a;
+            }
+            if (poly.size() > 2)
+                zone.addPolygon(poly), zone.closeSubpath();
+        }
+        p.setPen(QPen(QColor(230, 150, 40, 200), 1, Qt::DashLine));
+        p.setBrush(QBrush(QColor(230, 150, 40, 170), Qt::BDiagPattern));
+        p.drawPath(zone);
     }
     // Rastro de la sonda en la última rutina y sus puntos: previstos (rojo), medidos (verde) y
     // fallidos (naranja); el punto donde falló, con una cruz
@@ -1755,6 +1796,34 @@ int CalibrationPage::deactivatePointsInCuts()
     return changed;
 }
 
+void CalibrationPage::updateExtendInfo()
+{
+    if (!hExtendInfo_)
+        return;
+    const auto &h = sideData().heightMap;
+    double limit;
+    if (h.measured()) {
+        limit = h.maxExtension();
+    } else {
+        const auto g = heightMapGrid();
+        limit = std::max(0.0, std::min(20.0, 0.25 * std::min(g.x1 - g.x0, g.y1 - g.y0)));
+    }
+    const double v = hExtend_->value();
+    if (v <= 0) {
+        hExtendInfo_->setText(QStringLiteral("Sin extender: fuera de lo medido se usa la altura del borde (como mucho %1 mm).")
+                                  .arg(num(limit, 1)));
+        return;
+    }
+    QString t = QStringLiteral("Zona extrapolada (rayada): hasta %1 mm fuera de lo medido.").arg(num(std::min(v, limit), 1));
+    if (v > limit + 1e-9)
+        t += QStringLiteral(" <span style='color:#b9770e'>Se limita a %1 mm (20 mm o el 25 % del lado menor de lo "
+                            "medido).</span>")
+                 .arg(num(limit, 1));
+    if (h.measured())
+        t += h.surfaceFit().quadratic ? QStringLiteral(" Ajuste: cuadrática.") : QStringLiteral(" Ajuste: plano.");
+    hExtendInfo_->setText(t);
+}
+
 void CalibrationPage::appendRoutineLog(const QString &line)
 {
     routineLog_->appendPlainText(line);
@@ -2043,6 +2112,7 @@ bool CalibrationPage::measureHeightMap()
     if (run.ok) {
         auto sc = sideData();
         sc.heightMap = run.grid;
+        sc.heightMap.extend = hExtend_->value();
         sc.heightMapDate = now().toStdString();
         sc.heightMapProbe = probe()->name;
         sc.heightMapRecovered = false;
@@ -2392,6 +2462,9 @@ void CalibrationPage::refresh()
     machine_ = machineFn_();
     syncProbes();
     cache_ = sideData();
+    if (cache_.heightMap.measured() && hExtend_)
+        hExtend_->setValue(cache_.heightMap.extend);
+    updateExtendInfo();
     updateSteps();
     const auto &cal = model_->calibration();
     const auto &f = cal.fiducials;
