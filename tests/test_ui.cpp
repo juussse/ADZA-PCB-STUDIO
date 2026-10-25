@@ -3166,3 +3166,171 @@ TEST_CASE("0.10.6: Preparar: arrastrar y hacer zoom con un G-code grande no dibu
     w.model()->setModified(false);
     popup::setAutomaticAnswers(false);
 }
+
+namespace {
+/// Programa de prueba lleno de arcos pequeños (filas cada 1,5 mm con un semicírculo de
+/// 0,75 mm cada 7,5 mm) que cubre el material de 300 × 200 mm: unos 126 000 tramos una vez
+/// interpretado, como «hembra v3.nc».
+QString writeArcsProgram(const QString &dir)
+{
+    std::string g = "G21 G90\nG0 X0 Y0 Z1\nG1 Z-0.5 F900\n";
+    char buf[96];
+    for (int row = 0; row <= 133; ++row) {
+        const double y = row * 1.5;
+        const bool fwd = row % 2 == 0;
+        std::snprintf(buf, sizeof buf, "G1 X%.3f Y%.3f\n", fwd ? 0.0 : 300.0, y);
+        g += buf;
+        for (int k = 0; k < 40; ++k) {
+            const double x0 = fwd ? k * 7.5 : 300 - k * 7.5;
+            const double d = fwd ? 1.5 : -1.5;
+            std::snprintf(buf, sizeof buf, "G%d X%.3f Y%.3f R0.75\nG1 X%.3f\n", k % 2 ? 3 : 2, x0 + d, y, x0 + 5 * d);
+            g += buf;
+        }
+    }
+    g += "G0 Z5\nM30\n";
+    QFile f(dir + "/arcos.nc");
+    if (f.open(QIODevice::WriteOnly))
+        f.write(g.c_str());
+    return f.fileName();
+}
+
+/// ¿Hay trazo de avance (azul claro) en cada bloque de `block` px de la imagen?
+int emptyBlocks(const QImage &img, int block)
+{
+    int empty = 0;
+    for (int by = 0; by + block <= img.height(); by += block)
+        for (int bx = 0; bx + block <= img.width(); bx += block) {
+            bool hit = false;
+            for (int y = by; y < by + block && !hit; ++y)
+                for (int x = bx; x < bx + block && !hit; ++x) {
+                    const QColor c = img.pixelColor(x, y);
+                    hit = c.blue() > 190 && c.green() > 140 && c.red() < 150;
+                }
+            empty += !hit;
+        }
+    return empty;
+}
+
+void spinFor(int ms)
+{
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < ms)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 2);
+}
+} // namespace
+
+TEST_CASE("0.10.7: Preparar: caché con margen, franja al instante al salir de ella, renders cancelados y zoom del menú")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    board::WorkMaterial mat;
+    mat.width = 300;
+    mat.height = 200;
+    mat.thickness = 18;
+    w.model()->setMaterial(mat);
+    const QString arcs = writeArcsProgram(tmp.path());
+    {
+        QFile f(arcs);
+        REQUIRE(f.open(QIODevice::ReadOnly));
+        const auto prog = gcode::parseProgram(f.readAll().toStdString(), gcode::MotionLimits{});
+        MESSAGE("programa de prueba: " << f.size() / 1024 << " KB, " << prog.moves.size() << " tramos");
+        CHECK(prog.moves.size() > 110000);
+    }
+    w.importGcode({arcs});
+    w.showTab(MainWindow::TabPrepare);
+    auto *viewer = w.viewer();
+    viewer->grab();
+    MESSAGE("primer dibujo en el acto (solo lo visible): " << viewer->standardDragStats().lastSyncMs << " ms");
+    REQUIRE(QTest_wait([&] { QApplication::processEvents(); return !viewer->standardRenderRunning(); }));
+    QApplication::processEvents();
+    MESSAGE("vista + margen en otro hilo: " << viewer->standardDragStats().lastBackgroundMs << " ms");
+    const int sync0 = viewer->standardRenders(false);
+    CHECK(sync0 >= 1);
+    // (e) El zoom del menú Ver (y de las teclas) va por el camino rápido, como la rueda; (d) al
+    // cambiar otra vez de escala, el dibujo anterior se cancela
+    viewer->resetStandardDragStats();
+    viewer->zoomBy(2.0);
+    viewer->grab();
+    viewer->zoomBy(2.0);
+    viewer->grab();
+    CHECK(viewer->standardRenders(false) == sync0);
+    CHECK(viewer->standardDragStats().canceled >= 1);
+    REQUIRE(QTest_wait([&] { QApplication::processEvents(); return !viewer->standardRenderRunning(); }));
+    QApplication::processEvents();
+    viewer->grab();
+    REQUIRE(QTest_wait([&] { QApplication::processEvents(); return !viewer->standardRenderRunning(); }));
+    QApplication::processEvents();
+    CHECK(viewer->standardDragStats().cachedFraction == doctest::Approx(1.0));
+    // La vista queda dentro del programa: cada bloque de 64 px tiene trazo
+    const QImage still = viewer->grab().toImage();
+    CHECK(emptyBlocks(still, 64) == 0);
+    // (a) Arrastre dentro del margen: lo que entra ya está en la caché, sin franja
+    viewer->resetStandardDragStats();
+    const QPointF c(viewer->width() / 2.0, viewer->height() / 2.0);
+    QMouseEvent press(QEvent::MouseButtonPress, c, viewer->mapToGlobal(c), Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
+    QApplication::sendEvent(viewer, &press);
+    QPointF q = c;
+    auto moveBy = [&](QPointF d) {
+        q += d;
+        QMouseEvent move(QEvent::MouseMove, q, viewer->mapToGlobal(q), Qt::NoButton, Qt::MiddleButton, Qt::NoModifier);
+        QApplication::sendEvent(viewer, &move);
+        return viewer->grab().toImage();
+    };
+    for (int k = 0; k < 5; ++k) {
+        const QImage f = moveBy(QPointF(30, 0));
+        CHECK(emptyBlocks(f, 64) == 0);
+    }
+    CHECK(viewer->standardDragStats().strips == 0);
+    CHECK(viewer->standardRenders(false) == sync0);
+    // (b) Arrastre largo y rápido (sin dar tiempo al otro hilo): la vista sale de la caché y la
+    // franja nueva se dibuja al instante; ningún fotograma con una zona vacía
+    int worstEmpty = 0;
+    for (int k = 0; k < 8; ++k) {
+        const QImage f = moveBy(QPointF(110, 0));
+        worstEmpty = std::max(worstEmpty, emptyBlocks(f, 64));
+        CHECK(viewer->standardDragStats().uncovered == 0);
+    }
+    CHECK(worstEmpty == 0);
+    const auto st = viewer->standardDragStats();
+    CHECK(st.strips >= 1);
+    MESSAGE("franjas: " << st.strips << ", última " << st.lastStripMs << " ms, máx. " << st.maxStripMs
+                        << " ms, cancelados " << st.canceled << "; en el acto " << st.lastSyncMs
+                        << " ms; en otro hilo (vista + margen) " << st.lastBackgroundMs << " ms");
+    CHECK(st.maxStripMs < 16.0);
+    CHECK(viewer->standardRenders(false) == sync0);
+    // Al soltar, llega la imagen nítida con su margen y deja de hacer falta la franja
+    QMouseEvent release(QEvent::MouseButtonRelease, q, viewer->mapToGlobal(q), Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(viewer, &release);
+    REQUIRE(QTest_wait([&] { QApplication::processEvents(); return !viewer->standardRenderRunning(); }));
+    QApplication::processEvents();
+    MESSAGE("vista + margen en otro hilo, ampliado ×4: " << viewer->standardDragStats().lastBackgroundMs << " ms");
+    viewer->resetStandardDragStats();
+    const QImage settled = viewer->grab().toImage();
+    CHECK(viewer->standardDragStats().strips == 0);
+    CHECK(viewer->standardDragStats().cachedFraction == doctest::Approx(1.0));
+    CHECK(emptyBlocks(settled, 64) == 0);
+    // Arrastre a ritmo de pantalla (16 ms entre fotogramas): la caché casi siempre basta
+    viewer->resetStandardDragStats();
+    QMouseEvent press2(QEvent::MouseButtonPress, q, viewer->mapToGlobal(q), Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
+    QApplication::sendEvent(viewer, &press2);
+    worstEmpty = 0;
+    for (int k = 0; k < 40; ++k) {
+        const QImage f = moveBy(QPointF(-20, -4));
+        worstEmpty = std::max(worstEmpty, emptyBlocks(f, 64));
+        spinFor(16);
+    }
+    CHECK(worstEmpty == 0);
+    MESSAGE("a 60 Hz: franjas " << viewer->standardDragStats().strips << ", máx. " << viewer->standardDragStats().maxStripMs
+                                << " ms");
+    CHECK(viewer->standardDragStats().maxStripMs < 16.0);
+    QMouseEvent release2(QEvent::MouseButtonRelease, q, viewer->mapToGlobal(q), Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(viewer, &release2);
+    CHECK(viewer->standardRenders(false) == sync0);
+    w.model()->setModified(false);
+    popup::setAutomaticAnswers(false);
+}

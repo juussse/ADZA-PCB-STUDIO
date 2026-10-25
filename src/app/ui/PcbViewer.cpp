@@ -602,6 +602,9 @@ void PcbViewer::fitToContent()
 
 void PcbViewer::zoomBy(double factor)
 {
+    // Botones, menú y teclas: el mismo camino rápido que la rueda (imagen escalada al instante y
+    // la nítida en otro hilo)
+    lastInteraction_.start();
     zoomAt(QPointF(width() / 2.0, height() / 2.0), factor);
 }
 
@@ -666,28 +669,8 @@ void PcbViewer::paintEvent(QPaintEvent *)
     if (model_->isStandardMode()) {
         // Sin capas ni operaciones de PCB: el material base y el programa G-code
         drawWorkMaterial(p);
-        if (!stdPrograms_.empty()) {
-            // Imagen en caché: solo se vuelve a dibujar al cambiar la vista o el programa
-            // (mover el ratón, medir o las notificaciones repintan sin coste)
-            const qreal dpr = devicePixelRatioF();
-            const QTransform xf = worldToScreen();
-            const bool sizeOk = !stdCache_.isNull() && stdCache_.size() == size() * dpr;
-            const bool interacting = lastInteraction_.isValid() && lastInteraction_.elapsed() < 300;
-            if (!stdCacheDirty_ && sizeOk && stdCacheXf_ != xf && interacting) {
-                // Arrastrando o con la rueda: la imagen anterior, llevada a la vista actual; la
-                // nueva se dibuja en otro hilo y sustituye a esta al terminar
-                requestStandardRender();
-                p.save();
-                p.setRenderHint(QPainter::SmoothPixmapTransform, false);
-                p.setTransform(stdCacheXf_.inverted() * xf, true);
-                p.drawImage(QPointF(0, 0), stdCache_);
-                p.restore();
-            } else {
-                if (stdCacheDirty_ || !sizeOk || stdCacheXf_ != xf)
-                    renderStandardCache();
-                p.drawImage(QPointF(0, 0), stdCache_);
-            }
-        }
+        if (!stdPrograms_.empty())
+            paintStandardPrograms(p);
         drawMeasurement(p);
         everPainted_ = true;
         return;
@@ -840,76 +823,201 @@ namespace {
 constexpr double kStdLodTol[] = {0.0, 0.02, 0.08, 0.3, 1.2};   // mm
 }
 
-QImage PcbViewer::renderStandardImage(const StdPaths &paths, const QTransform &xf, QSize size, qreal dpr, double scale)
+int PcbViewer::standardLod(double scale, double maxErrorPx)
+{
+    const double tolWorld = maxErrorPx / std::max(1e-9, scale);
+    int lod = 0;
+    for (int k = 0; k < kStdLods; ++k)
+        if (kStdLodTol[k] <= tolWorld)
+            lod = k;
+    return lod;
+}
+
+bool PcbViewer::drawStandardPaths(QPainter &p, const StdPaths &paths, int lod, const QRectF &visibleWorld, bool fast,
+                                  const std::atomic<quint64> *cancel, quint64 serial)
+{
+    // Con `fast` (la franja que se dibuja al instante): líneas de 1 px sin discontinuas, el
+    // camino más rápido del pintor
+    QPen rapid(QColor(150, 162, 184, 150), fast ? 0.0 : 1.0, fast ? Qt::SolidLine : Qt::DashLine);
+    QPen feed(QColor(70, 200, 255), fast ? 0.0 : 1.3);
+    QPen out(QColor(240, 72, 72), fast ? 0.0 : 2.2);
+    const QPen pens[3] = {rapid, feed, out};
+    int n = 0;
+    for (int kind = 0; kind < 3; ++kind) {
+        QPen pen = pens[kind];
+        pen.setCosmetic(true);
+        p.setPen(pen);
+        for (const auto &poly : paths.lines[kind][lod]) {
+            // Un dibujo que ya no hace falta se deja a medias (se mira cada pocas polilíneas)
+            if (cancel && (++n & 31) == 0 && cancel->load(std::memory_order_relaxed) != serial)
+                return false;
+            if (poly.boundingRect().intersects(visibleWorld))
+                p.drawPolyline(poly);
+        }
+    }
+    return true;
+}
+
+QImage PcbViewer::renderStandardImage(const StdPaths &paths, const QTransform &xf, QSize size, qreal dpr, double scale,
+                                      const QRectF &clip, const std::atomic<quint64> *cancel, quint64 serial)
 {
     QImage img(size * dpr, QImage::Format_ARGB32_Premultiplied);
     img.setDevicePixelRatio(dpr);
     img.fill(Qt::transparent);
     // Nivel de detalle: el más simple cuyo error queda por debajo de medio píxel
-    const double tolWorld = 0.5 / std::max(1e-9, scale);
-    int lod = 0;
-    for (int k = 0; k < kStdLods; ++k)
-        if (kStdLodTol[k] <= tolWorld)
-            lod = k;
+    const int lod = standardLod(scale, 0.5);
     QPainter p(&img);
     // Suavizado solo si hay pocos puntos: con decenas de miles es lo que más cuesta
     p.setRenderHint(QPainter::Antialiasing, paths.points[lod] < 20000);
+    const QRectF area = clip.isNull() ? QRectF(QPointF(0, 0), QSizeF(size)) : clip;
+    if (!clip.isNull())
+        p.setClipRect(clip);
     p.setWorldTransform(xf);
-    QPen rapid(QColor(150, 162, 184, 150), 1.0, Qt::DashLine);
-    QPen feed(QColor(70, 200, 255), 1.3);
-    QPen out(QColor(240, 72, 72), 2.2);
-    const QPen pens[3] = {rapid, feed, out};
-    const QRectF visible = xf.inverted().mapRect(QRectF(QPointF(0, 0), QSizeF(size))).adjusted(-1, -1, 1, 1);
-    for (int kind = 0; kind < 3; ++kind) {
-        QPen pen = pens[kind];
-        pen.setCosmetic(true);
-        p.setPen(pen);
-        for (const auto &poly : paths.lines[kind][lod])
-            if (poly.boundingRect().intersects(visible))
-                p.drawPolyline(poly);
-    }
+    const QRectF visible = xf.inverted().mapRect(area).adjusted(-1, -1, 1, 1);
+    if (!drawStandardPaths(p, paths, lod, visible, false, cancel, serial))
+        return QImage();
     return img;
+}
+
+QSize PcbViewer::standardCacheSize() const
+{
+    return QSize(width() + 2 * qRound(width() * kStdMargin), height() + 2 * qRound(height() * kStdMargin));
+}
+
+QTransform PcbViewer::standardCacheTransform() const
+{
+    // Desplazamiento entero: la imagen queda alineada a píxel con la vista
+    return worldToScreen() * QTransform::fromTranslate(qRound(width() * kStdMargin), qRound(height() * kStdMargin));
 }
 
 void PcbViewer::renderStandardCache()
 {
-    stdCacheXf_ = worldToScreen();
+    // En el acto solo la parte visible (cuesta lo mismo que sin margen); el margen, en otro hilo
+    QElapsedTimer t;
+    t.start();
+    stdCacheXf_ = standardCacheTransform();
     stdCacheDirty_ = false;
     ++stdSyncRenders_;
-    stdCache_ = stdPaths_ ? renderStandardImage(*stdPaths_, stdCacheXf_, size(), devicePixelRatioF(), scale_) : QImage();
+    stdCacheValid_ = QRectF(QPointF(qRound(width() * kStdMargin), qRound(height() * kStdMargin)), QSizeF(size()));
+    stdCache_ = stdPaths_ ? renderStandardImage(*stdPaths_, stdCacheXf_, standardCacheSize(), devicePixelRatioF(), scale_,
+                                                stdCacheValid_)
+                          : QImage();
+    if (stdCache_.isNull())
+        stdCacheValid_ = QRectF();
+    stdStats_.lastSyncMs = t.nsecsElapsed() / 1e6;
 }
 
 void PcbViewer::requestStandardRender()
 {
     if (!stdPaths_)
         return;
+    const QTransform target = standardCacheTransform();
     if (stdRender_.isRunning()) {
-        stdRenderPending_ = true;   // al terminar se pide otra con la vista de entonces
-        return;
+        // El que está en marcha sirve si es de esta escala y la vista cabe en su zona con algo de
+        // margen todavía: se deja terminar (si no, mientras se arrastra no acabaría ninguno)
+        const QRectF viewInImg = (worldToScreen().inverted() * stdRenderXf_).mapRect(QRectF(rect()));
+        const double mx = width() * kStdMargin * 0.25, my = height() * kStdMargin * 0.25;
+        const bool sameScale = stdRenderXf_.m11() == target.m11() && stdRenderXf_.m22() == target.m22();
+        const QRectF imgRect(QPointF(0, 0), QSizeF(standardCacheSize()));
+        if (sameScale && stdRenderSerial_ == stdSerial_ && imgRect.adjusted(mx, my, -mx, -my).contains(viewInImg))
+            return;
+        ++stdStats_.canceled;
     }
-    stdRenderPending_ = false;
-    stdRenderXf_ = worldToScreen();
+    const quint64 serial = ++stdRequest_;
+    stdCancel_->store(serial);   // el que estuviera en marcha lo ve y se deja a medias
+    stdRenderXf_ = target;
     stdRenderSerial_ = stdSerial_;
-    stdRender_.setFuture(QtConcurrent::run([paths = stdPaths_, xf = stdRenderXf_, sz = size(), dpr = devicePixelRatioF(),
-                                            scale = scale_] { return renderStandardImage(*paths, xf, sz, dpr, scale); }));
+    stdRender_.setFuture(QtConcurrent::run([paths = stdPaths_, xf = target, sz = standardCacheSize(), dpr = devicePixelRatioF(),
+                                            scale = scale_, cancel = stdCancel_, serial] {
+        QElapsedTimer t;
+        t.start();
+        QImage img = renderStandardImage(*paths, xf, sz, dpr, scale, QRectF(), cancel.get(), serial);
+        if (!img.isNull())
+            img.setText(QStringLiteral("ms"), QString::number(t.nsecsElapsed() / 1e6));
+        return img;
+    }));
 }
 
 void PcbViewer::standardRenderFinished()
 {
     QImage img = stdRender_.result();
-    // Solo vale si las trayectorias y el tamaño siguen siendo los mismos
-    if (stdRenderSerial_ == stdSerial_ && !stdCacheDirty_ && img.size() == size() * devicePixelRatioF()) {
+    // Solo vale si no se canceló y las trayectorias y el tamaño siguen siendo los mismos
+    if (!img.isNull() && stdRenderSerial_ == stdSerial_ && !stdCacheDirty_ && stdCancel_->load() == stdRequest_ &&
+        img.size() == standardCacheSize() * devicePixelRatioF()) {
         stdCache_ = std::move(img);
         stdCacheXf_ = stdRenderXf_;
+        stdCacheValid_ = QRectF(QPointF(0, 0), QSizeF(standardCacheSize()));
+        stdStats_.lastBackgroundMs = stdCache_.text(QStringLiteral("ms")).toDouble();
         ++stdAsyncRenders_;
     }
-    if (stdRenderPending_ || stdCacheXf_ != worldToScreen()) {
-        if (stdCacheXf_ != worldToScreen())
-            requestStandardRender();
-        else
-            stdRenderPending_ = false;
+    update();   // al pintar se pide otro si la vista ya está en otra parte
+}
+
+void PcbViewer::paintStandardPrograms(QPainter &p)
+{
+    // Imagen en caché: solo se vuelve a dibujar al cambiar la vista o el programa (mover el
+    // ratón, medir o las notificaciones repintan sin coste). Cubre la vista y un margen del 50 %
+    // a cada lado: al arrastrar, lo que entra ya está dibujado.
+    const qreal dpr = devicePixelRatioF();
+    const QTransform xf = worldToScreen();
+    const QTransform target = standardCacheTransform();
+    const QRectF imgRect(QPointF(0, 0), QSizeF(standardCacheSize()));
+    const bool interacting = lastInteraction_.isValid() && lastInteraction_.elapsed() < 300;
+    const bool sizeOk = !stdCache_.isNull() && stdCache_.size() == standardCacheSize() * dpr;
+    auto sameScale = [](const QTransform &a, const QTransform &b) { return a.m11() == b.m11() && a.m22() == b.m22(); };
+    const bool renderingThis = stdRender_.isRunning() && stdRenderSerial_ == stdSerial_ && sameScale(stdRenderXf_, target);
+    if (stdCacheDirty_ || !sizeOk || (!sameScale(stdCacheXf_, target) && !interacting && !renderingThis))
+        renderStandardCache();
+    if (stdCache_.isNull())
+        return;
+    // De la imagen en caché a la pantalla (traslación pura si no cambió la escala)
+    const QTransform toScreen = stdCacheXf_.inverted() * xf;
+    const QRect view = rect();
+    const QRectF coveredF = toScreen.mapRect(stdCacheValid_).intersected(QRectF(view));
+    // Solo cuentan los píxeles cubiertos del todo
+    const QRect covered(QPoint(static_cast<int>(std::ceil(coveredF.left() - 1e-6)), static_cast<int>(std::ceil(coveredF.top() - 1e-6))),
+                        QPoint(static_cast<int>(std::floor(coveredF.right() + 1e-6)) - 1,
+                               static_cast<int>(std::floor(coveredF.bottom() + 1e-6)) - 1));
+    p.save();
+    p.setRenderHint(QPainter::SmoothPixmapTransform, false);
+    p.setTransform(toScreen, true);
+    p.drawImage(QPointF(0, 0), stdCache_);
+    p.restore();
+    const QRegion missing = QRegion(view).subtracted(covered.isValid() && !coveredF.isEmpty() ? QRegion(covered) : QRegion());
+    const double viewArea = double(view.width()) * view.height();
+    stdStats_.cachedFraction = viewArea > 0 && covered.isValid() ? double(covered.width()) * covered.height() / viewArea : 0;
+    stdStats_.uncovered = 0;
+    if (!missing.isEmpty() && stdPaths_) {
+        // La vista salió de la imagen en caché (arrastre largo o zoom hacia fuera): la franja que
+        // entra se dibuja ahora con poco detalle (error ≤ 3 px, sin suavizado) y la nítida llega
+        // del otro hilo. Así nunca se ve una zona vacía.
+        QElapsedTimer t;
+        t.start();
+        const int lod = standardLod(scale_, 3.0);
+        p.save();
+        p.setRenderHint(QPainter::Antialiasing, false);
+        for (const QRect &r : missing) {
+            p.setClipRect(r);
+            p.setWorldTransform(xf);
+            drawStandardPaths(p, *stdPaths_, lod, xf.inverted().mapRect(QRectF(r)).adjusted(-1, -1, 1, 1), true);
+            p.resetTransform();
+        }
+        p.restore();
+        stdStats_.lastStripMs = t.nsecsElapsed() / 1e6;
+        stdStats_.maxStripMs = std::max(stdStats_.maxStripMs, stdStats_.lastStripMs);
+        ++stdStats_.strips;
+    } else if (!missing.isEmpty()) {
+        stdStats_.uncovered = 1 - stdStats_.cachedFraction;
     }
-    update();
+    // ¿Hace falta una imagen nueva? Otra escala, la imagen sin terminar, algo sin cubrir, poco
+    // margen por algún lado (se adelanta al arrastre) o desplazada una fracción de píxel
+    const QRectF viewInCache = (xf.inverted() * stdCacheXf_).mapRect(QRectF(view));
+    const double mx = width() * kStdMargin * 0.5, my = height() * kStdMargin * 0.5;
+    const bool lowMargin = !imgRect.adjusted(mx, my, -mx, -my).contains(viewInCache);
+    auto frac = [dpr](double v) { return std::fabs(v * dpr - std::round(v * dpr)) > 1e-6; };
+    const bool fractional = frac(toScreen.dx()) || frac(toScreen.dy());
+    if (!sameScale(stdCacheXf_, target) || stdCacheValid_ != imgRect || !missing.isEmpty() || lowMargin || fractional)
+        requestStandardRender();
 }
 
 void PcbViewer::rebuildStandardPaths()
@@ -924,9 +1032,12 @@ void PcbViewer::rebuildStandardPaths()
         return q.x < -eps || q.y < -eps || q.x > m.width + eps || q.y > m.height + eps;
     };
     // Polilíneas por tipo de tramo (0 rápido, 1 avance, 2 fuera del material): se encadenan
-    // mientras el recorrido es continuo y del mismo tipo; cada una, partida en trozos de
-    // tamaño moderado para descartar deprisa lo que queda fuera de la vista
+    // mientras el recorrido es continuo y del mismo tipo; cada una, partida en trozos pequeños
+    // (≤ kStdChunkMm de lado, ≤ 512 puntos) para descartar deprisa lo que queda fuera de la zona
+    // que se dibuja: una franja de la vista solo dibuja los trozos que la tocan
+    constexpr double kStdChunkMm = 6.0;
     std::vector<QPolygonF> full[3];
+    QRectF chunkBox[3];
     int lastKind = -1;
     QPointF lastEnd;
     for (const auto &prog : stdPrograms_) {
@@ -936,9 +1047,19 @@ void PcbViewer::rebuildStandardPaths()
             const bool inside = std::min(mv.from.z, mv.to.z) < -eps;
             const int kind = mv.kind == gcode::MoveKind::Rapid ? 0 : inside && (outXY(mv.from) || outXY(mv.to)) ? 2 : 1;
             const QPointF a(mv.from.x, mv.from.y), b(mv.to.x, mv.to.y);
-            if (kind != lastKind || a != lastEnd || full[kind].back().size() > 4000)
+            QRectF &box = chunkBox[kind];
+            const bool grown = kind == lastKind && a == lastEnd &&
+                               (std::max(box.right(), b.x()) - std::min(box.left(), b.x()) > kStdChunkMm ||
+                                std::max(box.bottom(), b.y()) - std::min(box.top(), b.y()) > kStdChunkMm);
+            if (kind != lastKind || a != lastEnd || grown || full[kind].back().size() >= 512) {
                 full[kind].push_back(QPolygonF{a});
+                box = QRectF(a, a);
+            }
             full[kind].back() << b;
+            box.setLeft(std::min(box.left(), b.x()));
+            box.setRight(std::max(box.right(), b.x()));
+            box.setTop(std::min(box.top(), b.y()));
+            box.setBottom(std::max(box.bottom(), b.y()));
             lastKind = kind;
             lastEnd = b;
         }
@@ -1164,12 +1285,10 @@ void PcbViewer::keyPressEvent(QKeyEvent *e)
         return;
     }
     if (e->key() == Qt::Key_Plus || e->key() == Qt::Key_Equal) {
-        lastInteraction_.start();
         zoomBy(1.25);
         return;
     }
     if (e->key() == Qt::Key_Minus) {
-        lastInteraction_.start();
         zoomBy(1 / 1.25);
         return;
     }

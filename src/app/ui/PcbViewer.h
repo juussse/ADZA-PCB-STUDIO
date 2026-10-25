@@ -52,6 +52,23 @@ public:
     /// otro hilo (pruebas: al arrastrar o hacer zoom no se dibujan en el de la interfaz).
     int standardRenders(bool background) const { return background ? stdAsyncRenders_ : stdSyncRenders_; }
     bool standardRenderRunning() const { return stdRender_.isRunning(); }
+    /// Diagnóstico del arrastre en modo estándar: franjas dibujadas al instante (con poco detalle)
+    /// porque la vista salió de la imagen en caché, tiempo de la última y de la más lenta (ms),
+    /// dibujos en segundo plano cancelados y parte de la vista (0–1) que en el último fotograma
+    /// no cubría ni la imagen en caché ni la franja (debe ser siempre 0).
+    struct StandardDragStats {
+        int strips = 0;
+        double lastStripMs = 0, maxStripMs = 0;
+        int canceled = 0;
+        double uncovered = 0;
+        double cachedFraction = 1;   ///< parte de la vista cubierta por la imagen en caché
+        double lastBackgroundMs = 0; ///< último dibujo completo (vista + margen) en otro hilo
+        double lastSyncMs = 0;       ///< último dibujo en el acto (solo la parte visible)
+    };
+    StandardDragStats standardDragStats() const { return stdStats_; }
+    void resetStandardDragStats() { stdStats_ = StandardDragStats{}; }
+    /// Margen de la imagen en caché a cada lado, como fracción del lado de la vista.
+    static constexpr double kStdMargin = 0.5;
     void setShowGrid(bool on);
     void setShowMachineArea(bool on);
     void setTool(Tool t);
@@ -153,11 +170,19 @@ private:
     bool hasMachine_ = false;
     // Modo Sender estándar: trayectorias del programa (coordenadas de trabajo)
     void rebuildStandardPaths();
-    /// Dibuja las trayectorias del programa (con el nivel de detalle del zoom) en `stdCache_`.
+    /// Dibuja en el acto (hilo de la interfaz) la parte visible de las trayectorias en `stdCache_`;
+    /// el margen alrededor lo completa después otro hilo.
     void renderStandardCache();
-    /// Pide en otro hilo la imagen de las trayectorias para la vista actual (al mover o hacer zoom).
+    /// Pide en otro hilo la imagen de las trayectorias (vista actual + margen); cancela la anterior
+    /// si ya no sirve para la vista actual.
     void requestStandardRender();
     void standardRenderFinished();
+    /// Trayectorias del modo estándar en el visor: imagen en caché movida/escalada y, donde no
+    /// llega, una franja dibujada al instante con poco detalle.
+    void paintStandardPrograms(QPainter &p);
+    /// De la vista (píxeles lógicos) a la imagen en caché: la vista más el margen a cada lado.
+    QTransform standardCacheTransform() const;
+    QSize standardCacheSize() const;
     std::vector<std::shared_ptr<const gcode::Program>> stdPrograms_;
     /// Trayectorias como polilíneas, por tipo (rápido, avance, fuera del material) y nivel de
     /// detalle: el nivel k quita los puntos a menos de kStdLodTol[k] mm del anterior. Un programa
@@ -168,21 +193,35 @@ private:
         std::vector<QPolygonF> lines[3][kStdLods];
         size_t points[kStdLods] = {};
     };
-    static QImage renderStandardImage(const StdPaths &paths, const QTransform &xf, QSize size, qreal dpr, double scale);
+    /// Nivel de detalle cuyo error queda por debajo de `maxErrorPx` píxeles a la escala dada.
+    static int standardLod(double scale, double maxErrorPx);
+    /// Dibuja las trayectorias con el nivel `lod` en `p` (ya con la transformación del mundo),
+    /// solo las que tocan `visibleWorld`. Devuelve false si se canceló (`cancel` ≠ `serial`).
+    static bool drawStandardPaths(QPainter &p, const StdPaths &paths, int lod, const QRectF &visibleWorld, bool fast,
+                                  const std::atomic<quint64> *cancel = nullptr, quint64 serial = 0);
+    /// Imagen de `size` (lógico) con las trayectorias vistas con `xf`; con `clip`, solo esa zona de
+    /// la imagen. Nula si se canceló.
+    static QImage renderStandardImage(const StdPaths &paths, const QTransform &xf, QSize size, qreal dpr, double scale,
+                                      const QRectF &clip = QRectF(), const std::atomic<quint64> *cancel = nullptr,
+                                      quint64 serial = 0);
     std::shared_ptr<const StdPaths> stdPaths_;
     quint64 stdSerial_ = 0;     ///< cambia con cada versión de las trayectorias
     QRectF stdBounds_;
-    QImage stdCache_;           ///< trayectorias ya dibujadas para la vista `stdCacheXf_`
-    QTransform stdCacheXf_;
+    QImage stdCache_;           ///< trayectorias ya dibujadas: la vista `stdCacheXf_` más el margen
+    QTransform stdCacheXf_;     ///< del mundo a la imagen en caché (píxeles lógicos)
+    QRectF stdCacheValid_;      ///< parte de la imagen ya dibujada (píxeles lógicos de la imagen)
     bool stdCacheDirty_ = true;
     // Al arrastrar o hacer zoom se dibuja la imagen anterior movida y escalada (no cuesta nada)
-    // mientras otro hilo dibuja la nueva: la interfaz nunca espera a las trayectorias
+    // mientras otro hilo dibuja la nueva: la interfaz nunca espera a las trayectorias. Un dibujo
+    // que ya no sirve (la vista se fue de su zona o cambió la escala) se cancela.
     QFutureWatcher<QImage> stdRender_;
-    QTransform stdRenderXf_;
+    QTransform stdRenderXf_;    ///< del mundo a la imagen que se está dibujando
     quint64 stdRenderSerial_ = 0;
-    bool stdRenderPending_ = false;
+    std::shared_ptr<std::atomic<quint64>> stdCancel_ = std::make_shared<std::atomic<quint64>>(0);
+    quint64 stdRequest_ = 0;    ///< número del último dibujo pedido (los anteriores se cancelan)
     QElapsedTimer lastInteraction_;
     int stdSyncRenders_ = 0, stdAsyncRenders_ = 0;
+    StandardDragStats stdStats_;
     bool showGrid_ = true;
     bool showMachineArea_ = true;
     Tool tool_ = Tool::Pan;

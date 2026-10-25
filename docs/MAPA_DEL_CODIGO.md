@@ -1,4 +1,4 @@
-# Mapa del código — Adza PCB Studio (v0.10.6)
+# Mapa del código — Adza PCB Studio (v0.10.7)
 
 Este documento dice **dónde está cada archivo, qué hace y dónde tocar** para cambiar
 algo. Está pensado para adaptar el programa a tu gusto sin tener que leerlo entero.
@@ -226,7 +226,7 @@ escalados pasan a tramos G1 con `arcPoints()`; `lineMap` da la línea original d
 
 | Archivo | Qué hace |
 |---|---|
-| `PcbViewer.h/.cpp` | **Visor 2D** de capas y trayectorias (también en Operaciones): zoom, desplazamiento, medir (`M`), ajustar (`F`), rejilla, área de la máquina, material. Dibujo por mosaicos con `ViewerTiles`. `drawOverlay`, `drawGrid`, `drawStock`, `drawMeasurement`. |
+| `PcbViewer.h/.cpp` | **Visor 2D** de capas y trayectorias (también en Operaciones): zoom, desplazamiento, medir (`M`), ajustar (`F`), rejilla, área de la máquina, material. Dibujo por mosaicos con `ViewerTiles`. `drawOverlay`, `drawGrid`, `drawStock`, `drawMeasurement`. Modo estándar: `paintStandardPrograms()` (imagen en caché con margen `kStdMargin`, franja al instante, cancelación de dibujos viejos; diagnóstico en `standardDragStats()`). |
 | `ViewerTiles.h/.cpp` | Motor de dibujo por mosaicos de 256 px en varios hilos (rendimiento; ver `docs/RENDIMIENTO.md`). |
 | `PcbViewer3D.h/.cpp` | Vista previa 3D de la placa (cámara orbital, sin OpenGL). |
 | `ViewCube.h/.cpp` | Cubo de orientación de las vistas 3D (tamaño, transparencia, arrastre). |
@@ -362,7 +362,7 @@ Ejecutar: en Qt Creator, *Herramientas → Pruebas*, o `ctest` en la carpeta de 
 | Colores de la placa simulada | `ui/SimulationView.cpp` → `cellColor()`. |
 | Modo Sender estándar: color, intensidad y altura del degradado | `ui/Controls.h` → `GradientVeil::color_` (alfa = intensidad), `ui/MainWindow.cpp` → `veil_->setCoverage(1.0 / 6.0)`; duración en `GradientVeil::kShowMs` / `kHideMs`. |
 | Qué secciones de Preparar se ven en cada modo de trabajo | `ui/MainWindow.cpp` → `sections_` (campo `modes`) en `buildPreparePage`. |
-| Rendimiento con G-code grande | Preparar: `ui/PcbViewer.cpp` → `rebuildStandardPaths()` (niveles de detalle `kStdLodTol`, en un `StdPaths` inmutable), `renderStandardImage()`, `renderStandardCache()` y, al arrastrar o con la rueda, `requestStandardRender()`/`standardRenderFinished()` (imagen anterior movida y la nueva en otro hilo; ventana de 300 ms en `lastInteraction_`); Simular recibe los programas ya interpretados (`SimulationPage::loadFiles(files, parsed)`); arranque de material: `core/sim/MaterialSim.cpp` → `HeightMap::cut()` (salta el círculo ya cortado por el tramo anterior con fresa plana); vista 3D: `ui/ReliefRender.cpp` y la caché `reliefKey_` en `ui/SimulationView.cpp`. |
+| Rendimiento con G-code grande | Preparar: `ui/PcbViewer.cpp` → `rebuildStandardPaths()` (niveles de detalle `kStdLodTol` y trozos de ≤ `kStdChunkMm` mm, en un `StdPaths` inmutable), `renderStandardImage()`, `renderStandardCache()` (en el acto solo lo visible) y `paintStandardPrograms()`: la caché cubre la vista y un margen (`PcbViewer::kStdMargin`, 0,5 = 50 % por lado; `standardCacheTransform()`, `stdCacheValid_`); lo que queda fuera se dibuja al instante con `drawStandardPaths(…, fast = true)` y el nivel de `standardLod(scale, 3.0)` (error ≤ 3 px); `requestStandardRender()` cancela el dibujo en curso si ya no sirve (`stdCancel_`) y `standardRenderFinished()` lo coloca; ventana de 300 ms en `lastInteraction_` (la marcan la rueda, el arrastre y `zoomBy()`, que usan el menú Ver y las teclas +/−); Simular recibe los programas ya interpretados (`SimulationPage::loadFiles(files, parsed)`); arranque de material: `core/sim/MaterialSim.cpp` → `HeightMap::cut()` (salta el círculo ya cortado por el tramo anterior con fresa plana); vista 3D: `ui/ReliefRender.cpp` y la caché `reliefKey_` en `ui/SimulationView.cpp`. |
 | Material de la vista de Dispositivo (prisma translúcido) | `ui/CncPage.cpp` → `view_->setSimpleStock(true)`; dibujo en `ui/SimulationView.cpp` → `drawSimpleStock()` (alfa de las caras y aristas). |
 | Colores del sólido de Simular (mesa, paredes, caras laterales) | `ui/SimulationView.cpp` → `drawBoard()` (parámetros `rp.sideColor`, `rp.wallTop`, `rp.wallDeep`); valores por defecto en `ui/ReliefRender.h` (`bedColor`). |
 | Centro de giro de la colocación del G-code | `core/gcode/Transform.h` → `JobTransform::pivot`; `services/GcodeExport.cpp` → `buildStandardJob()`; desplegable `pivoteColocacion` en `ui/GcodeJobPanel.cpp`. |
