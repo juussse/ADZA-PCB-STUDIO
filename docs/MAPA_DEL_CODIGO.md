@@ -1,4 +1,4 @@
-# Mapa del código — Adza PCB Studio (v0.10.11)
+# Mapa del código — Adza PCB Studio (v0.10.12)
 
 Este documento dice **dónde está cada archivo, qué hace y dónde tocar** para cambiar
 algo. Está pensado para adaptar el programa a tu gusto sin tener que leerlo entero.
@@ -227,7 +227,7 @@ escalados pasan a tramos G1 con `arcPoints()`; `lineMap` da la línea original d
 
 | Archivo | Qué hace |
 |---|---|
-| `PcbViewer.h/.cpp` | **Visor 2D** de capas y trayectorias (también en Operaciones): zoom, desplazamiento, medir (`M`), ajustar (`F`), rejilla, área de la máquina, material. Dibujo por mosaicos con `ViewerTiles`. `drawOverlay`, `drawGrid`, `drawStock`, `drawMeasurement`. Modo estándar: `paintStandardPrograms()` (imagen en caché con margen `kStdMargin`, franja al instante, cancelación de dibujos viejos; diagnóstico en `standardDragStats()`). |
+| `PcbViewer.h/.cpp` | **Visor 2D** de capas y trayectorias (también en Operaciones): zoom, desplazamiento, medir (`M`), ajustar (`F`), rejilla, área de la máquina, material. Dibujo por mosaicos con `ViewerTiles`. `drawOverlay`, `drawGrid`, `drawStock`, `drawMeasurement`. Modo estándar: `paintStandardPrograms()` (imagen en caché con margen `kStdMargin`, franja al instante, cancelación de dibujos viejos; diagnóstico en `standardDragStats()`). Corte por secciones: `setStandardMoveStates()` (colores por estado, `kStdKinds` y los lápices de `drawStandardPaths()`), `drawSections()`, arrastrar secciones y fiduciales (`mousePressEvent`/`mouseMoveEvent`/`mouseReleaseEvent`, `dragPlan_`), `setPlacingFiducials()`; señales `sectionClicked`, `placingFinished`. |
 | `ViewerTiles.h/.cpp` | Motor de dibujo por mosaicos de 256 px en varios hilos (rendimiento; ver `docs/RENDIMIENTO.md`). |
 | `PcbViewer3D.h/.cpp` | Vista previa 3D de la placa (cámara orbital, sin OpenGL). |
 | `ViewCube.h/.cpp` | Cubo de orientación de las vistas 3D (tamaño, transparencia, arrastre). |
@@ -235,6 +235,7 @@ escalados pasan a tramos G1 con `arcPoints()`; `lineMap` da la línea original d
 | `BoardSetupPanel.h/.cpp` | Material: tamaño, espesor, margen, una/dos caras. |
 | `ReliefRender.h/.cpp` | **Sólido 3D** de la pieza en Simular: malla del mapa de alturas (≤ 600 vértices por lado) rasterizada por software en franjas paralelas, color de la textura por píxel con perspectiva (en las paredes, degradado según la altura: `wallTop`/`wallDeep`), lo atravesado en el fondo con el color de la mesa (`bedColor`), caras laterales con el perfil del borde (`sideColor`), luz por la normal (Sobel de radio 2) y búfer de profundidad que usa `Render3D` para la herramienta. |
 | `MaterialPanel.h/.cpp` | Material base del modo Sender estándar: tipo, tamaño, altura, sondas que admite y validación. |
+| `SectionPanel.h/.cpp` | Preparar → **Placa por secciones** (modo estándar): activar (`cortePorSecciones`), tamaño (`anchoSeccion`, `altoSeccion`), fiduciales (`fiducialesSecciones`, `colocarFiduciales`, `sugerirFiduciales`), secciones (`listaSecciones`, `anadirSeccion`, `quitarSeccion`, `repartirSecciones`, `xSeccion`/`ySeccion`), resumen y avisos (`resumenSecciones`, `avisosSecciones`), `olvidarHechas`. El reparto lo calcula `MainWindow::refreshSections()` con `services/GcodeExport.cpp` → `sectionsView()`. |
 | `GcodeJobPanel.h/.cpp` | Preparar → Programa G-code (modo estándar): archivos, orden, **colocación en el material** (desplazar, girar, espejo, escala, centrar, a X0 Y0), resumen, avisos por línea y si se puede enviar. |
 | `DesignTransformPanel.h/.cpp` | Rotar/desplazar el diseño sobre el material. |
 | `CenterFrameTool.h/.cpp` | Herramienta para centrar el diseño en el material. |
@@ -350,6 +351,7 @@ Ejecutar: en Qt Creator, *Herramientas → Pruebas*, o `ctest` en la carpeta de 
 | Campos del panel de una operación | `ui/OperationEditor.cpp` → `populate()` y `collect()` (leer); los avances y el husillo, en `loadToolFields()` / `collectToolFields()`. |
 | Color de los valores distintos a la herramienta | `ui/Theme.cpp` → `QDoubleSpinBox[valorDistinto="true"]`. |
 | Subida antes de la medición precisa (mapa de alturas) | `ui/CalibrationPage.cpp` → `hRetract_` («Subida antes de medir con precisión»); `core/calib/ProbeRoutines.cpp` → `probeHeightMap` y `Prober::setRetract`. |
+| Corte por secciones en Preparar (colores, tamaño por defecto, reparto de la placa, fiduciales sugeridos) | `ui/PcbViewer.cpp` → lápices al principio de `drawStandardPaths()` (hecho, sin sección, elegida, apartada) y `drawSections()`; `ui/SectionPanel.cpp` → `setEnabledPlan()` (recorrido − 20 mm), `tileSections()`, `suggestFiducials()`; `services/GcodeExport.cpp` → `sectionsView()` (estados por movimiento). |
 | Puntos de calibración activables (vista previa, colores, reglas, margen de los cortes) | `ui/CalibrationPage.cpp` → `startPreview()`, `updatePreviewPanel()`, `previewClick()` (radio de elección `kPickPx`), `deactivatePointsInCuts()` (radio de la herramienta + el de la sonda), colores al final de `paintOverlay()`; reglas en `core/calib/Calibration.cpp` → `heightSelectionProblem()`, `edgeSelectionProblem()`; guardado en `services/ProjectFile.cpp` (`heightSelection`, `edgeSelection`, `heightMap.active`). |
 | Búsqueda de bordes: retirada del canto, distancias y subida | `ui/CalibrationPage.cpp` → controles de la pestaña Bordes (`eRetreat_`, `eRetract_`, `eInset_`…); `core/calib/ProbeRoutines.cpp` → `probeEdges`, lambda `edgePoint`. |
 | Reconocer otras extensiones o nombres de capas | `core/layers/LayerClassifier.cpp` → tabla de extensiones y `classify()`. |

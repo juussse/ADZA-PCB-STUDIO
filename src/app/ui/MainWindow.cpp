@@ -10,6 +10,7 @@
 #include "LayerPanel.h"
 #include "MaterialPanel.h"
 #include "GcodeJobPanel.h"
+#include "SectionPanel.h"
 #include "MachineProfileDialog.h"
 #include "MessagesPanel.h"
 #include "Notifications.h"
@@ -153,6 +154,15 @@ MainWindow::MainWindow(QWidget *parent)
     materialPanel_ = new MaterialPanel(model_);
     gcodePanel_ = new GcodeJobPanel(model_);
     connect(gcodePanel_, &GcodeJobPanel::openRequested, this, &MainWindow::chooseGcodeFiles);
+    sectionPanel_ = new SectionPanel(model_, [this] { return machine_; });
+    connect(sectionPanel_, &SectionPanel::selectedSectionChanged, this, [this](int i) {
+        viewer_->setSelectedSection(i);
+        refreshSections();   // las de la sección elegida, resaltadas
+    });
+    connect(viewer_, &PcbViewer::sectionClicked, sectionPanel_, &SectionPanel::setSelectedSection);
+    connect(sectionPanel_, &SectionPanel::placeFiducialsRequested, viewer_, &PcbViewer::setPlacingFiducials);
+    connect(viewer_, &PcbViewer::placingFinished, sectionPanel_, &SectionPanel::placingFinished);
+    connect(model_, &ProjectModel::sectionsChanged, this, &MainWindow::refreshSections);
     transformPanel_ = new DesignTransformPanel(model_);
 
     pages_ = new QStackedWidget;
@@ -561,6 +571,8 @@ QWidget *MainWindow::buildPreparePage()
          materialPanel_, kStandardMode},
         {QStringLiteral("programa"), QStringLiteral("Programa G-code"), QStringLiteral("code"), QStringLiteral("G-code"),
          gcodePanel_, kStandardMode},
+        {QStringLiteral("secciones"), QStringLiteral("Placa por secciones"), QStringLiteral("grid"), QStringLiteral("Secciones"),
+         sectionPanel_, kStandardMode},
         {QStringLiteral("placa"), QStringLiteral("Placa y material"), QStringLiteral("board"), QStringLiteral("Placa"),
          boardPanel_, kPcbMode},
         {QStringLiteral("capas"), QStringLiteral("Capas del proyecto"), QStringLiteral("layers"), QStringLiteral("Capas"),
@@ -1041,8 +1053,29 @@ void MainWindow::refreshStandardJob()
     auto job = std::make_shared<StandardJob>(buildStandardJob(*model_, machine_));
     standardJob_ = job;
     gcodePanel_->setJob(job);
+    sectionsView_.reset();
+    viewer_->setStandardMoveStates({});
     viewer_->setStandardPrograms(job->programs);
     simPage_->loadFiles(job->job.files, job->programs);   // ya interpretados con los límites de la máquina
+    refreshSections();
+}
+
+void MainWindow::refreshSections()
+{
+    if (!model_->isStandardMode() || !standardJob_ || !model_->sectionPlan().enabled) {
+        if (sectionsView_ || !model_->sectionPlan().enabled) {
+            sectionsView_.reset();
+            viewer_->setStandardMoveStates({});
+            sectionPanel_->setView(nullptr);
+        }
+        return;
+    }
+    auto v = std::make_shared<SectionsView>(
+        app::sectionsView(*model_, *standardJob_, machine_, sectionPanel_->selectedSection()));
+    sectionsView_ = v;
+    sectionPanel_->setView(v);
+    viewer_->setSelectedSection(sectionPanel_->selectedSection());
+    viewer_->setStandardMoveStates(v->moveState);
 }
 
 void MainWindow::chooseFiles()

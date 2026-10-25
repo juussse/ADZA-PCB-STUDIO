@@ -35,6 +35,8 @@ class CncPage;
 class DesignTransformPanel;
 class GradientVeil;
 class GcodeJobPanel;
+class SectionPanel;
+struct SectionsView;
 struct StandardJob;
 class MaterialPanel;
 class FloatingPanel;
@@ -76,6 +78,9 @@ public:
     void importGcode(const QStringList &paths);
     /// Último resultado de la validación del trabajo estándar (nulo en modo PCB).
     std::shared_ptr<const StandardJob> standardJob() const { return standardJob_; }
+    /// Corte por secciones: el reparto actual (nulo si no está activado) y su panel.
+    std::shared_ptr<const SectionsView> sectionsView() const { return sectionsView_; }
+    SectionPanel *sectionPanel() const { return sectionPanel_; }
     void setThemeMode(bool dark);
     /// «Enviar a la CNC…»: prepara el trabajo y abre el diálogo de envío.
     void openSendDialog();
@@ -133,6 +138,8 @@ private:
     void refreshSectionVisibility();
     /// Vuelve a validar el trabajo del modo estándar y lo pasa al panel, al visor y a Simular.
     void refreshStandardJob();
+    /// Recalcula el reparto de las trayectorias entre las secciones y lo muestra.
+    void refreshSections();
     void chooseGcodeFiles();
     void returnFloatingSection();
     void updateViewMenuText();
@@ -169,6 +176,8 @@ private:
     GradientVeil *veil_ = nullptr;
     GcodeJobPanel *gcodePanel_ = nullptr;
     std::shared_ptr<const StandardJob> standardJob_;
+    SectionPanel *sectionPanel_ = nullptr;
+    std::shared_ptr<const SectionsView> sectionsView_;
     QAction *actMenuFab_ = nullptr, *actMenuZip_ = nullptr, *actMenuGcode_ = nullptr;
     bool animateMode_ = true;
     QAction *actDark_ = nullptr;

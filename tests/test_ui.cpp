@@ -21,6 +21,7 @@
 #include "ui/SendJobDialog.h"
 #include "ui/Theme.h"
 #include "ui/PcbViewer.h"
+#include "ui/SectionPanel.h"
 #include "ui/OperationEditor.h"
 #include "ui/BoardSetupPanel.h"
 #include "ui/GrblSettingsDialog.h"
@@ -3764,6 +3765,189 @@ TEST_CASE("0.10.10: «Extender mapa»: límite, zona rayada, aviso si el program
     auto loaded = loadProject(path);
     REQUIRE(loaded.ok);
     CHECK(loaded.calibration.side(board::MachiningSide::Top).heightMap.extend == doctest::Approx(15));
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+namespace {
+/// Programa grande para las secciones: rejilla de 6 × 4 cuadrados de 24 mm en 450 × 280 mm.
+QString writeBigBoardProgram(const QString &dir)
+{
+    std::string g = "(T1 D=3.175 flat end mill)\nG21 G90 G94\nS12000 M3\nG0 Z5\n";
+    char b[160];
+    for (int j = 0; j < 4; ++j)
+        for (int i = 0; i < 6; ++i) {
+            const double x = 20 + i * 72, y = 20 + j * 66;
+            std::snprintf(b, sizeof b, "G0 X%.3f Y%.3f\nG1 Z-1 F300\nG1 X%.3f F900\nG1 Y%.3f\nG1 X%.3f\nG1 Y%.3f\nG0 Z5\n", x, y,
+                          x + 24, y + 24, x, y);
+            g += b;
+        }
+    g += "M5\nM30\n";
+    QFile f(dir + "/placa_grande.nc");
+    if (f.open(QIODevice::WriteOnly))
+        f.write(g.c_str());
+    return f.fileName();
+}
+
+void dragView(QWidget *v, QPointF from, QPointF to)
+{
+    QMouseEvent press(QEvent::MouseButtonPress, from, v->mapToGlobal(from), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(v, &press);
+    for (int k = 1; k <= 4; ++k) {
+        const QPointF q = from + (to - from) * (k / 4.0);
+        QMouseEvent move(QEvent::MouseMove, q, v->mapToGlobal(q), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(v, &move);
+    }
+    QMouseEvent release(QEvent::MouseButtonRelease, to, v->mapToGlobal(to), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(v, &release);
+}
+} // namespace
+
+TEST_CASE("0.10.12: Preparar: placa por secciones, rectángulos y fiduciales en el visor, hechas y sin sección")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 450;
+    mat.height = 280;
+    mat.thickness = 18;
+    m->setMaterial(mat);
+    w.importGcode({writeBigBoardProgram(tmp.path())});
+    w.showTab(MainWindow::TabPrepare);
+    auto *panel = w.sectionPanel();
+    REQUIRE(panel);
+    CHECK_FALSE(w.sectionsView());
+    {
+        // Los cuadrados (tramos rectos horizontales y verticales) se dibujan: en la 0.10.7, al partir las
+        // trayectorias en trozos, los trozos rectos tenían una caja sin área y se descartaban
+        w.viewer()->fitToContent();
+        const QImage img = w.viewer()->grab().toImage();
+        const QTransform t = w.viewer()->worldToScreen();
+        int cyan = 0;
+        const QRect sq = t.mapRect(QRectF(20, 20, 24, 24)).toAlignedRect().adjusted(-2, -2, 2, 2);
+        for (int y = sq.top(); y <= sq.bottom(); ++y)
+            for (int x = sq.left(); x <= sq.right(); ++x) {
+                const QColor c = img.pixelColor(x, y);
+                cyan += c.blue() > 190 && c.green() > 140 && c.red() < 150;
+            }
+        CHECK(cyan > 20);
+        if (qEnvironmentVariableIsSet("ADZA_CAPTURAS"))
+            img.save(qEnvironmentVariable("ADZA_CAPTURAS") + "/secciones_antes.png");
+    }
+    // Activar: secciones del recorrido menos 20 mm (280 × 180), la placa repartida y fiduciales sugeridos
+    panel->setEnabledPlan(true);
+    const auto &plan = m->sectionPlan();
+    CHECK(plan.enabled);
+    CHECK(plan.sectionW == doctest::Approx(280));
+    CHECK(plan.sectionH == doctest::Approx(180));
+    REQUIRE(plan.sections.size() == 4);
+    CHECK(plan.sections[3].x0 == doctest::Approx(170));
+    CHECK(plan.sections[3].y0 == doctest::Approx(100));
+    REQUIRE(plan.fiducials.size() == 3);
+    auto v = w.sectionsView();
+    REQUIRE(v);
+    CHECK(v->trajectories.size() == 24);
+    CHECK(v->assignment.unplaceable.empty());
+    CHECK_FALSE(hasErrors(v->planDiagnostics));
+    CHECK(panel->findChild<QLabel *>("avisosSecciones")->text().contains("válido"));
+    CHECK(panel->findChild<QLabel *>("resumenSecciones")->text().contains("24 trayectorias"));
+    // La sección no puede ser mayor que el recorrido
+    auto *secW = panel->findChild<QDoubleSpinBox *>("anchoSeccion");
+    CHECK(secW->maximum() == doctest::Approx(300));
+    // Arrastrar la sección 2 en el visor la mueve (y se recalcula el reparto)
+    auto *viewer = w.viewer();
+    viewer->fitToContent();
+    const QTransform t = viewer->worldToScreen();
+    const auto s1 = plan.sections[1];
+    const QPointF in = t.map(QPointF(300, 20));   // solo en la sección 2 (la 1 llega hasta X 280)
+    dragView(viewer, in, in + QPointF(-40, 0));
+    CHECK(m->sectionPlan().sections[1].x0 < s1.x0 - 1);
+    CHECK(panel->selectedSection() == 1);
+    CHECK(viewer->selectedSection() == 1);
+    // Arrastrar un fiducial
+    const auto f0 = m->sectionPlan().fiducials[0];
+    const QPointF fp = viewer->worldToScreen().map(QPointF(f0.x, f0.y));
+    dragView(viewer, fp, fp + QPointF(0, 25));   // hacia abajo en pantalla = Y menor
+    CHECK(m->sectionPlan().fiducials[0].y < f0.y - 1);
+    CHECK(m->sectionPlan().fiducials[0].x == doctest::Approx(f0.x));
+    // Colocar los tres con el cursor
+    panel->findChild<QPushButton *>("colocarFiduciales")->click();
+    REQUIRE(viewer->placingFiducials());
+    const QPointF targets[3] = {{190, 120}, {260, 120}, {225, 175}};
+    for (const auto &q : targets) {
+        const QPointF sp = viewer->worldToScreen().map(q);
+        QMouseEvent press(QEvent::MouseButtonPress, sp, viewer->mapToGlobal(sp), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(viewer, &press);
+        QMouseEvent release(QEvent::MouseButtonRelease, sp, viewer->mapToGlobal(sp), Qt::LeftButton, Qt::NoButton,
+                            Qt::NoModifier);
+        QApplication::sendEvent(viewer, &release);
+    }
+    CHECK_FALSE(viewer->placingFiducials());
+    CHECK_FALSE(panel->findChild<QPushButton *>("colocarFiduciales")->isChecked());
+    for (int i = 0; i < 3; ++i) {
+        CHECK(m->sectionPlan().fiducials[static_cast<size_t>(i)].x == doctest::Approx(targets[i].x()).epsilon(0.01));
+        CHECK(m->sectionPlan().fiducials[static_cast<size_t>(i)].y == doctest::Approx(targets[i].y()).epsilon(0.01));
+    }
+    // Hechas en gris: estado 1 en los movimientos de las trayectorias hechas
+    {
+        auto p = m->sectionPlan();
+        p.done.assign(w.sectionsView()->trajectories.size(), 0);
+        p.done[0] = p.done[5] = 1;
+        p.programKey = w.sectionsView()->programKey;
+        m->setSectionPlan(p);
+        const auto vv = w.sectionsView();
+        CHECK(vv->assignment.doneCount == 2);
+        const auto &tr0 = vv->trajectories[0];
+        CHECK(vv->moveState[0][tr0.firstMove] == 1);
+        CHECK(panel->findChild<QLabel *>("resumenSecciones")->text().contains("2 hechas"));
+    }
+    // Una sola sección pequeña: las que no caben, señaladas (violeta) con su aviso
+    {
+        auto p = m->sectionPlan();
+        p.sections.resize(1);
+        m->setSectionPlan(p);
+        const auto vv = w.sectionsView();
+        CHECK_FALSE(vv->assignment.unplaceable.empty());
+        const auto &tr = vv->trajectories[static_cast<size_t>(vv->assignment.unplaceable.front())];
+        CHECK(vv->moveState[0][tr.firstMove] == 2);
+        CHECK(panel->findChild<QLabel *>("avisosSecciones")->text().contains("no caben enteras en ninguna sección"));
+    }
+    // Si cambia el programa, lo hecho ya no vale (aviso)
+    {
+        auto p = m->sectionPlan();
+        p.programKey = "otro";
+        m->setSectionPlan(p);
+        CHECK_FALSE(w.sectionsView()->doneValid);
+        CHECK(panel->findChild<QLabel *>("avisosSecciones")->text().contains("Los programas cambiaron"));
+    }
+    // Captura opcional para revisar el dibujo a ojo (ADZA_CAPTURAS=carpeta)
+    if (qEnvironmentVariableIsSet("ADZA_CAPTURAS")) {
+        auto p = m->sectionPlan();
+        p.sections.clear();
+        m->setSectionPlan(p);
+        panel->tileSections();
+        auto q = m->sectionPlan();
+        q.done.assign(w.sectionsView()->trajectories.size(), 0);
+        q.done[0] = q.done[1] = 1;
+        q.programKey = w.sectionsView()->programKey;
+        q.sections[1].x0 += 60;
+        m->setSectionPlan(q);
+        panel->setSelectedSection(2);
+        viewer->fitToContent();
+        viewer->grab();
+        QTest_wait([&] { QApplication::processEvents(); return !viewer->standardRenderRunning(); });
+        QApplication::processEvents();
+        w.grab().save(qEnvironmentVariable("ADZA_CAPTURAS") + "/secciones_preparar.png");
+    }
+    // Desactivar: el visor vuelve a los colores normales
+    panel->setEnabledPlan(false);
+    CHECK_FALSE(w.sectionsView());
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }

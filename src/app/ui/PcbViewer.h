@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ViewerTiles.h"
+#include "calib/Calibration.h"
 #include "gcode/GcodeProgram.h"
 #include "machine/MachineProfile.h"
 
@@ -48,6 +49,15 @@ public:
     /// Modo Sender estándar: programas G-code que se dibujan sobre el material (los
     /// cortes que salen del material, en rojo).
     void setStandardPrograms(std::vector<std::shared_ptr<const gcode::Program>> programs);
+    /// Corte por secciones: estado de cada movimiento de cada programa (0 normal, 1 hecho en
+    /// gris, 2 no cabe en ninguna sección en violeta, 3 de la sección elegida, 4 apartado por un
+    /// fiducial en naranja) y la sección elegida (se dibuja resaltada).
+    void setStandardMoveStates(std::vector<std::vector<char>> states);
+    void setSelectedSection(int index);
+    int selectedSection() const { return selectedSection_; }
+    /// Colocar los fiduciales con el cursor: cada clic pone el siguiente (1, 2 y 3).
+    void setPlacingFiducials(bool on);
+    bool placingFiducials() const { return placing_ >= 0; }
     /// Veces que se dibujaron las trayectorias del modo estándar en el hilo de la interfaz y en
     /// otro hilo (pruebas: al arrastrar o hacer zoom no se dibujan en el de la interfaz).
     int standardRenders(bool background) const { return background ? stdAsyncRenders_ : stdSyncRenders_; }
@@ -97,6 +107,10 @@ signals:
     void cursorMoved(const QPointF &worldMm);
     void cursorLeft();
     void measurementChanged(const QString &text);
+    /// Corte por secciones: se eligió (o se empezó a mover) una sección; terminó la colocación de
+    /// los fiduciales con el cursor.
+    void sectionClicked(int index);
+    void placingFinished();
 
 protected:
     void paintEvent(QPaintEvent *) override;
@@ -115,6 +129,12 @@ private:
     void drawStock(QPainter &p);
     /// Modo Sender estándar: el material base con su origen y sus medidas.
     void drawWorkMaterial(QPainter &p);
+    /// Corte por secciones: rectángulos de las secciones y fiduciales.
+    void drawSections(QPainter &p);
+    const calib::SectionPlan &shownPlan() const;
+    /// Elementos del plan bajo el cursor (−1 = ninguno).
+    int fiducialAt(const QPointF &screen) const;
+    int sectionAt(const QPointF &screen) const;
     double mirror() const { return side_ == ViewSide::Bottom ? -1.0 : 1.0; }
     void drawMeasurement(QPainter &p);
     void drawOverlay(QPainter &p);
@@ -184,13 +204,23 @@ private:
     QTransform standardCacheTransform() const;
     QSize standardCacheSize() const;
     std::vector<std::shared_ptr<const gcode::Program>> stdPrograms_;
+    std::vector<std::vector<char>> stdMoveStates_;
+    int selectedSection_ = -1;
+    // Arrastrar una sección o un fiducial, colocar fiduciales con el cursor
+    int placing_ = -1;              ///< siguiente fiducial que se coloca (−1 = no)
+    int dragSection_ = -1, dragFiducial_ = -1;
+    QPointF dragStart_, dragOrigin_;
+    calib::SectionPlan dragPlan_;
     /// Trayectorias como polilíneas, por tipo (rápido, avance, fuera del material) y nivel de
     /// detalle: el nivel k quita los puntos a menos de kStdLodTol[k] mm del anterior. Un programa
     /// de arcos pequeños tiene cientos de miles de tramos de 0,1 mm; a 4 px/mm basta una fracción.
     /// Inmutables una vez hechas: el hilo que dibuja guarda su propia referencia.
     static constexpr int kStdLods = 5;
+    /// Tipos de tramo: 0 rápido, 1 avance, 2 fuera del material y, con secciones, 3 hecho,
+    /// 4 sin sección, 5 de la sección elegida, 6 apartado por un fiducial.
+    static constexpr int kStdKinds = 7;
     struct StdPaths {
-        std::vector<QPolygonF> lines[3][kStdLods];
+        std::vector<QPolygonF> lines[kStdKinds][kStdLods];
         size_t points[kStdLods] = {};
     };
     /// Nivel de detalle cuyo error queda por debajo de `maxErrorPx` píxeles a la escala dada.

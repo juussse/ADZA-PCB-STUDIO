@@ -5,6 +5,7 @@
 #include "ProjectModel.h"
 
 #include "calib/Calibration.h"
+#include "calib/Sections.h"
 #include "cam/GrblPost.h"
 #include "gcode/GcodeProgram.h"
 #include "machine/MachineProfile.h"
@@ -31,6 +32,26 @@ struct StandardJob {
 /// Prepara el trabajo del modo estándar a partir de los programas del proyecto. Lo que GRBL
 /// rechazaría es un error (no se puede enviar); lo demás, advertencias que no impiden enviar.
 StandardJob buildStandardJob(const ProjectModel &model, const machine::MachineProfile &machine);
+
+/// Corte por secciones (modo estándar) visto sobre el trabajo actual: trayectorias de los
+/// programas ya colocados, su reparto entre las secciones y las comprobaciones del plan.
+struct SectionsView {
+    std::vector<calib::Trajectory> trajectories;   ///< de todos los programas (ids globales)
+    std::vector<int> programFirstId;               ///< id de la primera trayectoria de cada programa
+    std::vector<char> hazard;                      ///< pasaría por un fiducial
+    calib::SectionAssignment assignment;
+    Diagnostics planDiagnostics;                   ///< checkSectionPlan y el estado de lo hecho
+    std::string programKey;                        ///< firma de los programas actuales
+    bool doneValid = true;                         ///< `done` del plan corresponde a estos programas
+    /// Por programa y movimiento: 0 normal, 1 hecho, 2 no cabe en ninguna sección,
+    /// 3 de la sección elegida, 4 apartado por un fiducial (última sección).
+    std::vector<std::vector<char>> moveState;
+};
+SectionsView sectionsView(const ProjectModel &model, const StandardJob &job, const machine::MachineProfile &machine,
+                          int selectedSection);
+/// Ids de las trayectorias que corta la sección `k`, en el orden de corte (las apartadas por un
+/// fiducial, al final).
+std::vector<int> sectionTrajectoryIds(const SectionsView &v, int k);
 
 /// Límites del planificador (simulación y tiempos) a partir del perfil de la máquina.
 gcode::MotionLimits motionLimits(const machine::MachineProfile &m);

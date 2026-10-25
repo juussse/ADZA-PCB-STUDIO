@@ -81,6 +81,7 @@ PcbViewer::PcbViewer(ProjectModel *model, QWidget *parent)
     connect(model_, &ProjectModel::operationsChanged, this, [this] { invalidateScene(); });
     connect(model_, &ProjectModel::operationChanged, this, [this](int) { invalidateScene(); });
     connect(model_, &ProjectModel::calibrationChanged, this, [this] { update(); });   // posiciones de los fiduciales
+    connect(model_, &ProjectModel::sectionsChanged, this, [this] { update(); });
     connect(model_, &ProjectModel::workModeChanged, this, [this] { fitToContent(); });
     connect(model_, &ProjectModel::materialChanged, this, [this] {
         rebuildStandardPaths();   // lo que sale del material depende de su tamaño
@@ -671,6 +672,7 @@ void PcbViewer::paintEvent(QPaintEvent *)
         drawWorkMaterial(p);
         if (!stdPrograms_.empty())
             paintStandardPrograms(p);
+        drawSections(p);
         drawMeasurement(p);
         everPainted_ = true;
         return;
@@ -823,6 +825,98 @@ namespace {
 constexpr double kStdLodTol[] = {0.0, 0.02, 0.08, 0.3, 1.2};   // mm
 }
 
+void PcbViewer::setStandardMoveStates(std::vector<std::vector<char>> states)
+{
+    if (states == stdMoveStates_)
+        return;
+    stdMoveStates_ = std::move(states);
+    rebuildStandardPaths();
+    update();
+}
+
+void PcbViewer::setSelectedSection(int index)
+{
+    selectedSection_ = index;
+    update();
+}
+
+void PcbViewer::setPlacingFiducials(bool on)
+{
+    placing_ = on ? 0 : -1;
+    setCursor(on ? Qt::CrossCursor : (tool_ == Tool::Measure ? Qt::CrossCursor : Qt::ArrowCursor));
+    update();
+}
+
+const calib::SectionPlan &PcbViewer::shownPlan() const
+{
+    return dragSection_ >= 0 || dragFiducial_ >= 0 ? dragPlan_ : model_->sectionPlan();
+}
+
+int PcbViewer::fiducialAt(const QPointF &screen) const
+{
+    const auto &plan = shownPlan();
+    const QTransform t = worldToScreen();
+    const double r = std::max(6.0, plan.fiducialDiameter / 2 * scale_) + 3;
+    for (size_t i = 0; i < plan.fiducials.size(); ++i)
+        if (QLineF(t.map(QPointF(plan.fiducials[i].x, plan.fiducials[i].y)), screen).length() <= r)
+            return static_cast<int>(i);
+    return -1;
+}
+
+int PcbViewer::sectionAt(const QPointF &screen) const
+{
+    const auto &plan = shownPlan();
+    const QPointF w = toWorld(screen);
+    auto inside = [&](int k) {
+        const auto &s = plan.sections[static_cast<size_t>(k)];
+        return w.x() >= s.x0 && w.x() <= s.x0 + s.w && w.y() >= s.y0 && w.y() <= s.y0 + s.h;
+    };
+    if (selectedSection_ >= 0 && selectedSection_ < static_cast<int>(plan.sections.size()) && inside(selectedSection_))
+        return selectedSection_;   // la elegida primero (las secciones se solapan)
+    for (int k = static_cast<int>(plan.sections.size()) - 1; k >= 0; --k)
+        if (inside(k))
+            return k;
+    return -1;
+}
+
+void PcbViewer::drawSections(QPainter &p)
+{
+    const auto &plan = shownPlan();
+    if (!plan.enabled)
+        return;
+    const QTransform t = worldToScreen();
+    for (size_t k = 0; k < plan.sections.size(); ++k) {
+        const auto &s = plan.sections[k];
+        const bool sel = static_cast<int>(k) == selectedSection_;
+        const QRectF r = t.mapRect(QRectF(s.x0, s.y0, s.w, s.h));
+        QColor c = s.cut ? QColor(150, 150, 150) : sel ? QColor(150, 240, 110) : QColor(255, 220, 110);
+        p.setPen(QPen(c, sel ? 2.2 : 1.3, sel ? Qt::SolidLine : Qt::DashLine));
+        QColor fill = c;
+        fill.setAlpha(sel ? 28 : 10);
+        p.setBrush(fill);
+        p.drawRect(r);
+        p.setPen(c);
+        p.drawText(r.adjusted(6, 4, -6, -4), Qt::AlignLeft | Qt::AlignTop,
+                   QStringLiteral("Sección %1%2").arg(k + 1).arg(s.cut ? QStringLiteral(" (cortada)") : QString()));
+    }
+    for (size_t i = 0; i < plan.fiducials.size(); ++i) {
+        const QPointF c = t.map(QPointF(plan.fiducials[i].x, plan.fiducials[i].y));
+        const double r = std::max(4.0, plan.fiducialDiameter / 2 * scale_);
+        const QColor col(255, 120, 200);
+        p.setPen(QPen(col, 1.8));
+        p.setBrush(QColor(255, 120, 200, 50));
+        p.drawEllipse(c, r, r);
+        p.drawLine(c + QPointF(-r - 4, 0), c + QPointF(r + 4, 0));
+        p.drawLine(c + QPointF(0, -r - 4), c + QPointF(0, r + 4));
+        p.drawText(c + QPointF(r + 5, -r - 3), QStringLiteral("F%1").arg(i + 1));
+    }
+    if (placing_ >= 0) {
+        p.setPen(QColor(255, 120, 200));
+        p.drawText(QRectF(8, 28, width() - 16, 20), Qt::AlignLeft | Qt::AlignVCenter,
+                   QStringLiteral("Clic para colocar el fiducial %1 de 3 (Esc: terminar)").arg(placing_ + 1));
+    }
+}
+
 int PcbViewer::standardLod(double scale, double maxErrorPx)
 {
     const double tolWorld = maxErrorPx / std::max(1e-9, scale);
@@ -841,9 +935,15 @@ bool PcbViewer::drawStandardPaths(QPainter &p, const StdPaths &paths, int lod, c
     QPen rapid(QColor(150, 162, 184, 150), fast ? 0.0 : 1.0, fast ? Qt::SolidLine : Qt::DashLine);
     QPen feed(QColor(70, 200, 255), fast ? 0.0 : 1.3);
     QPen out(QColor(240, 72, 72), fast ? 0.0 : 2.2);
-    const QPen pens[3] = {rapid, feed, out};
+    // Corte por secciones: hecho (gris), sin sección (violeta), de la sección elegida (verde
+    // claro) y apartado por un fiducial (naranja)
+    QPen done(QColor(135, 135, 135, 200), fast ? 0.0 : 1.2);
+    QPen none(QColor(200, 70, 230), fast ? 0.0 : 2.0);
+    QPen chosen(QColor(150, 240, 110), fast ? 0.0 : 1.6);
+    QPen hazard(QColor(255, 150, 40), fast ? 0.0 : 2.0);
+    const QPen pens[kStdKinds] = {rapid, feed, out, done, none, chosen, hazard};
     int n = 0;
-    for (int kind = 0; kind < 3; ++kind) {
+    for (int kind = 0; kind < kStdKinds; ++kind) {
         QPen pen = pens[kind];
         pen.setCosmetic(true);
         p.setPen(pen);
@@ -851,7 +951,11 @@ bool PcbViewer::drawStandardPaths(QPainter &p, const StdPaths &paths, int lod, c
             // Un dibujo que ya no hace falta se deja a medias (se mira cada pocas polilíneas)
             if (cancel && (++n & 31) == 0 && cancel->load(std::memory_order_relaxed) != serial)
                 return false;
-            if (poly.boundingRect().intersects(visibleWorld))
+            // (a mano: QRectF::intersects descarta las cajas sin área, la de un tramo recto
+            // horizontal o vertical, y esos tramos no se dibujaban)
+            const QRectF b = poly.boundingRect();
+            if (b.left() <= visibleWorld.right() && b.right() >= visibleWorld.left() && b.top() <= visibleWorld.bottom()
+                && b.bottom() >= visibleWorld.top())
                 p.drawPolyline(poly);
         }
     }
@@ -1036,16 +1140,23 @@ void PcbViewer::rebuildStandardPaths()
     // (≤ kStdChunkMm de lado, ≤ 512 puntos) para descartar deprisa lo que queda fuera de la zona
     // que se dibuja: una franja de la vista solo dibuja los trozos que la tocan
     constexpr double kStdChunkMm = 6.0;
-    std::vector<QPolygonF> full[3];
-    QRectF chunkBox[3];
+    std::vector<QPolygonF> full[kStdKinds];
+    QRectF chunkBox[kStdKinds];
     int lastKind = -1;
     QPointF lastEnd;
-    for (const auto &prog : stdPrograms_) {
+    for (size_t pi = 0; pi < stdPrograms_.size(); ++pi) {
+        const auto &prog = stdPrograms_[pi];
         if (!prog)
             continue;
-        for (const auto &mv : prog->moves) {
+        const std::vector<char> *states = pi < stdMoveStates_.size() && stdMoveStates_[pi].size() == prog->moves.size()
+                                              ? &stdMoveStates_[pi]
+                                              : nullptr;
+        for (size_t mi = 0; mi < prog->moves.size(); ++mi) {
+            const auto &mv = prog->moves[mi];
             const bool inside = std::min(mv.from.z, mv.to.z) < -eps;
-            const int kind = mv.kind == gcode::MoveKind::Rapid ? 0 : inside && (outXY(mv.from) || outXY(mv.to)) ? 2 : 1;
+            int kind = mv.kind == gcode::MoveKind::Rapid ? 0 : inside && (outXY(mv.from) || outXY(mv.to)) ? 2 : 1;
+            if (states && kind != 0 && (*states)[mi] > 0)
+                kind = 2 + (*states)[mi];   // 3 hecho, 4 sin sección, 5 elegida, 6 apartado
             const QPointF a(mv.from.x, mv.from.y), b(mv.to.x, mv.to.y);
             QRectF &box = chunkBox[kind];
             const bool grown = kind == lastKind && a == lastEnd &&
@@ -1067,7 +1178,7 @@ void PcbViewer::rebuildStandardPaths()
             stdBounds_ = stdBounds_.united(QRectF(QPointF(prog->minX, prog->minY), QPointF(prog->maxX, prog->maxY)));
     }
     // Niveles de detalle: quitar los puntos a menos de la tolerancia del último que queda
-    for (int kind = 0; kind < 3; ++kind)
+    for (int kind = 0; kind < kStdKinds; ++kind)
         for (int k = 0; k < kStdLods; ++k) {
             const double tol2 = kStdLodTol[k] * kStdLodTol[k];
             auto &out = paths->lines[kind][k];
@@ -1209,6 +1320,42 @@ void PcbViewer::drawOverlay(QPainter &p)
 void PcbViewer::mousePressEvent(QMouseEvent *e)
 {
     setFocus();
+    // Corte por secciones: colocar o arrastrar fiduciales y mover secciones
+    if (model_->isStandardMode() && model_->sectionPlan().enabled && e->button() == Qt::LeftButton && tool_ == Tool::Pan) {
+        const QPointF w = toWorld(e->position());
+        if (placing_ >= 0) {
+            auto plan = model_->sectionPlan();
+            if (plan.fiducials.size() < 3)
+                plan.fiducials.resize(3, geo::Point(0.0, 0.0));
+            plan.fiducials[static_cast<size_t>(placing_)] = geo::Point(w.x(), w.y());
+            model_->setSectionPlan(plan);
+            if (++placing_ >= 3) {
+                setPlacingFiducials(false);
+                emit placingFinished();
+            }
+            update();
+            return;
+        }
+        if (const int f = fiducialAt(e->position()); f >= 0) {
+            dragPlan_ = model_->sectionPlan();
+            dragFiducial_ = f;
+            dragStart_ = w;
+            dragOrigin_ = QPointF(dragPlan_.fiducials[static_cast<size_t>(f)].x, dragPlan_.fiducials[static_cast<size_t>(f)].y);
+            setCursor(Qt::SizeAllCursor);
+            return;
+        }
+        if (const int s = sectionAt(e->position()); s >= 0) {
+            dragPlan_ = model_->sectionPlan();
+            dragSection_ = s;
+            dragStart_ = w;
+            dragOrigin_ = QPointF(dragPlan_.sections[static_cast<size_t>(s)].x0, dragPlan_.sections[static_cast<size_t>(s)].y0);
+            selectedSection_ = s;
+            emit sectionClicked(s);
+            setCursor(Qt::SizeAllCursor);
+            update();
+            return;
+        }
+    }
     if (e->button() == Qt::MiddleButton || (e->button() == Qt::LeftButton && tool_ == Tool::Pan)) {
         panning_ = true;
         lastMouse_ = e->pos();
@@ -1239,6 +1386,22 @@ void PcbViewer::mousePressEvent(QMouseEvent *e)
 
 void PcbViewer::mouseMoveEvent(QMouseEvent *e)
 {
+    if (dragSection_ >= 0 || dragFiducial_ >= 0) {
+        const QPointF d = toWorld(e->position()) - dragStart_;
+        const auto &m = model_->material();
+        if (dragFiducial_ >= 0) {
+            dragPlan_.fiducials[static_cast<size_t>(dragFiducial_)] =
+                geo::Point(std::clamp(dragOrigin_.x() + d.x(), 0.0, m.width), std::clamp(dragOrigin_.y() + d.y(), 0.0, m.height));
+        } else {
+            auto &s = dragPlan_.sections[static_cast<size_t>(dragSection_)];
+            // Dentro de la placa (si cabe)
+            s.x0 = std::clamp(dragOrigin_.x() + d.x(), 0.0, std::max(0.0, m.width - s.w));
+            s.y0 = std::clamp(dragOrigin_.y() + d.y(), 0.0, std::max(0.0, m.height - s.h));
+        }
+        emit cursorMoved(toWorld(e->position()));
+        update();
+        return;
+    }
     if (panning_) {
         lastInteraction_.start();
         origin_ += QPointF(e->pos() - lastMouse_);
@@ -1256,6 +1419,15 @@ void PcbViewer::mouseMoveEvent(QMouseEvent *e)
 
 void PcbViewer::mouseReleaseEvent(QMouseEvent *e)
 {
+    if (dragSection_ >= 0 || dragFiducial_ >= 0) {
+        // Al soltar se guarda (y se recalcula qué trayectorias corta cada sección)
+        const calib::SectionPlan plan = dragPlan_;
+        dragSection_ = dragFiducial_ = -1;
+        setCursor(Qt::ArrowCursor);
+        model_->setSectionPlan(plan);
+        update();
+        return;
+    }
     if (panning_ && (e->button() == Qt::MiddleButton || e->button() == Qt::LeftButton)) {
         panning_ = false;
         setCursor(tool_ == Tool::Measure ? Qt::CrossCursor : Qt::ArrowCursor);
@@ -1278,6 +1450,11 @@ void PcbViewer::wheelEvent(QWheelEvent *e)
 
 void PcbViewer::keyPressEvent(QKeyEvent *e)
 {
+    if (e->key() == Qt::Key_Escape && placing_ >= 0) {
+        setPlacingFiducials(false);
+        emit placingFinished();
+        return;
+    }
     if (e->key() == Qt::Key_Escape && measure_ != MeasureState::Idle) {
         measure_ = MeasureState::Idle;
         emit measurementChanged({});
