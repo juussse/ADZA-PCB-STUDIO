@@ -1384,13 +1384,9 @@ bool CncPage::loadSectionJob(int k)
         return false;
     }
     const SectionsView v = sectionsView(*model_, job, machine, k);
-    if (hasErrors(v.planDiagnostics)) {
-        for (const auto &d : v.planDiagnostics)
-            if (d.severity == Severity::Error) {
-                popup::warning(this, QStringLiteral("Cortar la sección"), QString::fromStdString(d.message));
-                return false;
-            }
-    }
+    // Los avisos del plan no bloquean el envío: se dejan en la consola
+    for (const auto &d : v.planDiagnostics)
+        appendConsole(QStringLiteral("** Secciones: %1").arg(QString::fromStdString(d.message)));
     const auto ids = sectionTrajectoryIds(v, k);
     if (ids.empty()) {
         popup::info(this, QStringLiteral("Cortar la sección"),
@@ -1407,12 +1403,12 @@ bool CncPage::loadSectionJob(int k)
     for (size_t p = 0; p < job.programs.size(); ++p) {
         std::vector<int> mine;
         for (int id : ids)
-            if (v.trajectories[static_cast<size_t>(id)].program == static_cast<int>(p))
+            if (v.assignment.pieces[static_cast<size_t>(id)].program == static_cast<int>(p))
                 mine.push_back(id);
         if (mine.empty())
             continue;
-        const auto sp = calib::sectionProgram(job.job.files[p].text, *job.programs[p], v.trajectories, mine,
-                                              std::max(2.0, machine.safeZ));
+        const auto sp = calib::sectionProgram(job.job.files[p].text, *job.programs[p], v.trajectories, v.assignment.pieces,
+                                              mine, std::max(2.0, machine.safeZ));
         if (hasErrors(sp.diagnostics)) {
             popup::warning(this, QStringLiteral("Cortar la sección"), QString::fromStdString(sp.diagnostics.front().message));
             return false;
@@ -1425,7 +1421,7 @@ bool CncPage::loadSectionJob(int k)
         cam::GcodeFile f;
         const auto &src = job.job.files[p];
         f.name = "seccion" + std::to_string(k + 1) + "_" + src.name;
-        f.title = "Sección " + std::to_string(k + 1) + ": " + std::to_string(mine.size()) + " trayectorias";
+        f.title = "Sección " + std::to_string(k + 1) + ": " + std::to_string(mine.size()) + " trozos";
         f.text = tr.text;
         f.tool = src.tool;
         f.hasTool = src.hasTool;
@@ -1439,14 +1435,14 @@ bool CncPage::loadSectionJob(int k)
     }
     for (auto &f : files)
         f.count = static_cast<int>(files.size());
-    loadFiles(files, QStringLiteral("Sección %1 de %2 (%3 trayectorias)").arg(k + 1).arg(plan.sections.size()).arg(ids.size()));
+    loadFiles(files, QStringLiteral("Sección %1 de %2 (%3 trozos)").arg(k + 1).arg(plan.sections.size()).arg(ids.size()));
     sectionJob_ = k;
     sectionPrograms_ = std::move(progs);
     sectionLineMaps_ = std::move(maps);
     sectionKey_ = v.programKey;
-    sectionTrajectoryCount_ = v.trajectories.size();
+    sectionTrajectoryCount_ = v.assignment.pieces.size();
     sectionFileDone_.assign(files.size(), 0);
-    appendConsole(QStringLiteral("** Sección %1 cargada: %2 trayectorias, giro %3°, residuo %4 mm.")
+    appendConsole(QStringLiteral("** Sección %1 cargada: %2 trozos, giro %3°, residuo %4 mm.")
                       .arg(k + 1)
                       .arg(ids.size())
                       .arg(sec.fit.t.angleDeg(), 0, 'f', 3)
@@ -1553,8 +1549,8 @@ void CncPage::markSectionProgress(int file, bool finished)
     if (all && sectionJob_ < static_cast<int>(plan.sections.size()))
         plan.sections[static_cast<size_t>(sectionJob_)].cut = true;
     model_->setSectionPlan(plan);
-    appendConsole(finished ? QStringLiteral("** Sección %1: %2 trayectorias hechas.").arg(sectionJob_ + 1).arg(ids.size())
-                           : QStringLiteral("** Sección %1 interrumpida: %2 trayectorias confirmadas enteras se marcan hechas; "
+    appendConsole(finished ? QStringLiteral("** Sección %1: %2 trozos hechos.").arg(sectionJob_ + 1).arg(ids.size())
+                           : QStringLiteral("** Sección %1 interrumpida: %2 trozos confirmados enteros se marcan hechos; "
                                             "el resto se cortará al volver a cargar la sección.")
                                  .arg(sectionJob_ + 1)
                                  .arg(ids.size()));

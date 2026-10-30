@@ -38,18 +38,19 @@ StandardJob buildStandardJob(const ProjectModel &model, const machine::MachinePr
 struct SectionsView {
     std::vector<calib::Trajectory> trajectories;   ///< de todos los programas (ids globales)
     std::vector<int> programFirstId;               ///< id de la primera trayectoria de cada programa
-    std::vector<char> hazard;                      ///< pasaría por un fiducial
-    calib::SectionAssignment assignment;
-    Diagnostics planDiagnostics;                   ///< checkSectionPlan y el estado de lo hecho
-    std::string programKey;                        ///< firma de los programas actuales
-    bool doneValid = true;                         ///< `done` del plan corresponde a estos programas
-    /// Por programa y movimiento: 0 normal, 1 hecho, 2 no cabe en ninguna sección,
-    /// 3 de la sección elegida, 4 apartado por un fiducial (última sección).
+    std::vector<const gcode::Program *> programs;  ///< el de cada trayectoria (los del trabajo)
+    calib::SectionAssignment assignment;           ///< trozos y su reparto
+    Diagnostics planDiagnostics;                   ///< checkSectionPlan y el estado de lo hecho (no bloquean)
+    std::string programKey;                        ///< firma de programas + secciones + fiduciales (sectionsKey)
+    bool doneValid = true;                         ///< `done` del plan corresponde a estos trozos
+    /// Por programa y movimiento: 0 normal, 1 hecho, 2 fuera de todas las secciones,
+    /// 3 de la sección elegida, 4 apartado por un fiducial (última sección). Un movimiento que
+    /// se reparte entre trozos toma el estado que más importa (2, 3, 4, 0, 1).
     std::vector<std::vector<char>> moveState;
 };
 SectionsView sectionsView(const ProjectModel &model, const StandardJob &job, const machine::MachineProfile &machine,
                           int selectedSection);
-/// Ids de las trayectorias que corta la sección `k`, en el orden de corte (las apartadas por un
+/// Ids de los trozos que corta la sección `k`, en el orden de corte (los apartados por un
 /// fiducial, al final).
 std::vector<int> sectionTrajectoryIds(const SectionsView &v, int k);
 

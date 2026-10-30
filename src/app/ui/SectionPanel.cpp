@@ -79,6 +79,11 @@ SectionPanel::SectionPanel(ProjectModel *model, MachineFn machine, QWidget *pare
     fidD_ = spin(1, 20, 6, 2, QStringLiteral("diametroFiducialSecciones"));
     fidD_->setToolTip(QStringLiteral("Diámetro de los agujeros fiduciales (la bola de la sonda 3D tiene que entrar con holgura)."));
     f->addRow(QStringLiteral("Fiduciales Ø:"), fidD_);
+    overlap_ = spin(0, 5, 0.5, 2, QStringLiteral("traslapeSecciones"));
+    overlap_->setToolTip(QStringLiteral(
+        "Donde una trayectoria no cabe en ninguna sección se parte en el borde y sigue en otra. El trozo que empieza en "
+        "el corte repasa esta distancia del anterior para que la unión no deje marca. 0 = sin traslape."));
+    f->addRow(QStringLiteral("Traslape en los cortes:"), overlap_);
     bv->addLayout(f);
 
     // Fiduciales: tabla X/Y, colocar con el cursor, sugerir
@@ -144,7 +149,7 @@ SectionPanel::SectionPanel(ProjectModel *model, MachineFn machine, QWidget *pare
         if (!loading_)
             setEnabledPlan(on);
     });
-    for (QDoubleSpinBox *s : {secW_, secH_, fidD_})
+    for (QDoubleSpinBox *s : {secW_, secH_, fidD_, overlap_})
         connect(s, &QDoubleSpinBox::valueChanged, this, [this] {
             if (!loading_)
                 applyFields();
@@ -226,6 +231,7 @@ void SectionPanel::applyFields()
     p.sectionW = secW_->value();
     p.sectionH = secH_->value();
     p.fiducialDiameter = fidD_->value();
+    p.overlap = overlap_->value();
     for (auto &s : p.sections)
         s.w = p.sectionW, s.h = p.sectionH;   // todas del mismo tamaño
     model_->setSectionPlan(p);
@@ -343,6 +349,7 @@ void SectionPanel::refresh()
     secW_->setValue(p.sectionW);
     secH_->setValue(p.sectionH);
     fidD_->setValue(p.fiducialDiameter);
+    overlap_->setValue(p.overlap);
     travel_->setText(QStringLiteral("Como mucho el recorrido de la máquina: %1 × %2 mm ($130/$131).")
                          .arg(num(m.travelX), num(m.travelY)));
     for (int r = 0; r < 3; ++r)
@@ -358,7 +365,7 @@ void SectionPanel::refresh()
         const auto &s = p.sections[k];
         QString t = QStringLiteral("Sección %1 · X %2, Y %3").arg(k + 1).arg(num(s.x0), num(s.y0));
         if (view_ && k < view_->assignment.perSection.size())
-            t += QStringLiteral(" · %1 trayectorias").arg(view_->assignment.perSection[k]);
+            t += QStringLiteral(" · %1 trozos").arg(view_->assignment.perSection[k]);
         if (s.cut)
             t += QStringLiteral(" · cortada");
         else if (s.fit.ok)
@@ -376,12 +383,15 @@ void SectionPanel::refresh()
     }
     if (view_) {
         const auto &a = view_->assignment;
-        summary_->setText(QStringLiteral("%1 trayectorias: %2 hechas (gris), %3 por cortar en las secciones, %4 apartadas para "
-                                         "la última sección por pasar por un fiducial (naranja), %5 sin sección (violeta).")
+        const int pieces = static_cast<int>(a.pieces.size());
+        summary_->setText(QStringLiteral("%1 trayectorias en %2 trozos (%3 partidas en el borde de una sección): %4 hechos "
+                                         "(gris), %5 por cortar, %6 apartados para la última sección por pasar por un "
+                                         "fiducial (naranja), %7 fuera de todas las secciones (violeta).")
                               .arg(view_->trajectories.size())
+                              .arg(pieces)
+                              .arg(a.splitTrajectories.size())
                               .arg(a.doneCount)
-                              .arg(static_cast<int>(view_->trajectories.size()) - a.doneCount
-                                   - static_cast<int>(a.unplaceable.size()))
+                              .arg(pieces - a.doneCount - static_cast<int>(a.unplaceable.size()))
                               .arg(a.fiducialHazard.size())
                               .arg(a.unplaceable.size()));
         QStringList rows;

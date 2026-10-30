@@ -65,7 +65,7 @@ private:
     int selected_ = -1;
     bool loading_ = false;
     QCheckBox *enabled_;
-    QDoubleSpinBox *secW_, *secH_, *fidD_, *secX_, *secY_;
+    QDoubleSpinBox *secW_, *secH_, *fidD_, *secX_, *secY_, *overlap_;
     QTableWidget *fiducials_;
     QPushButton *place_, *suggest_, *add_, *remove_, *tile_, *reset_;
     QListWidget *list_;

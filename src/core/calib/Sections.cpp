@@ -151,36 +151,229 @@ bool destroysFiducial(const Trajectory &t, const gcode::Program &p, const std::v
     return false;
 }
 
-SectionAssignment assignSections(const SectionPlan &plan, const std::vector<Trajectory> &all, const std::vector<char> &hazard)
+namespace {
+cam::Point3 lerp3(const cam::Point3 &a, const cam::Point3 &b, double t)
+{
+    return {a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t};
+}
+
+double len3(const cam::Point3 &a, const cam::Point3 &b)
+{
+    return std::sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y) + (b.z - a.z) * (b.z - a.z));
+}
+
+struct Rect {
+    double x0, y0, x1, y1;
+    bool ok() const { return x1 >= x0 && y1 >= y0; }
+    bool contains(double x, double y) const { return x >= x0 - 1e-9 && x <= x1 + 1e-9 && y >= y0 - 1e-9 && y <= y1 + 1e-9; }
+};
+
+/// Un tramo del recorrido entre dos cruces con los bordes de las secciones.
+struct Sub {
+    cam::Point3 a, b;
+    double feed = 0;
+    int owner = -1;
+    size_t move = 0;
+};
+
+void finishPiece(Piece &p, double radius)
+{
+    p.bounds = geo::BBox{};
+    for (const auto &q : p.pts)
+        p.bounds.extend(geo::Point(q.x, q.y));
+    p.bounds.minX -= radius, p.bounds.minY -= radius, p.bounds.maxX += radius, p.bounds.maxY += radius;
+}
+
+/// Parte una trayectoria en el borde de las secciones (ver assignSections).
+void splitTrajectory(const Trajectory &t, const gcode::Program &p, const SectionPlan &plan, bool hazardT,
+                     std::vector<Piece> &out)
+{
+    const double r = t.toolDiameter / 2;
+    const int last = static_cast<int>(plan.sections.size()) - 1;
+    std::vector<Rect> inset;   // donde puede estar el centro de la herramienta en cada sección
+    for (const auto &s : plan.sections)
+        inset.push_back({s.x0 + r, s.y0 + r, s.x0 + s.w - r, s.y0 + s.h - r});
+    const double reach = plan.fiducialDiameter / 2 + r + 0.5;
+    auto nearFiducial = [&](const cam::Point3 &a, const cam::Point3 &b) {
+        if (!hazardT)
+            return false;
+        for (const auto &f : plan.fiducials)
+            if (segDistance(f.x, f.y, a.x, a.y, b.x, b.y) < reach)
+                return true;
+        return false;
+    };
+    // 1) Tramos entre los cruces con los bordes de todas las secciones
+    std::vector<Sub> subs;
+    for (size_t k = t.firstMove; k <= t.lastMove && k < p.moves.size(); ++k) {
+        const auto &m = p.moves[k];
+        const double feed = m.kind == gcode::MoveKind::Rapid || m.feed <= 0 ? t.feed : m.feed;
+        std::vector<double> ts = {0.0, 1.0};
+        const double dx = m.to.x - m.from.x, dy = m.to.y - m.from.y;
+        for (const auto &R : inset) {
+            if (!R.ok())
+                continue;
+            for (double c : {R.x0, R.x1})
+                if ((m.from.x - c) * (m.to.x - c) < 0)
+                    ts.push_back((c - m.from.x) / dx);
+            for (double c : {R.y0, R.y1})
+                if ((m.from.y - c) * (m.to.y - c) < 0)
+                    ts.push_back((c - m.from.y) / dy);
+        }
+        std::sort(ts.begin(), ts.end());
+        ts.erase(std::unique(ts.begin(), ts.end(), [](double a, double b) { return std::fabs(a - b) < 1e-12; }), ts.end());
+        for (size_t i = 0; i + 1 < ts.size(); ++i)
+            subs.push_back({lerp3(m.from, m.to, ts[i]), lerp3(m.from, m.to, ts[i + 1]), feed, -1, k});
+    }
+    // 2) Sección de cada tramo: la misma que el anterior mientras lo contenga; si no, la primera
+    //    que lo contiene (cerca de un fiducial, solo la última)
+    int cur = -1;
+    for (auto &s : subs) {
+        const double mx = (s.a.x + s.b.x) / 2, my = (s.a.y + s.b.y) / 2;
+        const bool onlyLast = nearFiducial(s.a, s.b);
+        auto ok = [&](int k) { return k >= 0 && inset[static_cast<size_t>(k)].ok() && inset[static_cast<size_t>(k)].contains(mx, my) && (!onlyLast || k == last); };
+        if (!ok(cur)) {
+            cur = -1;
+            for (int k = 0; k <= last && cur < 0; ++k)
+                if (ok(k))
+                    cur = k;
+        }
+        s.owner = cur;
+    }
+    // 3) Trozos: tramos seguidos de la misma sección
+    const size_t first = out.size();
+    for (size_t i = 0; i < subs.size();) {
+        size_t j = i;
+        while (j + 1 < subs.size() && subs[j + 1].owner == subs[i].owner)
+            ++j;
+        Piece pc;
+        pc.trajectory = t.id;
+        pc.program = t.program;
+        pc.section = subs[i].owner;
+        pc.whole = false;
+        pc.toolDiameter = t.toolDiameter;
+        pc.startsAtCut = i > 0;
+        pc.endsAtCut = j + 1 < subs.size();
+        pc.firstMove = subs[i].move;
+        pc.lastMove = subs[j].move;
+        // Traslape: el trozo que empieza en un corte repasa el final del anterior
+        if (pc.startsAtCut && pc.section >= 0 && plan.overlap > 0) {
+            std::vector<cam::Point3> back;
+            std::vector<double> backFeeds;
+            double need = plan.overlap;
+            for (size_t k = i; k-- > 0 && need > 1e-12;) {
+                const double L = len3(subs[k].a, subs[k].b);
+                if (L <= need) {
+                    back.push_back(subs[k].a);
+                    backFeeds.push_back(subs[k].feed);
+                    need -= L;
+                } else {
+                    back.push_back(lerp3(subs[k].b, subs[k].a, need / L));
+                    backFeeds.push_back(subs[k].feed);
+                    need = 0;
+                }
+            }
+            pc.overlapLength = plan.overlap - need;
+            for (size_t k = back.size(); k-- > 0;) {
+                pc.pts.push_back(back[k]);
+                pc.feeds.push_back(backFeeds[k]);
+            }
+        }
+        pc.pts.push_back(subs[i].a);
+        for (size_t k = i; k <= j; ++k) {
+            pc.pts.push_back(subs[k].b);
+            pc.feeds.push_back(subs[k].feed);
+        }
+        finishPiece(pc, t.toolDiameter / 2);
+        out.push_back(std::move(pc));
+        i = j + 1;
+    }
+    // ¿Cada trozo pasa por un fiducial?
+    for (size_t k = first; k < out.size(); ++k) {
+        auto &pc = out[k];
+        for (size_t q = 0; q + 1 < pc.pts.size() && !pc.hazard; ++q)
+            for (const auto &f : plan.fiducials)
+                if (segDistance(f.x, f.y, pc.pts[q].x, pc.pts[q].y, pc.pts[q + 1].x, pc.pts[q + 1].y) < reach)
+                    pc.hazard = true;
+    }
+}
+} // namespace
+
+SectionAssignment assignSections(const SectionPlan &plan, const std::vector<Trajectory> &all,
+                                 const std::vector<const gcode::Program *> &programs)
 {
     SectionAssignment a;
-    a.owner.assign(all.size(), -1);
     a.perSection.assign(plan.sections.size(), 0);
     const int last = static_cast<int>(plan.sections.size()) - 1;
-    for (size_t i = 0; i < all.size(); ++i) {
+    for (const auto &t : all) {
+        const gcode::Program *p = t.program >= 0 && t.program < static_cast<int>(programs.size())
+                                      ? programs[static_cast<size_t>(t.program)]
+                                      : nullptr;
+        if (!p)
+            continue;
+        const bool hz = destroysFiducial(t, *p, plan.fiducials, plan.fiducialDiameter);
+        int k = -1;
+        if (hz) {
+            if (last >= 0 && plan.sections[static_cast<size_t>(last)].contains(t.bounds))
+                k = last;   // destruiría un fiducial: cuando ya no hacen falta
+        } else {
+            for (size_t s = 0; s < plan.sections.size() && k < 0; ++s)
+                if (plan.sections[s].contains(t.bounds))
+                    k = static_cast<int>(s);
+        }
+        if (k >= 0 || plan.sections.empty()) {
+            Piece pc;
+            pc.trajectory = t.id;
+            pc.program = t.program;
+            pc.section = k;
+            pc.whole = true;
+            pc.hazard = hz;
+            pc.firstMove = t.firstMove;
+            pc.lastMove = t.lastMove;
+            pc.toolDiameter = t.toolDiameter;
+            pc.bounds = t.bounds;
+            a.pieces.push_back(std::move(pc));
+        } else {
+            const size_t before = a.pieces.size();
+            splitTrajectory(t, *p, plan, hz, a.pieces);
+            if (a.pieces.size() - before > 1)
+                a.splitTrajectories.push_back(t.id);
+        }
+    }
+    a.owner.assign(a.pieces.size(), -1);
+    for (size_t i = 0; i < a.pieces.size(); ++i) {
+        auto &pc = a.pieces[i];
+        pc.id = static_cast<int>(i);
         if (i < plan.done.size() && plan.done[i]) {
             ++a.doneCount;
             continue;
         }
-        const bool hz = i < hazard.size() && hazard[i];
-        int k = -1;
-        if (hz) {
-            a.fiducialHazard.push_back(static_cast<int>(i));
-            if (last >= 0 && plan.sections[static_cast<size_t>(last)].contains(all[i].bounds))
-                k = last;   // destruiría un fiducial: cuando ya no hacen falta
-        } else {
-            for (size_t s = 0; s < plan.sections.size() && k < 0; ++s)
-                if (plan.sections[s].contains(all[i].bounds))
-                    k = static_cast<int>(s);
-        }
-        if (k < 0) {
-            a.unplaceable.push_back(static_cast<int>(i));
+        if (pc.hazard)
+            a.fiducialHazard.push_back(pc.id);
+        if (pc.section < 0) {
+            a.unplaceable.push_back(pc.id);
             continue;
         }
-        a.owner[i] = k;
-        ++a.perSection[static_cast<size_t>(k)];
+        a.owner[i] = pc.section;
+        ++a.perSection[static_cast<size_t>(pc.section)];
     }
     return a;
+}
+
+std::string sectionsKey(const std::string &programsKey, const SectionPlan &plan)
+{
+    std::string s = programsKey + "|";
+    char b[96];
+    for (const auto &sec : plan.sections) {
+        std::snprintf(b, sizeof b, "%.4f,%.4f,%.4f,%.4f;", sec.x0, sec.y0, sec.w, sec.h);
+        s += b;
+    }
+    for (const auto &f : plan.fiducials) {
+        std::snprintf(b, sizeof b, "f%.4f,%.4f;", f.x, f.y);
+        s += b;
+    }
+    std::snprintf(b, sizeof b, "d%.4f;o%.4f", plan.fiducialDiameter, plan.overlap);
+    s += b;
+    return programsKey.empty() ? std::string() : calib::programsKey({s});
 }
 
 Diagnostics checkSectionPlan(const SectionPlan &plan, double boardW, double boardH, double travelX, double travelY)
@@ -212,13 +405,16 @@ Diagnostics checkSectionPlan(const SectionPlan &plan, double boardW, double boar
         else if (longest < 60)
             warn("Los fiduciales están a menos de 60 mm entre sí: el giro medido será poco preciso");
     }
+    if (plan.overlap > 0 && (plan.sectionW + 2 * plan.overlap > travelX + 1e-9 || plan.sectionH + 2 * plan.overlap > travelY + 1e-9))
+        warn("Con el traslape (" + fmt(plan.overlap, 2) + " mm), donde una trayectoria se parte la herramienta repasa "
+             "hasta esa distancia fuera de la sección, y la sección ocupa ya todo el recorrido: reduzca la sección o el traslape");
     // Cada sección, a la vez que los tres fiduciales, cabe en el recorrido
     for (size_t s = 0; s < plan.sections.size(); ++s) {
         const auto &sec = plan.sections[s];
         if (sec.w > travelX + 1e-9 || sec.h > travelY + 1e-9)
             err("La sección " + std::to_string(s + 1) + " es mayor que el recorrido de la máquina");
-        if (sec.x0 < -1e-9 || sec.y0 < -1e-9 || sec.x0 + sec.w > boardW + 1e-9 || sec.y0 + sec.h > boardH + 1e-9)
-            warn("La sección " + std::to_string(s + 1) + " sale de la placa");
+        // Que una sección salga de la placa es normal (bordes, placas estrechas): no se avisa
+        (void)boardW, (void)boardH;
         if (plan.fiducials.size() != 3)
             continue;
         double x0 = sec.x0, y0 = sec.y0, x1 = sec.x0 + sec.w, y1 = sec.y0 + sec.h;
@@ -251,7 +447,7 @@ Rigid2D nominalPlacement(const Section &s)
 }
 
 SectionProgram sectionProgram(const std::string &text, const gcode::Program &p, const std::vector<Trajectory> &all,
-                              const std::vector<int> &ids, double safeZ)
+                              const std::vector<Piece> &pieces, const std::vector<int> &ids, double safeZ)
 {
     SectionProgram sp;
     const auto lines = splitLines(text);
@@ -284,14 +480,17 @@ SectionProgram sectionProgram(const std::string &text, const gcode::Program &p, 
                     cur = pl;
         plane[i + 1] = cur;
     }
-    emit("(Adza: seccion con " + std::to_string(ids.size()) + " trayectorias)", -1);
+    emit("(Adza: seccion con " + std::to_string(ids.size()) + " trozos)", -1);
     emit("G21 G90 G94 G17", -1);
     int curPlane = 17, curDir = 0;
     double curS = -1, curTool = -1;
     for (int id : ids) {
-        if (id < 0 || id >= static_cast<int>(all.size()))
+        if (id < 0 || id >= static_cast<int>(pieces.size()))
             continue;
-        const Trajectory &t = all[static_cast<size_t>(id)];
+        const Piece &pc = pieces[static_cast<size_t>(id)];
+        if (pc.trajectory < 0 || pc.trajectory >= static_cast<int>(all.size()))
+            continue;
+        const Trajectory &t = all[static_cast<size_t>(pc.trajectory)];
         emit("G0 Z" + num(safeZ), -1);
         if (curTool >= 0 && std::fabs(curTool - t.toolDiameter) > 1e-6)
             emit("M5 M0 (cambio de herramienta: fresa de " + num(t.toolDiameter) + " mm)", -1), curDir = 0;
@@ -300,18 +499,43 @@ SectionProgram sectionProgram(const std::string &text, const gcode::Program &p, 
             emit(t.spindleDir == 0 ? std::string("M5") : (t.spindleDir == 4 ? "M4 S" : "M3 S") + num(t.spindle), -1);
             curDir = t.spindleDir, curS = t.spindle;
         }
-        emit("G0 X" + num(t.startX) + " Y" + num(t.startY), t.id);
+        if (!pc.whole) {
+            // Trozo de una trayectoria partida: entra desde arriba hasta la Z del original en su
+            // primer punto (con el avance de entrada) y sigue en G1
+            if (pc.pts.size() < 2)
+                continue;
+            const auto &a = pc.pts.front();
+            emit("G0 X" + num(a.x) + " Y" + num(a.y), pc.id);
+            const double above = std::max(a.z, 0.5);
+            if (above < safeZ - 1e-9)
+                emit("G0 Z" + num(above), pc.id);
+            double feed = -1;
+            if (a.z < above - 1e-9) {
+                feed = t.feed > 0 ? t.feed : 100.0;
+                emit("G1 Z" + num(a.z) + " F" + num(feed), pc.id);
+            }
+            for (size_t q = 1; q < pc.pts.size(); ++q) {
+                const auto &b = pc.pts[q];
+                const double f = q - 1 < pc.feeds.size() && pc.feeds[q - 1] > 0 ? pc.feeds[q - 1] : t.feed;
+                std::string l = "G1 X" + num(b.x) + " Y" + num(b.y) + " Z" + num(b.z);
+                if (std::fabs(f - feed) > 1e-9)
+                    l += " F" + num(f), feed = f;
+                emit(l, pc.id);
+            }
+            continue;
+        }
+        emit("G0 X" + num(t.startX) + " Y" + num(t.startY), pc.id);
         const double above = std::max(p.moves[t.firstMove].from.z, 0.5);
         if (above < safeZ - 1e-9)
-            emit("G0 Z" + num(above), t.id);
+            emit("G0 Z" + num(above), pc.id);
         const int pl = t.firstLine >= 1 && t.firstLine <= static_cast<int>(lines.size()) ? plane[static_cast<size_t>(t.firstLine - 1)]
                                                                                           : 17;
         if (pl != curPlane)
-            emit("G" + std::to_string(pl), t.id), curPlane = pl;
+            emit("G" + std::to_string(pl), pc.id), curPlane = pl;
         if (t.feed > 0)
-            emit("F" + num(t.feed), t.id);
+            emit("F" + num(t.feed), pc.id);
         for (int l = t.firstLine; l <= t.lastLine && l <= static_cast<int>(lines.size()); ++l)
-            emit(lines[static_cast<size_t>(l - 1)], t.id);
+            emit(lines[static_cast<size_t>(l - 1)], pc.id);
         curPlane = plane[static_cast<size_t>(std::min<int>(t.lastLine, static_cast<int>(lines.size())))];
     }
     emit("G0 Z" + num(safeZ), -1);

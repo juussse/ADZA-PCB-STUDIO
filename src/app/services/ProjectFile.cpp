@@ -302,6 +302,7 @@ QJsonObject sectionsToJson(const calib::SectionPlan &p)
                        {"sectionW", p.sectionW},
                        {"sectionH", p.sectionH},
                        {"fiducialDiameter", p.fiducialDiameter},
+                       {"overlap", p.overlap},
                        {"fiducials", pointsToJson(p.fiducials)},
                        {"sections", secs},
                        {"done", done},
@@ -322,6 +323,7 @@ calib::SectionPlan sectionsFromJson(const QJsonObject &o, double boardW, double 
     p.sectionW = o.value("sectionW").toDouble(p.sectionW);
     p.sectionH = o.value("sectionH").toDouble(p.sectionH);
     p.fiducialDiameter = o.value("fiducialDiameter").toDouble(p.fiducialDiameter);
+    p.overlap = o.value("overlap").toDouble(p.overlap);
     p.fiducials = pointsFromJson(o.value("fiducials"));
     for (const auto &v : o.value("sections").toArray()) {
         const QJsonObject so = v.toObject();

@@ -43,6 +43,7 @@ SectionsView sectionsView(const ProjectModel &model, const StandardJob &job, con
     for (size_t i = 0; i < job.programs.size(); ++i) {
         const auto &prog = job.programs[i];
         v.programFirstId.push_back(static_cast<int>(v.trajectories.size()));
+        v.programs.push_back(prog.get());
         if (!prog)
             continue;
         std::vector<calib::ToolAt> tools;
@@ -55,47 +56,66 @@ SectionsView sectionsView(const ProjectModel &model, const StandardJob &job, con
                 tools.push_back({t.first, t.second.diameter});
         }
         const auto t = calib::splitTrajectories(*prog, static_cast<int>(i), static_cast<int>(v.trajectories.size()), tools);
-        for (const auto &x : t)
-            v.hazard.push_back(calib::destroysFiducial(x, *prog, plan.fiducials, plan.fiducialDiameter) ? 1 : 0);
         v.trajectories.insert(v.trajectories.end(), t.begin(), t.end());
     }
-    v.programKey = calib::programsKey(texts);
-    calib::SectionPlan effective = plan;
-    v.doneValid = plan.done.empty() || (plan.programKey == v.programKey && plan.done.size() == v.trajectories.size());
+    v.programKey = calib::sectionsKey(calib::programsKey(texts), plan);
+    // Los trozos dependen de los programas, las secciones y los fiduciales: lo hecho solo vale
+    // si no cambiaron
+    v.assignment = calib::assignSections(plan, v.trajectories, v.programs);
+    v.doneValid = plan.done.empty() || (plan.programKey == v.programKey && plan.done.size() == v.assignment.pieces.size());
     if (!v.doneValid) {
+        calib::SectionPlan effective = plan;
         effective.done.clear();
+        v.assignment = calib::assignSections(effective, v.trajectories, v.programs);
         v.planDiagnostics.push_back({Severity::Warning, 0,
-                                     "Los programas cambiaron desde que se cortó la primera sección: no se sabe qué "
-                                     "trayectorias están hechas (se consideran todas por hacer)"});
+                                     "Los programas, las secciones o los fiduciales cambiaron desde que se cortó la primera "
+                                     "sección: no se sabe qué trozos están hechos (se consideran todos por hacer)"});
     }
-    v.assignment = calib::assignSections(effective, v.trajectories, v.hazard);
     const auto d = calib::checkSectionPlan(plan, model.material().width, model.material().height, machine.travelX,
                                            machine.travelY);
     v.planDiagnostics.insert(v.planDiagnostics.end(), d.begin(), d.end());
     if (!v.assignment.unplaceable.empty())
         v.planDiagnostics.push_back({Severity::Warning, 0,
                                      std::to_string(v.assignment.unplaceable.size())
-                                         + " trayectoria(s) no caben enteras en ninguna sección (en violeta): mueva o "
-                                           "añada secciones"});
+                                         + " trozo(s) quedan fuera de todas las secciones (en violeta): mueva o añada "
+                                           "secciones"});
     // Estado de cada movimiento (para el visor)
     for (size_t i = 0; i < job.programs.size(); ++i) {
         const auto &prog = job.programs[i];
         v.moveState.emplace_back(prog ? prog->moves.size() : 0, 0);
+        // (sin trozo = 0; se marca abajo)
     }
-    for (const auto &t : v.trajectories) {
-        const size_t id = static_cast<size_t>(t.id);
-        char s = 0;
-        if (id < effective.done.size() && effective.done[id])
-            s = 1;
-        else if (v.assignment.owner[id] < 0)
-            s = 2;
-        else if (v.hazard[id])
-            s = 4;
-        else if (v.assignment.owner[id] == selectedSection)
-            s = 3;
-        auto &ms = v.moveState[static_cast<size_t>(t.program)];
-        for (size_t k = t.firstMove; k <= t.lastMove && k < ms.size(); ++k)
-            ms[k] = s;
+    auto rank = [](char st) {   // lo que más importa ver
+        switch (st) {
+        case 2: return 5;
+        case 3: return 4;
+        case 4: return 3;
+        case 0: return 2;
+        default: return 1;
+        }
+    };
+    std::vector<std::vector<char>> seen(v.moveState.size());
+    for (size_t i = 0; i < v.moveState.size(); ++i)
+        seen[i].assign(v.moveState[i].size(), 0);
+    const auto &done = v.doneValid ? plan.done : std::vector<char>{};
+    for (const auto &pc : v.assignment.pieces) {
+        const size_t id = static_cast<size_t>(pc.id);
+        char st = 0;
+        if (id < done.size() && done[id])
+            st = 1;
+        else if (pc.section < 0)
+            st = 2;
+        else if (pc.hazard)
+            st = 4;
+        else if (pc.section == selectedSection)
+            st = 3;
+        if (pc.program < 0 || pc.program >= static_cast<int>(v.moveState.size()))
+            continue;
+        auto &ms = v.moveState[static_cast<size_t>(pc.program)];
+        auto &sn = seen[static_cast<size_t>(pc.program)];
+        for (size_t k = pc.firstMove; k <= pc.lastMove && k < ms.size(); ++k)
+            if (!sn[k] || rank(st) > rank(ms[k]))
+                ms[k] = st, sn[k] = 1;
     }
     return v;
 }
@@ -105,7 +125,7 @@ std::vector<int> sectionTrajectoryIds(const SectionsView &v, int k)
     std::vector<int> ids, last;
     for (size_t i = 0; i < v.assignment.owner.size(); ++i)
         if (v.assignment.owner[i] == k)
-            (v.hazard[i] ? last : ids).push_back(static_cast<int>(i));
+            (v.assignment.pieces[i].hazard ? last : ids).push_back(static_cast<int>(i));
     ids.insert(ids.end(), last.begin(), last.end());
     return ids;
 }

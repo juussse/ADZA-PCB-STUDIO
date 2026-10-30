@@ -4,15 +4,20 @@
 // y otra.
 //
 //   * El programa se parte en TRAYECTORIAS: cada vez que la herramienta entra en el material
-//     hasta que sale. Una trayectoria nunca se recorta: va entera en una sola sección.
-//   * Cada SECCIÓN es un rectángulo de la placa (como mucho del tamaño del recorrido) que se
-//     coloca dentro de la máquina; corta las trayectorias que caben enteras en él y que
-//     ninguna sección anterior cortó (sin traslape).
+//     hasta que sale.
+//   * Cada SECCIÓN es un rectángulo de la placa (como mucho del tamaño del recorrido; puede
+//     salir de la placa) que se coloca dentro de la máquina. Una trayectoria que cabe entera en
+//     alguna sección va entera (se copian sus líneas) en la primera que la contiene. Si no
+//     cabe en ninguna, se PARTE en el borde de las secciones (con el radio de la herramienta):
+//     cada TROZO va a la sección que lo contiene, entra desde arriba hasta la Z que tenía el
+//     original en ese punto y, si se quiere, repasa un poco del trozo anterior (traslape).
+//     La unidad de reparto, de programa y de «hecho» es el trozo (una trayectoria entera es un
+//     trozo).
 //   * Tres FIDUCIALES (agujeros dentro de la placa) se miden con la sonda 3D en cada
 //     colocación: el ajuste rígido (giro + desplazamiento, sin escala) lleva el programa de la
 //     placa a la máquina. Tienen que quedar al alcance desde todas las secciones.
-//   * Las trayectorias que pasarían por un fiducial lo destruirían: se apartan para la
-//     última sección. Las que no caben en ninguna sección se señalan.
+//   * Los trozos que pasarían por un fiducial lo destruirían: se apartan para la última
+//     sección. Lo que no cubre ninguna sección se señala.
 //
 // Coordenadas: las de la placa (las del programa ya colocado en el material, X0 Y0 en su
 // esquina inferior izquierda). Las de cada colocación, las de trabajo de la máquina.
@@ -53,23 +58,50 @@ std::vector<Trajectory> splitTrajectories(const gcode::Program &p, int program, 
 
 // Section y SectionPlan (los datos que se guardan en el proyecto) están en Calibration.h.
 
-/// Reparto de las trayectorias entre las secciones.
+/// Un trozo: una trayectoria entera o la parte de ella que corta una sección.
+struct Piece {
+    int id = 0;                     ///< índice en SectionAssignment::pieces (y en SectionPlan::done)
+    int trajectory = 0;             ///< trayectoria de la que sale
+    int program = 0;
+    int section = -1;               ///< sección que lo corta (−1 = no lo cubre ninguna)
+    bool whole = true;              ///< la trayectoria entera: se copian sus líneas del programa
+    bool hazard = false;            ///< pasaría por un fiducial: al final de la última sección
+    bool startsAtCut = false, endsAtCut = false;
+    /// Trozos de una trayectoria partida: su recorrido (placa, mm), ya con el traslape del
+    /// principio, y el avance de cada tramo (pts.size() − 1)
+    std::vector<cam::Point3> pts;
+    std::vector<double> feeds;
+    double overlapLength = 0;       ///< mm repasados del trozo anterior
+    size_t firstMove = 0, lastMove = 0;   ///< movimientos del programa que toca (sin el traslape)
+    double toolDiameter = 3.175;
+    geo::BBox bounds;               ///< lo que corta, con el radio de la herramienta
+};
+
+/// Reparto de las trayectorias, en trozos, entre las secciones.
 struct SectionAssignment {
-    std::vector<int> owner;             ///< por trayectoria: sección que la corta (−1 = ninguna)
-    std::vector<int> unplaceable;       ///< no caben en ninguna sección (ni están hechas)
-    std::vector<int> fiducialHazard;    ///< pasarían por un fiducial: van en la última sección
-    int doneCount = 0;
-    std::vector<int> perSection;        ///< cuántas corta cada sección
+    std::vector<Piece> pieces;
+    std::vector<int> owner;             ///< por trozo: sección que lo corta (−1 = ninguna)
+    std::vector<int> unplaceable;       ///< trozos que no cubre ninguna sección (ni están hechos)
+    std::vector<int> fiducialHazard;    ///< trozos que pasarían por un fiducial (van en la última sección)
+    std::vector<int> splitTrajectories; ///< trayectorias partidas en varios trozos
+    int doneCount = 0;                  ///< trozos hechos
+    std::vector<int> perSection;        ///< cuántos trozos corta cada sección (sin los hechos)
 };
 
 /// ¿La trayectoria pasa a menos del radio del fiducial + el de su herramienta + `margin`?
 bool destroysFiducial(const Trajectory &t, const gcode::Program &p, const std::vector<geo::Point> &fiducials,
                       double fiducialDiameter, double margin = 0.5);
 
-/// Reparte: cada trayectoria no hecha va a la primera sección que la contiene entera; las que
-/// destruirían un fiducial, solo a la última sección. `hazard` = destroysFiducial por trayectoria.
+/// Reparte: una trayectoria que cabe entera en una sección va entera a la primera que la
+/// contiene (si pasa por un fiducial, solo a la última). La que no cabe se parte en el borde de
+/// las secciones: cada parte va a la sección que la contiene (siguiendo en la misma mientras
+/// se pueda; cerca de un fiducial, solo la última). Los arcos ya vienen en tramos de 0,002 mm.
+/// `programs[t.program]` = el programa de cada trayectoria. `done` del plan se aplica por trozo.
 SectionAssignment assignSections(const SectionPlan &plan, const std::vector<Trajectory> &all,
-                                 const std::vector<char> &hazard);
+                                 const std::vector<const gcode::Program *> &programs);
+
+/// Firma de lo que decide los trozos: programas, secciones, fiduciales y traslape.
+std::string sectionsKey(const std::string &programsKey, const SectionPlan &plan);
 
 /// Comprobaciones del plan contra el recorrido de la máquina ($130/$131): tamaño de la sección,
 /// tres fiduciales dentro de la placa y no alineados, y al alcance desde cada sección (la
@@ -81,21 +113,22 @@ Diagnostics checkSectionPlan(const SectionPlan &plan, double boardW, double boar
 /// inferior izquierda de la sección quede en X0 Y0 de trabajo.
 Rigid2D nominalPlacement(const Section &s);
 
-/// Programa de una sección: las trayectorias `ids` del programa (en su orden), cada una
-/// precedida de subir a `safeZ`, ir a su entrada y fijar su avance y husillo. Necesita un
-/// programa en mm y absoluto (G21 G90). `lineTrajectory` da, por línea del resultado, la
-/// trayectoria (o −1). Las coordenadas siguen siendo las de la placa: se llevan a la máquina
-/// con transformProgram() y el ajuste de la sección.
+/// Programa de una sección: los trozos `ids` del programa (en su orden), cada uno precedido de
+/// subir a `safeZ`, ir a su entrada y fijar su avance y husillo. Un trozo entero copia las
+/// líneas de su trayectoria; uno partido baja con el avance de entrada hasta la Z que tenía el
+/// original en su primer punto y sigue en G1. Necesita un programa en mm y absoluto (G21 G90).
+/// `lineTrajectory` da, por línea del resultado, el trozo (o −1). Las coordenadas siguen siendo
+/// las de la placa: se llevan a la máquina con transformProgram() y el ajuste de la sección.
 struct SectionProgram {
     std::string text;
-    std::vector<int> lineTrajectory;
+    std::vector<int> lineTrajectory;   ///< por línea: id del trozo (−1 = ir, volver, cabecera)
     Diagnostics diagnostics;
 };
 SectionProgram sectionProgram(const std::string &text, const gcode::Program &p, const std::vector<Trajectory> &all,
-                              const std::vector<int> &ids, double safeZ = 5.0);
+                              const std::vector<Piece> &pieces, const std::vector<int> &ids, double safeZ = 5.0);
 
-/// Trayectorias hechas a partir de las líneas confirmadas por GRBL (`confirmed[i]` = línea i+1
-/// del programa de la sección): una trayectoria está hecha si todas sus líneas lo están.
+/// Trozos hechos a partir de las líneas confirmadas por GRBL (`confirmed[i]` = línea i+1 del
+/// programa de la sección): un trozo está hecho si todas sus líneas lo están.
 std::vector<int> trajectoriesConfirmed(const SectionProgram &sp, const std::vector<char> &confirmed);
 
 /// Firma de los programas (para saber si `done` sigue valiendo).

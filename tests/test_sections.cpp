@@ -69,7 +69,7 @@ std::vector<int> idsOf(const calib::SectionAssignment &a, int k, const std::vect
     std::vector<int> ids, last;
     for (size_t i = 0; i < a.owner.size(); ++i)
         if (a.owner[i] == k)
-            (hz[i] ? last : ids).push_back(static_cast<int>(i));
+            (a.pieces[i].hazard ? last : ids).push_back(static_cast<int>(i));
     ids.insert(ids.end(), last.begin(), last.end());
     return ids;
 }
@@ -133,7 +133,7 @@ TEST_CASE("0.11.0: trayectorias, reparto entre secciones sin traslape, fiduciale
     const auto hz = hazards(all, prog, plan);
     CHECK(hz[24] == 1);   // el tramo que pasa por el fiducial 3
     CHECK(std::count(hz.begin(), hz.end(), 1) == 1);
-    const auto a = calib::assignSections(plan, all, hz);
+    const auto a = calib::assignSections(plan, all, {&prog});
     CHECK(a.unplaceable.empty());
     CHECK(a.owner[24] == 3);   // apartado para la última sección
     int total = 0;
@@ -144,9 +144,13 @@ TEST_CASE("0.11.0: trayectorias, reparto entre secciones sin traslape, fiduciale
     {
         calib::SectionPlan small = plan;
         small.sections.resize(1);
-        const auto b = calib::assignSections(small, all, hz);
+        const auto b = calib::assignSections(small, all, {&prog});
         CHECK_FALSE(b.unplaceable.empty());
-        CHECK(std::find(b.unplaceable.begin(), b.unplaceable.end(), 24) != b.unplaceable.end());
+        // (ahora se parten en el borde: lo que queda fuera de la única sección, sin sección)
+        bool t24 = false;
+        for (int id : b.unplaceable)
+            t24 = t24 || b.pieces[static_cast<size_t>(id)].trajectory == 24;
+        CHECK(t24);
     }
     // Plan correcto para una máquina de 300 × 200 mm
     auto d = calib::checkSectionPlan(plan, 450, 280, 300, 200);
@@ -173,14 +177,14 @@ TEST_CASE("0.11.0: trayectorias, reparto entre secciones sin traslape, fiduciale
     }
     // Programa de una sección: entra en cada trayectoria desde arriba con su avance
     const auto ids = idsOf(a, 0, hz);
-    const auto sp = calib::sectionProgram(text, prog, all, ids);
+    const auto sp = calib::sectionProgram(text, prog, all, a.pieces, ids);
     REQUIRE_FALSE(hasErrors(sp.diagnostics));
     const auto sprog = gcode::parseProgram(sp.text, gcode::MotionLimits{});
     INFO(sp.text.substr(0, 400));
     CHECK(sprog.ok());
     CHECK(sp.lineTrajectory.size() + 1 >= static_cast<size_t>(sprog.lineCount));   // (la última línea vacía)
     // Pulgadas o incremental: no
-    CHECK(hasErrors(calib::sectionProgram("G20 G90\nG1 X1 Z-1 F100\n", prog, all, {}).diagnostics));
+    CHECK(hasErrors(calib::sectionProgram("G20 G90\nG1 X1 Z-1 F100\n", prog, all, a.pieces, {}).diagnostics));
     // Hechas hasta la última línea confirmada: solo las trayectorias confirmadas enteras
     std::vector<char> confirmed(sp.lineTrajectory.size(), 0);
     int firstTwoEnd = 0;
@@ -254,9 +258,9 @@ TEST_CASE("0.11.0: placa simulada de 450 × 280 en cuatro secciones: la unión d
         CHECK(fit.maxResidual < 0.05);   // sin avisos: placa rígida, sonda repetible
         CHECK(fit.t.angleDeg() == doctest::Approx(angles[k]).epsilon(0.02));
         // Corta lo de esta sección, llevado a la máquina con el ajuste medido
-        const auto as = calib::assignSections(plan, all, hz);
+        const auto as = calib::assignSections(plan, all, {&prog});
         const auto ids = idsOf(as, k, hz);
-        const auto sp = calib::sectionProgram(text, prog, all, ids);
+        const auto sp = calib::sectionProgram(text, prog, all, as.pieces, ids);
         REQUIRE_FALSE(hasErrors(sp.diagnostics));
         gcode::Affine2D af;
         const double c = std::cos(fit.t.angleRad), s = std::sin(fit.t.angleRad);
@@ -288,11 +292,11 @@ TEST_CASE("0.11.0: placa simulada de 450 × 280 en cuatro secciones: la unión d
                         // (el tramo cortado en la placa real coincide con el original)
                         cutBoard.push_back({mv.from.x, mv.from.y, mv.to.x, mv.to.y});
                     }
-            const auto again = calib::assignSections(plan, all, hz);
+            const auto again = calib::assignSections(plan, all, {&prog});
             const auto rest = idsOf(again, 1, hz);
             for (int id : doneIds)
                 CHECK(std::find(rest.begin(), rest.end(), id) == rest.end());
-            const auto sp2 = calib::sectionProgram(text, prog, all, rest);
+            const auto sp2 = calib::sectionProgram(text, prog, all, again.pieces, rest);
             const auto pp2 = gcode::parseProgram(gcode::transformProgram(sp2.text, af).text, gcode::MotionLimits{});
             const auto got2 = cuts(pp2, [&](double x, double y, double &u, double &v) { m.machineToBoard(x + wx, y + wy, u, v); });
             cutBoard.insert(cutBoard.end(), got2.begin(), got2.end());
@@ -311,4 +315,206 @@ TEST_CASE("0.11.0: placa simulada de 450 × 280 en cuatro secciones: la unión d
     INFO(why);
     CHECK(sameCuts(orig, cutBoard, 0.02, &why));
     INFO(why);
+}
+
+namespace {
+/// El caso de la captura: programa de 306 mm de ancho (X −3 … 303) sobre un material de
+/// 300 × 50 mm, en una 3020, con dos secciones de 280 × 180 en X −10 e X 30 (Y −10). Tres
+/// trayectorias que no caben enteras en ninguna: una ranura recta, una en rampa y una con un
+/// arco que cruza el borde de la primera sección.
+std::string stripProgram()
+{
+    return "(T1 D=3.175 flat end mill)\nG21 G90 G94\nS12000 M3\nG0 Z5\n"
+           "G0 X-3 Y10\nG1 Z-1 F200\nG1 X303 F800\nG0 Z5\n"
+           "G0 X-3 Y25\nG1 Z-0.2 F200\nG1 X303 Z-1.5 F700\nG0 Z5\n"
+           "G0 X-3 Y40\nG1 Z-0.8 F200\nG1 X260 F800\nG2 X276 Y40 I8 J0\nG1 X303\nG0 Z5\nM5\nM30\n";
+}
+
+calib::SectionPlan stripPlan(double overlap)
+{
+    calib::SectionPlan plan;
+    plan.enabled = true;
+    plan.sectionW = 280, plan.sectionH = 180, plan.overlap = overlap;
+    plan.fiducials = {{60.0, 17.5}, {200.0, 17.5}, {130.0, 32.5}};
+    for (double x0 : {-10.0, 30.0}) {
+        calib::Section s;
+        s.x0 = x0, s.y0 = -10, s.w = 280, s.h = 180;
+        plan.sections.push_back(s);
+    }
+    return plan;
+}
+
+using Seg3 = std::array<cam::Point3, 2>;
+
+/// ¿Cada punto de `a` (muestreado cada `step` mm) está a menos de `tol` (en 3D) de algún tramo de `b`?
+bool within(const std::vector<Seg3> &a, const std::vector<Seg3> &b, double step, double tol)
+{
+    auto dist = [](const cam::Point3 &p, const cam::Point3 &u, const cam::Point3 &v) {
+        const double dx = v.x - u.x, dy = v.y - u.y, dz = v.z - u.z, L2 = dx * dx + dy * dy + dz * dz;
+        const double t = L2 > 0 ? std::clamp(((p.x - u.x) * dx + (p.y - u.y) * dy + (p.z - u.z) * dz) / L2, 0.0, 1.0) : 0.0;
+        return std::sqrt(std::pow(p.x - u.x - dx * t, 2) + std::pow(p.y - u.y - dy * t, 2) + std::pow(p.z - u.z - dz * t, 2));
+    };
+    for (const auto &s : a) {
+        const double L = std::sqrt(std::pow(s[1].x - s[0].x, 2) + std::pow(s[1].y - s[0].y, 2) + std::pow(s[1].z - s[0].z, 2));
+        const int n = std::max(1, static_cast<int>(L / step));
+        for (int i = 0; i <= n; ++i) {
+            const double t = double(i) / n;
+            const cam::Point3 p{s[0].x + (s[1].x - s[0].x) * t, s[0].y + (s[1].y - s[0].y) * t, s[0].z + (s[1].z - s[0].z) * t};
+            bool ok = false;
+            for (const auto &q : b)
+                if (dist(p, q[0], q[1]) < tol) {
+                    ok = true;
+                    break;
+                }
+            if (!ok)
+                return false;
+        }
+    }
+    return true;
+}
+
+/// Tramos dentro del material de un programa, llevados con `back` (trabajo → placa).
+std::vector<Seg3> cuts3(const gcode::Program &p, const calib::Rigid2D &back)
+{
+    std::vector<Seg3> out;
+    for (const auto &m : p.moves)
+        if (std::min(m.from.z, m.to.z) < -1e-4) {
+            const auto a = back.apply(geo::Point(m.from.x, m.from.y)), b = back.apply(geo::Point(m.to.x, m.to.y));
+            out.push_back({cam::Point3{a.x, a.y, m.from.z}, cam::Point3{b.x, b.y, m.to.z}});
+        }
+    return out;
+}
+
+double length3(const std::vector<Seg3> &v)
+{
+    double L = 0;
+    for (const auto &s : v)
+        L += std::sqrt(std::pow(s[1].x - s[0].x, 2) + std::pow(s[1].y - s[0].y, 2) + std::pow(s[1].z - s[0].z, 2));
+    return L;
+}
+} // namespace
+
+TEST_CASE("0.11.1: trayectorias partidas en el borde de las secciones: todo se corta, con traslape, rampa y arco")
+{
+    const std::string text = stripProgram();
+    const auto prog = gcode::parseProgram(text, gcode::MotionLimits{});
+    REQUIRE(prog.ok());
+    const auto all = calib::splitTrajectories(prog, 0, 0, {{1, 3.175}});
+    REQUIRE(all.size() == 3);
+    for (double overlap : {0.5, 0.0}) {
+        INFO("traslape ", overlap);
+        auto plan = stripPlan(overlap);
+        // Que la sección salga de la placa ya no se avisa
+        for (const auto &d : calib::checkSectionPlan(plan, 300, 50, 300, 200))
+            CHECK(d.message.find("sale de la placa") == std::string::npos);
+        const auto a = calib::assignSections(plan, all, {&prog});
+        CHECK(a.unplaceable.empty());   // antes: «3 trayectoria(s) no caben enteras»
+        CHECK(a.splitTrajectories.size() == 3);
+        REQUIRE(a.pieces.size() == 6);
+        for (size_t i = 0; i < 6; ++i) {
+            CHECK_FALSE(a.pieces[i].whole);
+            CHECK(a.pieces[i].section == static_cast<int>(i % 2));   // primero la sección 1, luego la 2
+        }
+        // Cada trozo cabe en su sección (el traslape repasa, como mucho, tanto fuera de ella)
+        for (const auto &pc : a.pieces) {
+            const auto &s = plan.sections[static_cast<size_t>(pc.section)];
+            CHECK(pc.bounds.minX >= s.x0 - overlap - 1e-9);
+            CHECK(pc.bounds.maxX <= s.x0 + s.w + 1e-9);
+        }
+        // El corte, en el borde de la primera sección menos el radio (X 270 − 1,5875)
+        const double cutX = 270 - 3.175 / 2;
+        CHECK(a.pieces[0].pts.back().x == doctest::Approx(cutX));
+        CHECK(a.pieces[1].startsAtCut);
+        CHECK(a.pieces[1].overlapLength == doctest::Approx(overlap));
+        CHECK(a.pieces[1].pts.front().x == doctest::Approx(cutX - overlap));
+        // Rampa: el segundo trozo entra a la Z que tenía el original en ese punto
+        {
+            const auto &r = a.pieces[3];
+            const double x = r.pts.front().x;
+            const double zLine = -0.2 + (x + 3) / 306 * (-1.3);
+            CHECK(r.pts.front().z == doctest::Approx(zLine).epsilon(1e-6));
+            const auto sp = calib::sectionProgram(text, prog, all, a.pieces, {3});
+            REQUIRE_FALSE(hasErrors(sp.diagnostics));
+            INFO(sp.text);
+            CHECK(sp.text.find("G1 Z" + gcode::formatNumber(r.pts.front().z, 4) + " F200") != std::string::npos);
+        }
+        // Simulación de las dos colocaciones: cada sección con su giro y desplazamiento; lo cortado,
+        // visto en la placa, es el programa (más el traslape repasado por el mismo camino)
+        const calib::Rigid2D place[2] = {{0.3 * kPi / 180, 12.0, 9.0}, {-0.2 * kPi / 180, -28.0, 11.0}};
+        std::vector<Seg3> cut;
+        for (int k = 0; k < 2; ++k) {
+            std::vector<int> ids;
+            for (size_t i = 0; i < a.owner.size(); ++i)
+                if (a.owner[i] == k)
+                    ids.push_back(static_cast<int>(i));
+            const auto sp = calib::sectionProgram(text, prog, all, a.pieces, ids);
+            REQUIRE_FALSE(hasErrors(sp.diagnostics));
+            gcode::Affine2D af;
+            const auto &t = place[k];
+            af.a = std::cos(t.angleRad), af.b = -std::sin(t.angleRad), af.c = std::sin(t.angleRad), af.d = std::cos(t.angleRad);
+            af.e = t.tx, af.f = t.ty;
+            const auto tr = gcode::transformProgram(sp.text, af);
+            REQUIRE_FALSE(hasErrors(tr.diagnostics));
+            const auto pp = gcode::parseProgram(tr.text, gcode::MotionLimits{});
+            REQUIRE(pp.ok());
+            const auto c = cuts3(pp, t.inverse());
+            cut.insert(cut.end(), c.begin(), c.end());
+        }
+        const auto orig = cuts3(prog, calib::Rigid2D{});
+        CHECK(within(orig, cut, 0.05, 0.003));   // todo lo del programa se cortó
+        // y nada fuera de él (salvo la bajada vertical de entrada en cada corte, que no corta en planta)
+        std::vector<Seg3> inPlan;
+        for (const auto &c : cut)
+            if (std::hypot(c[1].x - c[0].x, c[1].y - c[0].y) > 1e-6)
+                inPlan.push_back(c);
+        CHECK(within(inPlan, orig, 0.05, 0.003));
+        // Longitud de los tramos que tocan el material: la del original + el traslape en cada uno
+        // de los 3 cortes + la entrada (desde Z 0,5) del trozo que empieza en el corte y la salida
+        // (hasta Z 5) del que acaba en él
+        double entries = 0;
+        for (const auto &pc : a.pieces) {
+            if (pc.startsAtCut)
+                entries += 0.5 - pc.pts.front().z;
+            if (pc.endsAtCut)
+                entries += 5 - pc.pts.back().z;
+        }
+        CHECK(length3(cut) == doctest::Approx(length3(orig) + 3 * overlap + entries).epsilon(1e-5));
+    }
+}
+
+TEST_CASE("0.11.1: interrumpido a mitad de un trozo: solo se marcan los trozos confirmados enteros")
+{
+    const std::string text = stripProgram();
+    const auto prog = gcode::parseProgram(text, gcode::MotionLimits{});
+    const auto all = calib::splitTrajectories(prog, 0, 0, {{1, 3.175}});
+    const auto plan = stripPlan(0.5);
+    const auto a = calib::assignSections(plan, all, {&prog});
+    const std::vector<int> ids = {1, 3, 5};   // los de la sección 2
+    const auto sp = calib::sectionProgram(text, prog, all, a.pieces, ids);
+    // Confirmado hasta la mitad de las líneas del trozo 3
+    int first3 = -1, last3 = -1;
+    for (size_t i = 0; i < sp.lineTrajectory.size(); ++i)
+        if (sp.lineTrajectory[i] == 3) {
+            if (first3 < 0)
+                first3 = static_cast<int>(i);
+            last3 = static_cast<int>(i);
+        }
+    REQUIRE(last3 > first3);
+    std::vector<char> confirmed(sp.lineTrajectory.size(), 0);
+    for (int i = 0; i <= (first3 + last3) / 2; ++i)
+        confirmed[static_cast<size_t>(i)] = 1;
+    CHECK(calib::trajectoriesConfirmed(sp, confirmed) == std::vector<int>{1});
+    // Con lo hecho marcado por trozo, la sección 2 solo vuelve a cortar los que faltan
+    calib::SectionPlan again = plan;
+    again.done.assign(a.pieces.size(), 0);
+    again.done[1] = 1;
+    const auto b = calib::assignSections(again, all, {&prog});
+    CHECK(b.doneCount == 1);
+    CHECK(b.perSection[1] == 2);
+    CHECK(b.owner[1] == -1);
+    // La firma de lo hecho cambia si se mueve una sección
+    calib::SectionPlan moved = plan;
+    moved.sections[1].x0 += 5;
+    CHECK(calib::sectionsKey("abc", plan) != calib::sectionsKey("abc", moved));
+    CHECK(calib::sectionsKey("abc", plan) == calib::sectionsKey("abc", stripPlan(0.5)));
 }

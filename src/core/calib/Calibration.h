@@ -339,8 +339,13 @@ struct SectionPlan {
     double fiducialDiameter = 6;                 ///< agujeros para la sonda 3D
     std::vector<geo::Point> fiducials;           ///< tres, en la placa
     std::vector<Section> sections;               ///< en el orden en que se cortan
-    std::vector<char> done;                      ///< por trayectoria: ya cortada
-    std::string programKey;                      ///< firma de los programas a los que se refiere `done`
+    /// Traslape en los puntos donde una trayectoria se parte entre dos secciones (mm): el trozo
+    /// que empieza en el corte repasa tanto del anterior, para que la unión no deje marca. 0 = no.
+    double overlap = 0.5;
+    std::vector<char> done;                      ///< por trozo (ver Sections.h): ya cortado
+    /// Firma de los programas, las secciones y los fiduciales a los que se refiere `done` (los
+    /// trozos dependen de los tres)
+    std::string programKey;
     /// Primera colocación: bordes inferior e izquierdo (escuadrados) y esquina = X0 Y0.
     EdgeResult firstEdges;
     std::string firstEdgesDate;

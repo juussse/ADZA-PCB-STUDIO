@@ -3897,7 +3897,7 @@ TEST_CASE("0.10.12: Preparar: placa por secciones, rectángulos y fiduciales en 
     // Hechas en gris: estado 1 en los movimientos de las trayectorias hechas
     {
         auto p = m->sectionPlan();
-        p.done.assign(w.sectionsView()->trajectories.size(), 0);
+        p.done.assign(w.sectionsView()->assignment.pieces.size(), 0);
         p.done[0] = p.done[5] = 1;
         p.programKey = w.sectionsView()->programKey;
         m->setSectionPlan(p);
@@ -3905,7 +3905,7 @@ TEST_CASE("0.10.12: Preparar: placa por secciones, rectángulos y fiduciales en 
         CHECK(vv->assignment.doneCount == 2);
         const auto &tr0 = vv->trajectories[0];
         CHECK(vv->moveState[0][tr0.firstMove] == 1);
-        CHECK(panel->findChild<QLabel *>("resumenSecciones")->text().contains("2 hechas"));
+        CHECK(panel->findChild<QLabel *>("resumenSecciones")->text().contains("2 hechos"));
     }
     // Una sola sección pequeña: las que no caben, señaladas (violeta) con su aviso
     {
@@ -3914,9 +3914,9 @@ TEST_CASE("0.10.12: Preparar: placa por secciones, rectángulos y fiduciales en 
         m->setSectionPlan(p);
         const auto vv = w.sectionsView();
         CHECK_FALSE(vv->assignment.unplaceable.empty());
-        const auto &tr = vv->trajectories[static_cast<size_t>(vv->assignment.unplaceable.front())];
+        const auto &tr = vv->assignment.pieces[static_cast<size_t>(vv->assignment.unplaceable.front())];
         CHECK(vv->moveState[0][tr.firstMove] == 2);
-        CHECK(panel->findChild<QLabel *>("avisosSecciones")->text().contains("no caben enteras en ninguna sección"));
+        CHECK(panel->findChild<QLabel *>("avisosSecciones")->text().contains("fuera de todas las secciones"));
     }
     // Si cambia el programa, lo hecho ya no vale (aviso)
     {
@@ -3924,7 +3924,7 @@ TEST_CASE("0.10.12: Preparar: placa por secciones, rectángulos y fiduciales en 
         p.programKey = "otro";
         m->setSectionPlan(p);
         CHECK_FALSE(w.sectionsView()->doneValid);
-        CHECK(panel->findChild<QLabel *>("avisosSecciones")->text().contains("Los programas cambiaron"));
+        CHECK(panel->findChild<QLabel *>("avisosSecciones")->text().contains("Los programas, las secciones o los fiduciales cambiaron"));
     }
     // Captura opcional para revisar el dibujo a ojo (ADZA_CAPTURAS=carpeta)
     if (qEnvironmentVariableIsSet("ADZA_CAPTURAS")) {
@@ -3933,7 +3933,7 @@ TEST_CASE("0.10.12: Preparar: placa por secciones, rectángulos y fiduciales en 
         m->setSectionPlan(p);
         panel->tileSections();
         auto q = m->sectionPlan();
-        q.done.assign(w.sectionsView()->trajectories.size(), 0);
+        q.done.assign(w.sectionsView()->assignment.pieces.size(), 0);
         q.done[0] = q.done[1] = 1;
         q.programKey = w.sectionsView()->programKey;
         q.sections[1].x0 += 60;
@@ -4100,7 +4100,7 @@ TEST_CASE("0.11.0: Dispositivo: placa de 450 × 280 en 4 secciones con la máqui
     }
     // Todo hecho; nada más por cortar
     const auto &pl = m->sectionPlan();
-    CHECK(std::count(pl.done.begin(), pl.done.end(), 1) == static_cast<long>(w.sectionsView()->trajectories.size()));
+    CHECK(std::count(pl.done.begin(), pl.done.end(), 1) == static_cast<long>(w.sectionsView()->assignment.pieces.size()));
     CHECK_FALSE(cnc->loadSectionJob(3));
     // La unión de lo cortado (en la placa real) = el programa original, a menos de 0,02 mm
     CHECK(covers(original, cut, 0.02));   // todo lo del programa se cortó
@@ -4109,6 +4109,88 @@ TEST_CASE("0.11.0: Dispositivo: placa de 450 × 280 en 4 secciones con la máqui
     const auto v = w.sectionsView();
     for (const auto &st : v->moveState[0])
         CHECK((st == 0 || st == 1));
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("0.11.1: el caso de la captura: programa de 306 mm en dos secciones de 280 se corta entero, en trozos")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 300;
+    mat.height = 50;
+    mat.thickness = 18;
+    m->setMaterial(mat);
+    QFile f(tmp.path() + "/tira.nc");
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write("(T1 D=3.175 flat end mill)\nG21 G90 G94\nS12000 M3\nG0 Z5\n"
+            "G0 X-3 Y6.6\nG1 Z-1 F200\nG1 X303 F800\nG0 Z5\n"
+            "G0 X-3 Y25\nG1 Z-0.2 F200\nG1 X303 Z-1.5 F700\nG0 Z5\n"
+            "G0 X-3 Y43.4\nG1 Z-0.8 F200\nG1 X260 F800\nG2 X276 Y43.4 I8 J0\nG1 X303\nG0 Z5\nM5\nM30\n");
+    f.close();
+    w.importGcode({f.fileName()});
+    auto *panel = w.sectionPanel();
+    panel->setEnabledPlan(true);
+    {
+        auto p = m->sectionPlan();
+        p.sections.clear();
+        for (double x0 : {-10.0, 30.0}) {
+            calib::Section s;
+            s.x0 = x0, s.y0 = -10, s.w = 280, s.h = 180;
+            p.sections.push_back(s);
+        }
+        p.fiducials = {{60.0, 15.8}, {200.0, 15.8}, {130.0, 34.2}};
+        m->setSectionPlan(p);
+    }
+    CHECK(panel->findChild<QDoubleSpinBox *>("traslapeSecciones")->value() == doctest::Approx(0.5));
+    const auto v = w.sectionsView();
+    REQUIRE(v);
+    CHECK(v->assignment.unplaceable.empty());
+    CHECK(v->assignment.splitTrajectories.size() == 3);
+    CHECK(v->assignment.pieces.size() == 6);
+    const QString notes = panel->findChild<QLabel *>("avisosSecciones")->text();
+    INFO(notes.toStdString());
+    CHECK_FALSE(notes.contains("sale de la placa"));
+    CHECK_FALSE(notes.contains("fuera de todas las secciones"));
+    CHECK(panel->findChild<QLabel *>("resumenSecciones")->text().contains("3 trayectorias en 6 trozos (3 partidas"));
+    // Nada en violeta
+    for (const auto &st : v->moveState[0])
+        CHECK(st != 2);
+    // Cambiar el traslape rehace los trozos
+    panel->findChild<QDoubleSpinBox *>("traslapeSecciones")->setValue(0);
+    CHECK(m->sectionPlan().overlap == 0);
+    CHECK(w.sectionsView()->assignment.pieces[1].overlapLength == 0);
+    // Ningún aviso del panel bloquea: con solo dos fiduciales (un error del plan) la sección se carga igual
+    auto *cnc = w.cncPage();
+    {
+        auto p = m->sectionPlan();
+        p.fiducials.pop_back();
+        for (auto &s : p.sections) {
+            s.fit.ok = true;
+            s.fit.t = calib::nominalPlacement(s);
+        }
+        m->setSectionPlan(p);
+    }
+    REQUIRE(hasErrors(w.sectionsView()->planDiagnostics));
+    REQUIRE(cnc->loadSectionJob(1));
+    CHECK(cnc->sender()->fileCount() == 1);
+    const std::string text = cnc->sender()->file(0).text;
+    CHECK(text.find("seccion con 3 trozos") != std::string::npos);
+    // La sección 2 (en X 30): sus trozos empiezan en el corte, en X 270 − r − 30 de trabajo
+    const auto prog = gcode::parseProgram(text, gcode::MotionLimits{});
+    REQUIRE(prog.ok());
+    double minX = 1e9;
+    for (const auto &mv : prog.moves)
+        if (std::min(mv.from.z, mv.to.z) < -1e-4)
+            minX = std::min(minX, std::min(mv.from.x, mv.to.x));
+    CHECK(minX == doctest::Approx(270 - 3.175 / 2 - 30).epsilon(1e-4));
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }

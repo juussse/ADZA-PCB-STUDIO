@@ -872,7 +872,7 @@ TEST_CASE("0.11.0: plan de secciones: en el proyecto, con deshacer")
     QObject::connect(&m, &ProjectModel::sectionsChanged, [&] { ++changes; });
     calib::SectionPlan p;
     p.enabled = true;
-    p.sectionW = 260, p.sectionH = 170, p.fiducialDiameter = 5;
+    p.sectionW = 260, p.sectionH = 170, p.fiducialDiameter = 5, p.overlap = 0.8;
     p.fiducials = {{100, 90}, {180, 90}, {140, 150}};
     calib::Section s;
     s.x0 = 10, s.y0 = 20, s.w = 260, s.h = 170, s.cut = true;
@@ -902,6 +902,7 @@ TEST_CASE("0.11.0: plan de secciones: en el proyecto, con deshacer")
     CHECK(q.enabled);
     CHECK(q.sectionW == doctest::Approx(260));
     CHECK(q.fiducialDiameter == doctest::Approx(5));
+    CHECK(q.overlap == doctest::Approx(0.8));
     REQUIRE(q.fiducials.size() == 3);
     CHECK(q.fiducials[2].y == doctest::Approx(150));
     REQUIRE(q.sections.size() == 2);
