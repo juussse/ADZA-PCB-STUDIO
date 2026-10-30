@@ -4414,3 +4414,53 @@ TEST_CASE("0.11.3: medir desde un fiducial con la placa corrida y X0 Y0 sin toca
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }
+
+TEST_CASE("0.11.4: «Cargar el corte de la sección» con un programa de Fusion (G28 G91 Z0 en la cabecera y el pie)")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 300;
+    mat.height = 50;
+    mat.thickness = 18;
+    m->setMaterial(mat);
+    QFile f(tmp.path() + "/fusion.nc");
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write("%\n(1001)\n(T5  D=3.175 CR=0 - ZMIN=-1 - flat end mill)\nG90 G94\nG17\nG21\nG28 G91 Z0\nG90\n"
+            "(2D Contour1)\nT5 M6\nS10000 M3\nG0 X10 Y10\nG0 Z5\nG1 Z-1 F300\nG1 X290 F800\nG91 G1 Y8\nG90 G1 X10\nG1 Y10\n"
+            "G0 Z5\nG28 G91 Z0\nG90\nG28 G91 X0 Y0\nG90\nM30\n%\n");
+    f.close();
+    w.importGcode({f.fileName()});
+    w.sectionPanel()->setEnabledPlan(true);
+    {
+        auto p = m->sectionPlan();
+        p.sections.clear();
+        for (double x0 : {-10.0, 30.0}) {
+            calib::Section s;
+            s.x0 = x0, s.y0 = -10, s.w = 280, s.h = 180;
+            s.fit.ok = true;
+            s.fit.t = calib::nominalPlacement(s);
+            p.sections.push_back(s);
+        }
+        p.fiducials = {{60.0, 30.0}, {200.0, 30.0}, {130.0, 42.0}};
+        m->setSectionPlan(p);
+    }
+    auto *cnc = w.cncPage();
+    w.calibrationPage()->simulatedMachine()->cnc().setWorkOffset(5, 15, -49.96);
+    popup::lastMessages().clear();
+    for (int k = 0; k < 2; ++k) {
+        INFO(popup::lastMessages().join("\n").toStdString());
+        REQUIRE(cnc->loadSectionJob(k));   // antes: «necesita coordenadas absolutas (G90), no incrementales (G91)»
+        const std::string text = cnc->sender()->file(0).text;
+        CHECK(text.find("G91") == std::string::npos);
+        CHECK(text.find("G28") == std::string::npos);
+    }
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}

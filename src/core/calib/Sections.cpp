@@ -451,16 +451,57 @@ SectionProgram sectionProgram(const std::string &text, const gcode::Program &p, 
 {
     SectionProgram sp;
     const auto lines = splitLines(text);
-    // Solo mm y absoluto: las líneas se copian tal cual y las de ir y volver se escriben en mm
-    for (size_t i = 0; i < lines.size(); ++i)
-        for (double g : gWords(lines[i])) {
-            if (std::fabs(g - 20) < 1e-6)
-                sp.diagnostics.push_back({Severity::Error, static_cast<int>(i + 1),
-                                          "El corte por secciones necesita el programa en mm (G21), no en pulgadas (G20)"});
-            if (std::fabs(g - 91) < 1e-6)
-                sp.diagnostics.push_back({Severity::Error, static_cast<int>(i + 1),
-                                          "El corte por secciones necesita coordenadas absolutas (G90), no incrementales (G91)"});
+    // Estado de cada línea: mm (las líneas se copian tal cual y las de ir y volver se escriben en
+    // mm), modo de distancia (G90/G91) y si ya se conoce la posición absoluta en X e Y. Las líneas
+    // G28/G30 (volver a casa, típicas de Fusion con G91 en la cabecera y el pie) no son de ninguna
+    // trayectoria y no se copian: la sección sube a Z seguro por su cuenta, y un G28 X Y llevado a
+    // otra colocación iría a un sitio inesperado
+    std::vector<char> incremental(lines.size() + 2, 0), known(lines.size() + 2, 0), homeLine(lines.size() + 2, 0);
+    {
+        bool inc = false, kx = false, ky = false;
+        for (size_t i = 0; i < lines.size(); ++i) {
+            const int ln = static_cast<int>(i + 1);
+            bool home = false;
+            for (double g : gWords(lines[i])) {
+                if (std::fabs(g - 20) < 1e-6)
+                    sp.diagnostics.push_back({Severity::Error, ln,
+                                              "Línea " + std::to_string(ln)
+                                                  + ": el corte por secciones necesita el programa en mm (G21), no en pulgadas (G20)"});
+                if (std::fabs(g - 90) < 1e-6)
+                    inc = false;
+                if (std::fabs(g - 91) < 1e-6)
+                    inc = true;
+                if (std::fabs(g - 28) < 1e-6 || std::fabs(g - 30) < 1e-6)
+                    home = true;
+            }
+            homeLine[static_cast<size_t>(ln)] = home;
+            incremental[static_cast<size_t>(ln)] = inc;
+            // ¿Trae X o Y? (absolutos: la posición en ese eje queda conocida; tras G28/G30, desconocida)
+            std::string u;
+            int paren = 0;
+            for (char ch : lines[i]) {
+                if (ch == '(')
+                    ++paren;
+                else if (ch == ')')
+                    paren = std::max(0, paren - 1);
+                else if (ch == ';')
+                    break;
+                else if (!paren)
+                    u.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(ch))));
+            }
+            const bool hasX = u.find('X') != std::string::npos, hasY = u.find('Y') != std::string::npos;
+            if (home) {
+                if (hasX)
+                    kx = false;
+                if (hasY)
+                    ky = false;
+            } else if (!inc) {
+                kx = kx || hasX;
+                ky = ky || hasY;
+            }
+            known[static_cast<size_t>(ln)] = kx && ky;
         }
+    }
     if (hasErrors(sp.diagnostics))
         return sp;
     std::ostringstream o;
@@ -499,12 +540,13 @@ SectionProgram sectionProgram(const std::string &text, const gcode::Program &p, 
             emit(t.spindleDir == 0 ? std::string("M5") : (t.spindleDir == 4 ? "M4 S" : "M3 S") + num(t.spindle), -1);
             curDir = t.spindleDir, curS = t.spindle;
         }
-        if (!pc.whole) {
-            // Trozo de una trayectoria partida: entra desde arriba hasta la Z del original en su
-            // primer punto (con el avance de entrada) y sigue en G1
-            if (pc.pts.size() < 2)
-                continue;
-            const auto &a = pc.pts.front();
+        // Un recorrido ya en coordenadas absolutas (trozo partido, o trayectoria con tramos en G91
+        // convertidos con las posiciones del intérprete): entra desde arriba hasta la Z del
+        // original en su primer punto (con el avance de entrada) y sigue en G1
+        auto emitPath = [&](const std::vector<cam::Point3> &pts, const std::vector<double> &feeds) {
+            if (pts.size() < 2)
+                return;
+            const auto &a = pts.front();
             emit("G0 X" + num(a.x) + " Y" + num(a.y), pc.id);
             const double above = std::max(a.z, 0.5);
             if (above < safeZ - 1e-9)
@@ -514,14 +556,43 @@ SectionProgram sectionProgram(const std::string &text, const gcode::Program &p, 
                 feed = t.feed > 0 ? t.feed : 100.0;
                 emit("G1 Z" + num(a.z) + " F" + num(feed), pc.id);
             }
-            for (size_t q = 1; q < pc.pts.size(); ++q) {
-                const auto &b = pc.pts[q];
-                const double f = q - 1 < pc.feeds.size() && pc.feeds[q - 1] > 0 ? pc.feeds[q - 1] : t.feed;
+            for (size_t q = 1; q < pts.size(); ++q) {
+                const auto &b = pts[q];
+                const double f = q - 1 < feeds.size() && feeds[q - 1] > 0 ? feeds[q - 1] : t.feed;
                 std::string l = "G1 X" + num(b.x) + " Y" + num(b.y) + " Z" + num(b.z);
                 if (std::fabs(f - feed) > 1e-9)
                     l += " F" + num(f), feed = f;
                 emit(l, pc.id);
             }
+        };
+        if (!pc.whole) {
+            emitPath(pc.pts, pc.feeds);
+            continue;
+        }
+        // ¿Algún tramo de la trayectoria en G91? Se escribe en absoluto con las posiciones del
+        // intérprete (si se conoce la posición de partida; si no, no se puede colocar)
+        bool incr = false;
+        for (int l = t.firstLine; l <= t.lastLine && l <= static_cast<int>(lines.size()); ++l)
+            incr = incr || (incremental[static_cast<size_t>(l)] && !homeLine[static_cast<size_t>(l)]);
+        if (incr) {
+            const int before = std::max(0, t.firstLine - 1);
+            if (!known[static_cast<size_t>(before)]) {
+                sp.diagnostics.push_back(
+                    {Severity::Error, t.firstLine,
+                     "Línea " + std::to_string(t.firstLine)
+                         + ": tramo de corte en coordenadas incrementales (G91) sin una posición absoluta conocida antes "
+                           "(falta un movimiento con X e Y en G90): no se puede llevar a la colocación de la sección"});
+                sp.text.clear();
+                return sp;
+            }
+            std::vector<cam::Point3> pts;
+            std::vector<double> feeds;
+            pts.push_back(p.moves[t.firstMove].from);
+            for (size_t k = t.firstMove; k <= t.lastMove && k < p.moves.size(); ++k) {
+                pts.push_back(p.moves[k].to);
+                feeds.push_back(p.moves[k].kind == gcode::MoveKind::Rapid || p.moves[k].feed <= 0 ? t.feed : p.moves[k].feed);
+            }
+            emitPath(pts, feeds);
             continue;
         }
         emit("G0 X" + num(t.startX) + " Y" + num(t.startY), pc.id);
@@ -535,7 +606,8 @@ SectionProgram sectionProgram(const std::string &text, const gcode::Program &p, 
         if (t.feed > 0)
             emit("F" + num(t.feed), pc.id);
         for (int l = t.firstLine; l <= t.lastLine && l <= static_cast<int>(lines.size()); ++l)
-            emit(lines[static_cast<size_t>(l - 1)], pc.id);
+            if (!homeLine[static_cast<size_t>(l)])   // (G28/G30 nunca: ver arriba)
+                emit(lines[static_cast<size_t>(l - 1)], pc.id);
         curPlane = plane[static_cast<size_t>(std::min<int>(t.lastLine, static_cast<int>(lines.size())))];
     }
     emit("G0 Z" + num(safeZ), -1);

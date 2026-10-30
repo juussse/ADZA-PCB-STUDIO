@@ -518,3 +518,78 @@ TEST_CASE("0.11.1: interrumpido a mitad de un trozo: solo se marcan los trozos c
     CHECK(calib::sectionsKey("abc", plan) != calib::sectionsKey("abc", moved));
     CHECK(calib::sectionsKey("abc", plan) == calib::sectionsKey("abc", stripPlan(0.5)));
 }
+
+TEST_CASE("0.11.4: cabecera y pie de Fusion (G28 G91) y tramos de corte en G91: no bloquean, se pasan a absoluto")
+{
+    // Como un programa de Fusion: G28 G91 Z0 / G90 en la cabecera y en el pie, G28 G91 X0 Y0
+    // al final. Una trayectoria larga (se parte entre las dos secciones) con un tramo en G91, y
+    // otra corta, entera en la segunda sección, con dos tramos en G91
+    const std::string text = "%\n(T1 D=3.175 flat end mill)\nG90 G94\nG17\nG21\nG28 G91 Z0\nG90\nS10000 M3\n"
+                             "G0 X10 Y10\nG0 Z5\nG1 Z-1 F300\nG1 X290 F800\nG91 G1 Y8\nG90 G1 X10\nG1 Y10\nG0 Z5\n"
+                             "G0 X230 Y30\nG1 Z-0.6 F300\nG91 G1 X20 F700\nG1 Y10\nG90 G1 X230\nG1 Y30\nG0 Z5\n"
+                             "G28 G91 Z0\nG90\nG28 G91 X0 Y0\nG90\nM5\nM30\n%\n";
+    const auto prog = gcode::parseProgram(text, gcode::MotionLimits{});
+    REQUIRE(prog.ok());
+    const auto all = calib::splitTrajectories(prog, 0, 0, {{1, 3.175}});
+    REQUIRE(all.size() == 2);
+    const auto plan = stripPlan(0.5);
+    const auto a = calib::assignSections(plan, all, {&prog});
+    CHECK(a.unplaceable.empty());
+    // La corta va entera en una sección (la primera que la contiene), con sus líneas en G91
+    int shortPiece = -1;
+    for (const auto &pc : a.pieces)
+        if (pc.trajectory == 1)
+            shortPiece = pc.id;
+    REQUIRE(shortPiece >= 0);
+    CHECK(a.pieces[static_cast<size_t>(shortPiece)].whole);
+    CHECK(a.pieces[static_cast<size_t>(shortPiece)].section == 0);
+    const calib::Rigid2D place[2] = {{0.25 * kPi / 180, 7.0, 4.0}, {-0.4 * kPi / 180, -31.0, 12.0}};
+    std::vector<Seg3> cut;
+    for (int k = 0; k < 2; ++k) {
+        std::vector<int> ids;
+        for (size_t i = 0; i < a.owner.size(); ++i)
+            if (a.owner[i] == k)
+                ids.push_back(static_cast<int>(i));
+        const auto sp = calib::sectionProgram(text, prog, all, a.pieces, ids);
+        const std::string why = sp.diagnostics.empty() ? std::string() : sp.diagnostics.front().message;
+        INFO(why);
+        REQUIRE_FALSE(hasErrors(sp.diagnostics));   // antes: «necesita coordenadas absolutas (G90)…»
+        // Ni G91 ni G28 en el programa de la sección
+        for (const char *w : {"G91", "G28", "G30"})
+            CHECK(sp.text.find(w) == std::string::npos);
+        gcode::Affine2D af;
+        const auto &t = place[k];
+        af.a = std::cos(t.angleRad), af.b = -std::sin(t.angleRad), af.c = std::sin(t.angleRad), af.d = std::cos(t.angleRad);
+        af.e = t.tx, af.f = t.ty;
+        const auto tr = gcode::transformProgram(sp.text, af);
+        REQUIRE_FALSE(hasErrors(tr.diagnostics));
+        const auto pp = gcode::parseProgram(tr.text, gcode::MotionLimits{});
+        REQUIRE(pp.ok());
+        const auto c = cuts3(pp, t.inverse());
+        cut.insert(cut.end(), c.begin(), c.end());
+    }
+    // La unión de lo cortado = el original (en planta; las bajadas de entrada en los cortes aparte)
+    const auto orig = cuts3(prog, calib::Rigid2D{});
+    CHECK(within(orig, cut, 0.05, 0.003));
+    std::vector<Seg3> inPlan;
+    for (const auto &c : cut)
+        if (std::hypot(c[1].x - c[0].x, c[1].y - c[0].y) > 1e-6)
+            inPlan.push_back(c);
+    CHECK(within(inPlan, orig, 0.05, 0.003));
+
+    // Un corte en G91 sin ninguna posición absoluta antes: no se puede colocar; dice la línea
+    const std::string bad = "G21\nG91\nG0 Z5\nG1 Z-6 F200\nG1 X40 F600\nG0 Z6\nG90\nM30\n";
+    const auto bp = gcode::parseProgram(bad, gcode::MotionLimits{});
+    const auto ball = calib::splitTrajectories(bp, 0, 0, {{1, 3.175}});
+    REQUIRE(ball.size() == 1);
+    calib::SectionPlan one = plan;
+    one.sections[0].x0 = -100;   // que la contenga entera
+    const auto ba = calib::assignSections(one, ball, {&bp});
+    REQUIRE(ba.pieces.size() == 1);
+    REQUIRE(ba.pieces[0].whole);
+    const auto bsp = calib::sectionProgram(bad, bp, ball, ba.pieces, {0});
+    REQUIRE(hasErrors(bsp.diagnostics));
+    CHECK(bsp.diagnostics.front().line == 4);
+    CHECK(bsp.diagnostics.front().message.rfind("Línea 4:", 0) == 0);
+    CHECK(bsp.diagnostics.front().message.find("G91") != std::string::npos);
+}
