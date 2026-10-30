@@ -1435,6 +1435,8 @@ bool CncPage::loadSectionJob(int k)
     }
     for (auto &f : files)
         f.count = static_cast<int>(files.size());
+    // No es el trabajo del proyecto: «Enviar…» no debe volver a generarlo encima de la sección
+    projectJob_ = false;
     loadFiles(files, QStringLiteral("Sección %1 de %2 (%3 trozos)").arg(k + 1).arg(plan.sections.size()).arg(ids.size()));
     sectionJob_ = k;
     sectionPrograms_ = std::move(progs);
@@ -1493,6 +1495,7 @@ bool CncPage::loadFiducialDrillJob()
     f.tool.name = "Broca " + gcode::formatNumber(plan.fiducialDiameter, 2) + " mm";
     f.hasTool = true;
     f.firstTool = f.tool.name;
+    projectJob_ = false;   // (como en loadSectionJob: «Enviar…» envía esto, no el trabajo del proyecto)
     loadFiles({f}, QStringLiteral("Taladrado de los fiduciales"));
     sectionJob_ = -2;
     appendConsole(QStringLiteral("** Taladrado de los fiduciales cargado (profundidad %1 mm).").arg(depth, 0, 'f', 2));

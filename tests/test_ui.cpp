@@ -4194,3 +4194,82 @@ TEST_CASE("0.11.1: el caso de la captura: programa de 306 mm en dos secciones de
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }
+
+TEST_CASE("0.11.2: «Enviar…» tras «Cargar trabajo» envía la sección o el taladrado cargados, no el trabajo completo")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 300;
+    mat.height = 50;
+    mat.thickness = 18;
+    m->setMaterial(mat);
+    QFile f(tmp.path() + "/tira.nc");
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write("(T1 D=3.175 flat end mill)\nG21 G90 G94\nS12000 M3\nG0 Z5\n"
+            "G0 X-3 Y6.6\nG1 Z-1 F200\nG1 X303 F800\nG0 Z5\n"
+            "G0 X-3 Y25\nG1 Z-0.2 F200\nG1 X303 Z-1.5 F700\nG0 Z5\nM5\nM30\n");
+    f.close();
+    w.importGcode({f.fileName()});
+    w.sectionPanel()->setEnabledPlan(true);
+    {
+        auto p = m->sectionPlan();
+        p.sections.clear();
+        for (double x0 : {-10.0, 30.0}) {
+            calib::Section s;
+            s.x0 = x0, s.y0 = -10, s.w = 280, s.h = 180;
+            s.fit.ok = true;
+            s.fit.t = calib::nominalPlacement(s);
+            p.sections.push_back(s);
+        }
+        p.fiducials = {{60.0, 15.8}, {200.0, 15.8}, {130.0, 34.2}};
+        const std::vector<geo::Point> none, bottom{{20.0, 0.0}, {200.0, 0.0}}, left{{0.0, 10.0}, {0.0, 40.0}};
+        p.firstEdges = calib::solveEdges(none, none, bottom, left, 300, 50);
+        m->setSectionPlan(p);
+    }
+    REQUIRE(m->sectionPlan().firstEdges.measured);
+    auto *cnc = w.cncPage();
+    w.showTab(MainWindow::TabCnc);
+    auto *speed = cnc->findChild<QComboBox *>("velocidadEnvio");
+    speed->setCurrentIndex(speed->findData(1000));
+    auto waitDone = [&] {
+        return QTest_wait([&] {
+            const auto st = cnc->sender()->state();
+            return st == JobSender::State::Finished || st == JobSender::State::FileDone || st == JobSender::State::Error
+                   || st == JobSender::State::Stopped;
+        }, 30000);
+    };
+    // Primero el trabajo completo del proyecto (antes, esto dejaba la marca puesta)
+    REQUIRE(cnc->loadProjectJob());
+    // Sección 2 y «Enviar…»: se envía la sección (sus 2 trozos), no el programa completo
+    REQUIRE(cnc->loadSectionJob(1));
+    REQUIRE(cnc->openSendDialog());
+    CHECK(cnc->sectionJob() == 1);
+    REQUIRE(cnc->sender()->fileCount() == 1);
+    CHECK(cnc->sender()->file(0).text.find("seccion con 2 trozos") != std::string::npos);
+    CHECK(cnc->sender()->source().startsWith("Sección 2 de 2"));
+    REQUIRE(waitDone());
+    CHECK(cnc->sender()->state() == JobSender::State::Finished);
+    CHECK(m->sectionPlan().sections[1].cut);   // y se marca hecha la sección (no el proyecto)
+    // Otra vez el proyecto y luego el taladrado de los fiduciales
+    REQUIRE(cnc->loadProjectJob());
+    REQUIRE(cnc->loadFiducialDrillJob());
+    REQUIRE(cnc->openSendDialog());
+    CHECK(cnc->sectionJob() == -2);
+    REQUIRE(cnc->sender()->fileCount() == 1);
+    CHECK(cnc->sender()->file(0).text.find("taladrar los fiduciales") != std::string::npos);
+    REQUIRE(waitDone());
+    CHECK(m->sectionPlan().fiducialsDrilled);
+    // Volver a cargar el trabajo del proyecto lo deja como antes (ya no es una sección)
+    REQUIRE(cnc->loadProjectJob());
+    CHECK(cnc->sectionJob() == -1);
+    CHECK(cnc->sender()->source().startsWith("Trabajo del proyecto"));
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
