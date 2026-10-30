@@ -4179,6 +4179,8 @@ TEST_CASE("0.11.1: el caso de la captura: programa de 306 mm en dos secciones de
         m->setSectionPlan(p);
     }
     REQUIRE(hasErrors(w.sectionsView()->planDiagnostics));
+    // (cero de trabajo de la máquina simulada donde la sección cabe en el recorrido)
+    w.calibrationPage()->simulatedMachine()->cnc().setWorkOffset(5, 15, -49.96);
     REQUIRE(cnc->loadSectionJob(1));
     CHECK(cnc->sender()->fileCount() == 1);
     const std::string text = cnc->sender()->file(0).text;
@@ -4248,6 +4250,7 @@ TEST_CASE("0.11.2: «Enviar…» tras «Cargar trabajo» envía la sección o el
     // Primero el trabajo completo del proyecto (antes, esto dejaba la marca puesta)
     REQUIRE(cnc->loadProjectJob());
     // Sección 2 y «Enviar…»: se envía la sección (sus 2 trozos), no el programa completo
+    w.calibrationPage()->simulatedMachine()->cnc().setWorkOffset(5, 15, -49.96);   // donde cabe en el recorrido
     REQUIRE(cnc->loadSectionJob(1));
     REQUIRE(cnc->openSendDialog());
     CHECK(cnc->sectionJob() == 1);
@@ -4270,6 +4273,144 @@ TEST_CASE("0.11.2: «Enviar…» tras «Cargar trabajo» envía la sección o el
     REQUIRE(cnc->loadProjectJob());
     CHECK(cnc->sectionJob() == -1);
     CHECK(cnc->sender()->source().startsWith("Trabajo del proyecto"));
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("0.11.3: medir desde un fiducial con la placa corrida y X0 Y0 sin tocar; alcance comprobado; la unión es el programa")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 450;
+    mat.height = 150;
+    mat.thickness = 18;
+    m->setMaterial(mat);
+    {
+        std::string g = "(T1 D=3.175 flat end mill)\nG21 G90 G94\nS12000 M3\nG0 Z5\n";
+        char b[160];
+        for (int j = 0; j < 2; ++j)
+            for (int i = 0; i < 6; ++i) {
+                const double x = 20 + i * 72, y = 20 + j * 66;
+                std::snprintf(b, sizeof b, "G0 X%.3f Y%.3f\nG1 Z-1 F300\nG1 X%.3f F900\nG1 Y%.3f\nG1 X%.3f\nG1 Y%.3f\nG0 Z5\n", x, y,
+                              x + 24, y + 24, x, y);
+                g += b;
+            }
+        g += "M5\nM30\n";
+        QFile f(tmp.path() + "/larga.nc");
+        REQUIRE(f.open(QIODevice::WriteOnly));
+        f.write(g.c_str());
+        f.close();
+        w.importGcode({f.fileName()});
+    }
+    w.sectionPanel()->setEnabledPlan(true);
+    {
+        auto p = m->sectionPlan();
+        p.sections.clear();
+        for (double x0 : {0.0, 170.0}) {
+            calib::Section s;
+            s.x0 = x0, s.y0 = -15, s.w = 280, s.h = 180;
+            p.sections.push_back(s);
+        }
+        p.fiducials = {{212.0, 65.0}, {284.0, 65.0}, {248.0, 130.0}};
+        p.fiducialsDrilled = true;
+        m->setSectionPlan(p);
+    }
+    REQUIRE_FALSE(hasErrors(w.sectionsView()->planDiagnostics));
+    auto *cal = w.calibrationPage();
+    auto *cnc = w.cncPage();
+    w.showTab(MainWindow::TabCnc);
+    cal->selectProbe(1);
+    auto *speed = cnc->findChild<QComboBox *>("velocidadEnvio");
+    speed->setCurrentIndex(speed->findData(1000));
+    auto *sim = cal->simulatedMachine();
+    REQUIRE(sim);
+    CHECK(cal->findChild<QDoubleSpinBox *>("radioBusquedaSecciones")->value() == doctest::Approx(3.0));
+    REQUIRE(cal->findChild<QPushButton *>("medirDesdeAqui"));
+    REQUIRE(cal->findChild<QPushButton *>("irFiducialPrevisto"));
+    const auto job = w.standardJob();
+    const auto original = cutSegments(job->job.files[0].text, 0, [](double x, double y, double &u, double &v) { u = x, v = y; });
+    std::vector<CutSeg> cut;
+    auto toBoard = [&](double x, double y, double &u, double &v) {
+        sim->cnc().machineToBoard(x + sim->cnc().wcoX(), y + sim->cnc().wcoY(), u, v);
+    };
+    auto cutSection = [&](int k) {
+        REQUIRE(cnc->startJob());
+        REQUIRE(QTest_wait([&] { return cnc->sender()->state() == JobSender::State::Finished; }, 30000));
+        for (int f = 0; f < cnc->sender()->fileCount(); ++f) {
+            const auto c = cutSegments(cnc->sender()->file(f).text, 0, toBoard);
+            cut.insert(cut.end(), c.begin(), c.end());
+        }
+        CHECK(m->sectionPlan().sections[static_cast<size_t>(k)].cut);
+    };
+    // Sección 1: automático (la esquina de la sección en X0 Y0, como la primera colocación)
+    REQUIRE(cal->measureSectionFiducials(0));
+    CHECK(m->sectionPlan().sections[0].fit.maxResidual < 0.05);
+    REQUIRE(cnc->loadSectionJob(0));
+    cutSection(0);
+    const double wcoX = sim->cnc().wcoX(), wcoY = sim->cnc().wcoY();
+    // El operador corre la placa a la izquierda (67,4 mm), 8 mm en Y y la deja girada 0,6°, sin tocar
+    // X0 Y0. Así la sección 2 aún se sale por la derecha
+    auto world = sim->cnc().world();
+    world.cornerX -= 67.4;
+    world.cornerY -= 8;
+    world.angleDeg = 0.6;
+    sim->setWorld(world);
+    // Acerca la sonda a F2 (a ojo: 0,9 mm de error) y mide desde ahí
+    auto jogTo = [&](int fid, double ex, double ey) {
+        double x, y;
+        sim->cnc().boardToMachine(m->sectionPlan().fiducials[static_cast<size_t>(fid)].x,
+                                  m->sectionPlan().fiducials[static_cast<size_t>(fid)].y, x, y);
+        sim->cnc().setMachinePosition(x + ex, y + ey, -30);
+    };
+    // Lejos del fiducial (8 mm): no lo encuentra y dice cómo seguir
+    jogTo(1, 8, 0);
+    popup::lastMessages().clear();
+    CHECK_FALSE(cal->measureSectionFiducials(1, 1));
+    CHECK(popup::lastMessages().join("\n").contains("medir desde aquí"));
+    // Ahora sí, encima de F2
+    jogTo(1, 0.9, -0.7);
+    REQUIRE(cal->measureSectionFiducials(1, 1));
+    {
+        const auto &fit = m->sectionPlan().sections[1].fit;
+        REQUIRE(fit.ok);
+        CHECK(fit.maxResidual < 0.05);
+        CHECK(fit.t.angleDeg() == doctest::Approx(0.6).epsilon(0.03));
+        // X0 Y0 no se tocó
+        CHECK(sim->cnc().wcoX() == doctest::Approx(wcoX));
+        CHECK(sim->cnc().wcoY() == doctest::Approx(wcoY));
+        // Lo previsto (dibujado) coincide con donde están los agujeros de verdad
+        for (int f = 0; f < 3; ++f) {
+            double x, y;
+            sim->cnc().boardToMachine(m->sectionPlan().fiducials[static_cast<size_t>(f)].x,
+                                      m->sectionPlan().fiducials[static_cast<size_t>(f)].y, x, y);
+            const geo::Point q = cal->predictedSectionFiducial(1, f);
+            CHECK(std::hypot(q.x - (x - wcoX), q.y - (y - wcoY)) < 0.05);
+        }
+    }
+    // La sección 2 se sale del recorrido por la derecha: se avisa y no se carga
+    popup::lastMessages().clear();
+    CHECK_FALSE(cnc->loadSectionJob(1));
+    CHECK(popup::lastMessages().join("\n").contains("se sale del recorrido"));
+    CHECK(popup::lastMessages().join("\n").contains("por la derecha (X)"));
+    // La corre 70 mm más (137,4 en total), vuelve a acercar la sonda (ahora a F3) y mide: ya cabe
+    world = sim->cnc().world();
+    world.cornerX -= 70;
+    sim->setWorld(world);
+    jogTo(2, -0.6, 1.1);
+    REQUIRE(cal->measureSectionFiducials(1, 2));
+    CHECK(m->sectionPlan().sections[1].fit.maxResidual < 0.05);
+    REQUIRE(cnc->loadSectionJob(1));
+    cutSection(1);
+    // Todo cortado y la unión de lo cortado (en la placa real) = el programa
+    CHECK(covers(original, cut, 0.02));
+    CHECK(covers(cut, original, 0.02));
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }

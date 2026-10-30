@@ -167,9 +167,20 @@ public:
     /// Primera colocación: bordes inferior e izquierdo de la placa (su esquina = X0 Y0 del
     /// programa), en la parte que alcanza la máquina.
     bool measureFirstEdges();
-    /// Mide los tres fiduciales con la placa colocada para la sección `k` (su esquina inferior
-    /// izquierda cerca de X0 Y0 de trabajo) y calcula el ajuste rígido (con residuo).
-    bool measureSectionFiducials(int k);
+    /// Mide los tres fiduciales de la sección `k` y calcula el ajuste rígido (con residuo).
+    /// `fromFiducial` = −1: automático, donde los pone la colocación prevista (la esquina de la
+    /// sección en X0 Y0; si la sonda está a menos de 4 mm de uno, desde ahí). 0, 1 o 2: la sonda
+    /// ya está sobre ese fiducial (el operador la acercó): se mide desde la posición actual y los
+    /// otros se predicen con él (desplazamiento) y con los dos primeros (ajuste). Así X0 Y0 puede
+    /// estar en cualquier sitio.
+    bool measureSectionFiducials(int k, int fromFiducial = -1);
+    /// Dónde se espera el fiducial `f` de la sección `k` (trabajo): con su ajuste medido o, sin él,
+    /// con la colocación prevista (esquina en X0 Y0).
+    geo::Point predictedSectionFiducial(int k, int f) const;
+    /// «Ir al fiducial N previsto» (opcional: solo sirve si la predicción es buena).
+    void goToSectionFiducial(int k, int f);
+    /// Radio de búsqueda del agujero alrededor de la posición de partida (mm).
+    void setSectionSearchRadius(double mm);
     /// Máquina simulada: coloca la placa como la pondría el operador para la sección `k` (−1 =
     /// primera colocación), algo girada y desplazada, con los fiduciales si ya están taladrados.
     void placeSimulatedSection(int k);
@@ -324,6 +335,8 @@ private:
     // Corte por secciones
     int sectionsTab_ = -1;
     QComboBox *secChoice_ = nullptr;
+    QComboBox *secFid_ = nullptr;          ///< fiducial sobre el que está la sonda (F1, F2, F3)
+    QDoubleSpinBox *secSearch_ = nullptr;  ///< radio de búsqueda del agujero
     QLabel *secInfo_ = nullptr, *secFit_ = nullptr;
     void refreshSectionsTab();
 };

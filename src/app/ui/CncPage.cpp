@@ -1435,6 +1435,64 @@ bool CncPage::loadSectionJob(int k)
     }
     for (auto &f : files)
         f.count = static_cast<int>(files.size());
+    // ¿Cabe en el recorrido real? Lo que recorre la sección (trabajo) + el desfase de trabajo =
+    // posiciones de máquina. X0 Y0 puede estar en cualquier sitio: es lo que se comprueba aquí
+    {
+        double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
+        for (const auto &f : files)
+            for (const auto &mv : gcode::parseProgram(f.text, gcode::MotionLimits{}).moves) {
+                // (solo los destinos: el intérprete supone que se parte de X0 Y0, y no es así)
+                const auto &q = mv.to;
+                x0 = std::min(x0, q.x), y0 = std::min(y0, q.y), x1 = std::max(x1, q.x), y1 = std::max(y1, q.y);
+            }
+        const bool known = link_->isSimulated() || machine.homingAvailable;
+        if (x0 <= x1 && !known) {
+            appendConsole(QStringLiteral("** Sección %1: no se conoce la posición de máquina (sin búsqueda de origen): "
+                                         "compruebe a ojo que la sección cabe en el recorrido.")
+                              .arg(k + 1));
+            popup::info(this, QStringLiteral("Cortar la sección"),
+                        QStringLiteral("No se puede comprobar que la sección %1 cabe en el recorrido de la máquina: sin "
+                                       "búsqueda de origen ($H) no se conoce la posición de máquina. Compruébelo a ojo moviendo "
+                                       "la herramienta a las esquinas antes de enviar.")
+                            .arg(k + 1));
+        } else if (x0 <= x1) {
+            const QVector3D wco = link_->workOffset();
+            const QVector3D mpos = link_->workPosition() + wco;
+            // Espacio de máquina positivo (0 … recorrido) o negativo (−recorrido … 0), según dónde está ahora
+            const double ex0 = mpos.x() < -0.5 ? -machine.travelX : 0, ex1 = ex0 + machine.travelX;
+            const double ey0 = mpos.y() < -0.5 ? -machine.travelY : 0, ey1 = ey0 + machine.travelY;
+            const double mx0 = x0 + wco.x(), mx1 = x1 + wco.x(), my0 = y0 + wco.y(), my1 = y1 + wco.y();
+            QStringList out;
+            auto side = [&](double d, const QString &where) {
+                if (d > 0.01)
+                    out << QStringLiteral("%1 mm por %2").arg(d, 0, 'f', 1).arg(where);
+            };
+            side(ex0 - mx0, QStringLiteral("la izquierda (X)"));
+            side(mx1 - ex1, QStringLiteral("la derecha (X)"));
+            side(ey0 - my0, QStringLiteral("delante (Y)"));
+            side(my1 - ey1, QStringLiteral("detrás (Y)"));
+            if (!out.isEmpty()) {
+                const QString msg =
+                    QStringLiteral("La sección %1, en la posición medida de la placa, se sale del recorrido de la máquina: %2. "
+                                   "Recorre X %3 … %4 e Y %5 … %6 (máquina) y el recorrido es X %7 … %8, Y %9 … %10. Mueva la "
+                                   "placa y vuelva a medir los fiduciales.")
+                        .arg(k + 1)
+                        .arg(out.join(QStringLiteral(", ")))
+                        .arg(mx0, 0, 'f', 1)
+                        .arg(mx1, 0, 'f', 1)
+                        .arg(my0, 0, 'f', 1)
+                        .arg(my1, 0, 'f', 1)
+                        .arg(ex0, 0, 'f', 0)
+                        .arg(ex1, 0, 'f', 0)
+                        .arg(ey0, 0, 'f', 0)
+                        .arg(ey1, 0, 'f', 0);
+                appendConsole(QStringLiteral("** ") + msg);
+                if (!popup::question(this, QStringLiteral("Cortar la sección"), msg + QStringLiteral("\n\n¿Cargarla igualmente?"),
+                                     false))
+                    return false;
+            }
+        }
+    }
     // No es el trabajo del proyecto: «Enviar…» no debe volver a generarlo encima de la sección
     projectJob_ = false;
     loadFiles(files, QStringLiteral("Sección %1 de %2 (%3 trozos)").arg(k + 1).arg(plan.sections.size()).arg(ids.size()));
