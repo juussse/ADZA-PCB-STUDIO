@@ -8,6 +8,7 @@
 #include "calib/Sections.h"
 #include "gcode/GcodeProgram.h"
 #include "gcode/Transform.h"
+#include "sim/MaterialSim.h"
 #include "sim/VirtualCnc.h"
 
 #include <cmath>
@@ -592,4 +593,98 @@ TEST_CASE("0.11.4: cabecera y pie de Fusion (G28 G91) y tramos de corte en G91: 
     CHECK(bsp.diagnostics.front().line == 4);
     CHECK(bsp.diagnostics.front().message.rfind("Línea 4:", 0) == 0);
     CHECK(bsp.diagnostics.front().message.find("G91") != std::string::npos);
+}
+
+namespace {
+/// Corta un programa en un mapa de alturas de 20 × 20 mm (celda de 0,01 mm) con la herramienta dada.
+sim::HeightMap drillInMap(const std::string &text, double toolD, double thickness)
+{
+    sim::HeightMap hm;
+    hm.reset(20, 20, thickness, 0.01, 5'000'000);
+    tools::Tool t;
+    t.type = tools::ToolType::EndMill;
+    t.diameter = toolD;
+    const auto p = gcode::parseProgram(text, gcode::MotionLimits{});
+    REQUIRE(p.ok());
+    for (const auto &m : p.moves)
+        if (std::min(m.from.z, m.to.z) < 0)
+            hm.cut(m.from, m.to, t);
+    return hm;
+}
+
+/// Ancho (mm) de la fila central que llega a la profundidad `depth` y si el centro está vaciado.
+double holeWidth(const sim::HeightMap &hm, double depth, bool &centerClear)
+{
+    const int j = static_cast<int>(10.0 / hm.cell());
+    int n = 0;
+    for (int i = 0; i < hm.nx(); ++i)
+        n += hm.at(i, j) <= -depth + 0.005f;
+    centerClear = hm.heightAt(10, 10) <= -depth + 0.005;
+    return n * hm.cell();
+}
+} // namespace
+
+TEST_CASE("0.11.5: taladrado de los fiduciales con fresa en hélice: diámetro y profundidad correctos, sin G91")
+{
+    const double depth = calib::fiducialDrillDepth(18, 1.0);
+    CHECK(depth == doctest::Approx(12.0));
+    calib::FiducialDrillOptions o;
+    o.tool = calib::FiducialDrillOptions::Tool::EndMill;
+    o.helixPitch = 0.5;
+    o.feed = 300;
+    // Fresa de 3,175 en agujero de 6 (un anillo) y fresa de 1 mm (varios anillos: vaciado)
+    for (double toolD : {3.175, 1.0}) {
+        INFO("fresa ", toolD);
+        o.toolDiameter = toolD;
+        Diagnostics d;
+        const std::string g = calib::fiducialDrillProgram({{10.0, 10.0}}, 6.0, depth, 5.0, o, d);
+        REQUIRE_FALSE(hasErrors(d));
+        CHECK(g.find("G91") == std::string::npos);
+        CHECK(g.find("G2 ") != std::string::npos);
+        // L/D: 12 / 1 = 12 > 5: aviso; 12 / 3,175 < 5: sin aviso
+        bool warnLD = false;
+        for (const auto &x : d)
+            warnLD = warnLD || x.message.find("fina para la profundidad") != std::string::npos;
+        CHECK(warnLD == (toolD < 2.4));
+        const auto hm = drillInMap(g, toolD, 18);
+        bool center = false;
+        CHECK(holeWidth(hm, depth, center) == doctest::Approx(6.0).epsilon(0.05 / 6));
+        CHECK(center);   // sin núcleo en medio: la bola de la sonda baja
+        // Profundidad: ni un pelo más
+        double minZ = 0;
+        for (int j = 0; j < hm.ny(); ++j)
+            for (int i = 0; i < hm.nx(); ++i)
+                minZ = std::min(minZ, static_cast<double>(hm.at(i, j)));
+        CHECK(minZ == doctest::Approx(-depth).epsilon(1e-4));
+        // Fuera del Ø 6,05 no se toca nada
+        CHECK(hm.heightAt(10 + 3.06, 10) == doctest::Approx(0.0));
+        CHECK(hm.heightAt(10, 10 - 3.06) == doctest::Approx(0.0));
+    }
+    // Fresa mayor que el agujero: error; igual: taladro directo con aviso
+    {
+        Diagnostics d;
+        o.toolDiameter = 6.5;
+        CHECK(calib::fiducialDrillProgram({{10.0, 10.0}}, 6.0, depth, 5.0, o, d).empty());
+        REQUIRE(hasErrors(d));
+        CHECK(d.front().message.find("mayor que los fiduciales") != std::string::npos);
+    }
+    {
+        Diagnostics d;
+        o.toolDiameter = 6.0;
+        const std::string g = calib::fiducialDrillProgram({{10.0, 10.0}}, 6.0, depth, 5.0, o, d);
+        CHECK_FALSE(hasErrors(d));
+        CHECK(g.find("G2 ") == std::string::npos);
+        bool same = false;
+        for (const auto &x : d)
+            same = same || x.message.find("mismo diámetro") != std::string::npos;
+        CHECK(same);
+    }
+    // Broca: una bajada a F150, como antes
+    {
+        Diagnostics d;
+        calib::FiducialDrillOptions b;
+        const std::string g = calib::fiducialDrillProgram({{1.0, 2.0}, {3.0, 4.0}}, 6.0, depth, 5.0, b, d);
+        CHECK(g.find("G1 Z-12 F150") != std::string::npos);
+        CHECK(g.find("G2 ") == std::string::npos);
+    }
 }

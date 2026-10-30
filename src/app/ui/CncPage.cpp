@@ -1527,30 +1527,34 @@ bool CncPage::loadFiducialDrillJob()
     }
     // Profundidad: la que necesita la bola de la sonda para tocar la pared (como mucho, atravesar)
     const auto &m = model_->material();
-    double tip = -m.thickness / 2, rEff = 1;
     const machine::ProbeConfig *p3 = nullptr;
     for (const auto &pc : machine.probes)
         if (pc.type == machine::ProbeType::Mechanical3D)
             p3 = &pc;
-    const double rb = p3 ? p3->tipDiameter / 2 : 1.0;
-    calib::wallProbeDepth(rb, m.thickness, tip, rEff);
-    const double depth = std::min(m.thickness + 0.3, -tip + rb + 1.5);
-    std::string g = "(Adza: taladrar los fiduciales del corte por secciones, broca de " + gcode::formatNumber(plan.fiducialDiameter, 3)
-                    + " mm)\nG21 G90 G94\nM3 S10000\nG4 P2\n";
+    const double depth = calib::fiducialDrillDepth(m.thickness, p3 ? p3->tipDiameter / 2 : 1.0);
     const double safe = std::max(2.0, machine.safeZ);
-    for (const auto &f : plan.fiducials) {
-        const geo::Point q = plan.firstEdges.t.apply(f);   // placa → trabajo de la primera colocación
-        g += "G0 Z" + gcode::formatNumber(safe, 3) + "\nG0 X" + gcode::formatNumber(q.x, 4) + " Y" + gcode::formatNumber(q.y, 4)
-             + "\nG1 Z" + gcode::formatNumber(-depth, 4) + " F150\nG0 Z" + gcode::formatNumber(safe, 3) + "\n";
-    }
-    g += "M5\nM30\n";
+    std::vector<geo::Point> centers;
+    for (const auto &f : plan.fiducials)
+        centers.push_back(plan.firstEdges.t.apply(f));   // placa → trabajo de la primera colocación
+    // Broca (una bajada) o fresa en hélice (Calibración → Secciones)
+    const calib::FiducialDrillOptions opt = calib_->drillOptions();
+    Diagnostics diags;
+    const std::string g = calib::fiducialDrillProgram(centers, plan.fiducialDiameter, depth, safe, opt, diags);
+    for (const auto &d : diags)
+        if (d.severity == Severity::Error) {
+            popup::warning(this, QStringLiteral("Taladrar los fiduciales"), QString::fromStdString(d.message));
+            return false;
+        }
+    for (const auto &d : diags)
+        appendConsole(QStringLiteral("** Taladrado: %1").arg(QString::fromStdString(d.message)));
+    const bool mill = opt.tool == calib::FiducialDrillOptions::Tool::EndMill;
     cam::GcodeFile f;
     f.name = "taladrar_fiduciales.nc";
     f.title = "Fiduciales del corte por secciones";
     f.text = g;
-    f.tool.type = tools::ToolType::Drill;
-    f.tool.diameter = plan.fiducialDiameter;
-    f.tool.name = "Broca " + gcode::formatNumber(plan.fiducialDiameter, 2) + " mm";
+    f.tool.type = mill ? tools::ToolType::EndMill : tools::ToolType::Drill;
+    f.tool.diameter = mill ? opt.toolDiameter : plan.fiducialDiameter;
+    f.tool.name = (mill ? "Fresa " : "Broca ") + gcode::formatNumber(f.tool.diameter, 3) + " mm";
     f.hasTool = true;
     f.firstTool = f.tool.name;
     projectJob_ = false;   // (como en loadSectionJob: «Enviar…» envía esto, no el trabajo del proyecto)

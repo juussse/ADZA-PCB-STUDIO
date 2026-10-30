@@ -4464,3 +4464,134 @@ TEST_CASE("0.11.4: «Cargar el corte de la sección» con un programa de Fusion 
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }
+
+TEST_CASE("0.11.5: fiduciales guiados (la máquina espera sobre el previsto y el operador confirma) y taladrado con fresa")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 450;
+    mat.height = 150;
+    mat.thickness = 18;
+    m->setMaterial(mat);
+    QFile f(tmp.path() + "/p.nc");
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write("G21 G90\nS10000 M3\nG0 X300 Y20 Z5\nG1 Z-1 F300\nG1 X330 F800\nG0 Z5\nM5\nM30\n");
+    f.close();
+    w.importGcode({f.fileName()});
+    w.sectionPanel()->setEnabledPlan(true);
+    {
+        auto p = m->sectionPlan();
+        p.sections.clear();
+        for (double x0 : {0.0, 170.0}) {
+            calib::Section s;
+            s.x0 = x0, s.y0 = -15, s.w = 280, s.h = 180;
+            p.sections.push_back(s);
+        }
+        p.fiducials = {{212.0, 65.0}, {284.0, 65.0}, {248.0, 130.0}};
+        p.fiducialsDrilled = true;
+        m->setSectionPlan(p);
+    }
+    auto *cal = w.calibrationPage();
+    w.showTab(MainWindow::TabCnc);
+    cal->selectProbe(1);
+    auto *sim = cal->simulatedMachine();
+    // La placa colocada para la sección 2 pero girada 2°: con solo F2 medido, F3 (a 74 mm) se
+    // estima con un error de unos 2,6 mm
+    cal->placeSimulatedSection(1);
+    auto world = sim->cnc().world();
+    world.angleDeg = 2.0;
+    sim->setWorld(world);
+    auto truthWork = [&](int fid) {
+        double x, y;
+        sim->cnc().boardToMachine(m->sectionPlan().fiducials[static_cast<size_t>(fid)].x,
+                                  m->sectionPlan().fiducials[static_cast<size_t>(fid)].y, x, y);
+        return QPointF(x - sim->cnc().wcoX(), y - sim->cnc().wcoY());
+    };
+    auto jogTo = [&](int fid, double ex, double ey) {
+        const QPointF t = truthWork(fid);
+        sim->cnc().setMachinePosition(t.x() + sim->cnc().wcoX() + ex, t.y() + sim->cnc().wcoY() + ey, sim->cnc().mz());
+    };
+    sim->cnc().setMachinePosition(sim->cnc().mx(), sim->cnc().my(), -30);
+    jogTo(1, 0.6, -0.4);   // el operador deja la sonda sobre F2
+    auto *box = cal->findChild<QFrame *>("guiaFiducial");
+    REQUIRE(box);
+    CHECK(box->isHidden());
+    REQUIRE(cal->startGuidedFiducials(1, 1));
+    // F2 medido; la máquina se paró donde espera F3 (que no está ahí: ~2,6 mm)
+    CHECK(cal->guidedNext() == 2);
+    CHECK_FALSE(box->isHidden());
+    CHECK(cal->findChild<QPushButton *>("confirmarFiducial")->text() == "La sonda está sobre F3: medir");
+    {
+        const QVector3D here = sim->workPosition();
+        const double miss = QLineF(QPointF(here.x(), here.y()), truthWork(2)).length();
+        MESSAGE("F3 estimado a " << miss << " mm del agujero");
+        CHECK(miss > 1.5);
+        CHECK(miss < 3.5);
+        CHECK(here.z() > 2.9);   // fue en Z seguro
+    }
+    // El operador acerca la sonda (0,3 mm de error) y confirma
+    jogTo(2, 0.3, -0.2);
+    REQUIRE(cal->confirmGuidedFiducial());
+    // F1 se estima ya con F2 y F3: la máquina queda casi encima
+    CHECK(cal->guidedNext() == 0);
+    {
+        const QVector3D here = sim->workPosition();
+        CHECK(QLineF(QPointF(here.x(), here.y()), truthWork(0)).length() < 0.3);
+    }
+    REQUIRE(cal->confirmGuidedFiducial());   // sin mover: ya está encima
+    CHECK(cal->guidedNext() == -1);
+    CHECK(box->isHidden());
+    const auto &fit = m->sectionPlan().sections[1].fit;
+    REQUIRE(fit.ok);
+    CHECK(fit.maxResidual < 0.05);
+    CHECK(fit.t.angleDeg() == doctest::Approx(2.0).epsilon(0.01));
+    // Cancelar en cualquier paso: la sonda queda en Z seguro y la guía se cierra
+    jogTo(1, 0.2, 0.2);
+    REQUIRE(cal->startGuidedFiducials(1, 1));
+    REQUIRE(cal->guidedNext() == 2);
+    sim->cnc().setMachinePosition(sim->cnc().mx(), sim->cnc().my(), sim->cnc().wcoZ() + 0.5);   // bajó a mano
+    cal->cancelGuidedFiducials();
+    CHECK(cal->guidedNext() == -1);
+    CHECK(box->isHidden());
+    CHECK(sim->workPosition().z() > 2.9);
+    // Taladrado con fresa: tiempo estimado y aviso de fresa fina
+    auto *tool = cal->findChild<QComboBox *>("herramientaTaladro");
+    auto *dia = cal->findChild<QDoubleSpinBox *>("diametroHerramientaTaladro");
+    REQUIRE(tool);
+    REQUIRE(dia);
+    tool->setCurrentIndex(1);
+    dia->setValue(3.175);
+    auto *info = cal->findChild<QLabel *>("infoTaladrado");
+    CHECK(info->text().contains("tiempo estimado"));
+    CHECK_FALSE(info->text().contains("fina para la profundidad"));
+    dia->setValue(1.0);
+    CHECK(info->text().contains("fina para la profundidad"));
+    dia->setValue(3.175);
+    {
+        auto p = m->sectionPlan();
+        const std::vector<geo::Point> none, bottom{{20.0, 0.0}, {200.0, 0.0}}, left{{0.0, 10.0}, {0.0, 120.0}};
+        p.firstEdges = calib::solveEdges(none, none, bottom, left, 450, 150);
+        m->setSectionPlan(p);
+    }
+    auto *cnc = w.cncPage();
+    REQUIRE(cnc->loadFiducialDrillJob());
+    const std::string g = cnc->sender()->file(0).text;
+    CHECK(g.find("fresa de 3.175 mm") != std::string::npos);
+    CHECK(g.find("G2 ") != std::string::npos);
+    CHECK(g.find("G91") == std::string::npos);
+    CHECK(cnc->sender()->file(0).tool.type == tools::ToolType::EndMill);
+    // Fresa mayor que el fiducial: no se carga
+    dia->setValue(6.5);
+    popup::lastMessages().clear();
+    CHECK_FALSE(cnc->loadFiducialDrillJob());
+    CHECK(popup::lastMessages().join("\n").contains("mayor que los fiduciales"));
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}

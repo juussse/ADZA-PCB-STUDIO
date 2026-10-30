@@ -12,6 +12,7 @@
 
 #include "calib/Calibration.h"
 #include "calib/ProbeRoutines.h"
+#include "calib/Sections.h"
 #include "machine/MachineProfile.h"
 
 #include <algorithm>
@@ -181,6 +182,23 @@ public:
     void goToSectionFiducial(int k, int f);
     /// Radio de búsqueda del agujero alrededor de la posición de partida (mm).
     void setSectionSearchRadius(double mm);
+
+    /// Medición guiada (lo normal en cada sección): la sonda está sobre el fiducial `first` (el
+    /// operador la acercó); se mide desde ahí y la máquina va (Z seguro, luego XY) a donde se
+    /// espera el siguiente y se detiene. El operador lo ve en la vista ampliada, acerca la sonda
+    /// si hace falta y confirma con confirmGuidedFiducial(); igual con el tercero (estimado con los
+    /// dos medidos). Al terminar, el ajuste rígido con su residuo, como en el automático.
+    bool startGuidedFiducials(int k, int first);
+    /// «La sonda está sobre FN: medir»: mide el que se espera desde la posición actual (con la
+    /// búsqueda en anillo). Si no lo encuentra, la guía sigue: se acerca la sonda y se reintenta.
+    bool confirmGuidedFiducial();
+    /// Cancela la guía en cualquier paso y deja la máquina en Z seguro.
+    void cancelGuidedFiducials();
+    /// Fiducial que espera la guía (−1 = no hay guía en marcha).
+    int guidedNext() const { return guide_.active && guide_.step < guide_.order.size() ? static_cast<int>(guide_.order[guide_.step]) : -1; }
+
+    /// Herramienta del taladrado de los fiduciales (broca o fresa, con sus datos).
+    calib::FiducialDrillOptions drillOptions() const;
     /// Máquina simulada: coloca la placa como la pondría el operador para la sección `k` (−1 =
     /// primera colocación), algo girada y desplazada, con los fiduciales si ya están taladrados.
     void placeSimulatedSection(int k);
@@ -336,6 +354,31 @@ private:
     int sectionsTab_ = -1;
     QComboBox *secChoice_ = nullptr;
     QComboBox *secFid_ = nullptr;          ///< fiducial sobre el que está la sonda (F1, F2, F3)
+    // Medición guiada
+    struct Guide {
+        bool active = false;
+        int section = -1;
+        std::vector<size_t> order;
+        size_t step = 0;
+        std::vector<calib::FiducialMeasurement> meas;
+        calib::RoutineResult all;
+    };
+    Guide guide_;
+    QFrame *guideBox_ = nullptr;
+    QLabel *guideText_ = nullptr;
+    QPushButton *guideConfirm_ = nullptr;
+    void guideAdvance();
+    /// Mide el fiducial `f` de la sección `k` desde (x, y) de trabajo; añade su registro a `all`.
+    bool measureOneSectionFiducial(int k, size_t f, double x, double y, calib::FiducialMeasurement &m,
+                                   calib::RoutineResult &all);
+    /// Ajuste rígido de la sección con las tres mediciones; lo guarda y lo informa.
+    bool finishSectionFit(int k, const std::vector<calib::FiducialMeasurement> &meas, calib::RoutineResult &all);
+    double safeTravelZ() const;
+    // Taladrado de los fiduciales
+    QComboBox *drillTool_ = nullptr;
+    QDoubleSpinBox *drillDia_ = nullptr, *drillPitch_ = nullptr, *drillFeed_ = nullptr;
+    QLabel *drillInfo_ = nullptr;
+    void updateDrillInfo();
     QDoubleSpinBox *secSearch_ = nullptr;  ///< radio de búsqueda del agujero
     QLabel *secInfo_ = nullptr, *secFit_ = nullptr;
     void refreshSectionsTab();

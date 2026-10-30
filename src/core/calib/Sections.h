@@ -131,6 +131,30 @@ SectionProgram sectionProgram(const std::string &text, const gcode::Program &p, 
 /// programa de la sección): un trozo está hecho si todas sus líneas lo están.
 std::vector<int> trajectoriesConfirmed(const SectionProgram &sp, const std::vector<char> &confirmed);
 
+/// Herramienta con la que se taladran los fiduciales.
+struct FiducialDrillOptions {
+    enum class Tool { Drill, EndMill };
+    Tool tool = Tool::Drill;
+    double toolDiameter = 6;        ///< la fresa (con broca, el del fiducial)
+    double helixPitch = 0.5;        ///< bajada por vuelta de la hélice (mm)
+    double feed = 300;              ///< avance de la fresa (mm/min)
+    double plungeFeed = 150;        ///< bajada de la broca (mm/min)
+    double spindle = 10000;
+};
+
+/// Profundidad de los fiduciales: la que necesita la bola de la sonda 3D para tocar la pared del
+/// agujero (como mucho, atravesar el material).
+double fiducialDrillDepth(double thickness, double ballRadius);
+
+/// Programa que taladra los fiduciales en `centers` (trabajo), con broca (una bajada) o con
+/// fresa: entrada desde el centro con rampa, hélice G2 (paso `helixPitch`) hasta la profundidad,
+/// una vuelta más a la profundidad (pared limpia y diámetro exacto) y salida por el centro a Z
+/// seguro. Si el agujero es mucho mayor que la fresa, varios anillos en hélice del centro hacia
+/// fuera (cada uno solapa el anterior) para vaciarlo entero. Solo G90. Errores y avisos en `d`
+/// (fresa mayor que el agujero: error; igual: taladro directo con aviso; longitud/diámetro > 5: aviso).
+std::string fiducialDrillProgram(const std::vector<geo::Point> &centers, double holeDiameter, double depth, double safeZ,
+                                 const FiducialDrillOptions &o, Diagnostics &d);
+
 /// Firma de los programas (para saber si `done` sigue valiendo).
 std::string programsKey(const std::vector<std::string> &texts);
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Sections.h"
+#include "ProbeRoutines.h"
 
 #include <algorithm>
 #include <cctype>
@@ -651,6 +652,80 @@ std::string programsKey(const std::vector<std::string> &texts)
     char b[24];
     std::snprintf(b, sizeof b, "%016llx", h);
     return b;
+}
+
+double fiducialDrillDepth(double thickness, double ballRadius)
+{
+    double tip = -thickness / 2, rEff = ballRadius;
+    wallProbeDepth(ballRadius, thickness, tip, rEff);
+    return std::min(thickness + 0.3, -tip + ballRadius + 1.5);
+}
+
+std::string fiducialDrillProgram(const std::vector<geo::Point> &centers, double holeDiameter, double depth, double safeZ,
+                                 const FiducialDrillOptions &o, Diagnostics &d)
+{
+    using Tool = FiducialDrillOptions::Tool;
+    const bool mill = o.tool == Tool::EndMill;
+    const double toolD = mill ? o.toolDiameter : holeDiameter;
+    if (mill) {
+        if (toolD > holeDiameter + 1e-9) {
+            d.push_back({Severity::Error, 0,
+                         "La fresa (Ø " + fmt(toolD, 2) + " mm) es mayor que los fiduciales (Ø " + fmt(holeDiameter, 2)
+                             + " mm): use una fresa más fina o la broca"});
+            return {};
+        }
+        if (o.helixPitch <= 0 || o.feed <= 0) {
+            d.push_back({Severity::Error, 0, "Indique el paso de la hélice y el avance de la fresa"});
+            return {};
+        }
+    }
+    if (toolD > 0 && depth / toolD > 5)
+        d.push_back({Severity::Warning, 0,
+                     "La herramienta es fina para la profundidad (" + fmt(depth, 1) + " mm con Ø " + fmt(toolD, 2)
+                         + " mm, más de 5 veces su diámetro): puede romperse o desviarse; use una más gruesa o baje despacio"});
+    const bool direct = !mill || std::fabs(toolD - holeDiameter) < 1e-6;
+    if (mill && direct)
+        d.push_back({Severity::Warning, 0,
+                     "La fresa es del mismo diámetro que los fiduciales: se taladra de una bajada, como con una broca (la "
+                     "fresa plana no saca bien la viruta: baje despacio)"});
+    std::ostringstream o2;
+    o2 << "(Adza: taladrar los fiduciales del corte por secciones, " << (mill ? "fresa" : "broca") << " de "
+       << num(toolD) << " mm, agujeros de " << num(holeDiameter) << " mm, profundidad " << num(depth) << " mm)\n";
+    o2 << "G21 G90 G94 G17\nM3 S" << num(o.spindle) << "\nG4 P2\n";
+    const double R = holeDiameter / 2, r = toolD / 2, rp = R - r;
+    for (const auto &c : centers) {
+        o2 << "G0 Z" << num(safeZ) << "\nG0 X" << num(c.x) << " Y" << num(c.y) << "\n";
+        if (direct) {
+            o2 << "G1 Z" << num(-depth) << " F" << num(mill ? std::min(o.feed, o.plungeFeed) : o.plungeFeed) << "\nG0 Z"
+               << num(safeZ) << "\n";
+            continue;
+        }
+        // Anillos: el interior deja limpio el centro (radio ≤ r); los siguientes, cada 0,8·Ø
+        std::vector<double> rings;
+        if (rp <= r) {
+            rings.push_back(rp);
+        } else {
+            for (double rho = 0.9 * r; rho < rp - 1e-9; rho += 0.8 * toolD)
+                rings.push_back(rho);
+            rings.push_back(rp);
+        }
+        for (double rho : rings) {
+            // Entrada desde el centro con rampa hasta el anillo, en la superficie
+            o2 << "G0 Z0.5\nG1 X" << num(c.x + rho) << " Y" << num(c.y) << " Z0 F" << num(o.feed) << "\n";
+            double z = 0;
+            while (z - o.helixPitch > -depth + 1e-9) {
+                z -= o.helixPitch;
+                o2 << "G2 X" << num(c.x + rho) << " Y" << num(c.y) << " Z" << num(z) << " I" << num(-rho) << " J0\n";
+            }
+            o2 << "G2 X" << num(c.x + rho) << " Y" << num(c.y) << " Z" << num(-depth) << " I" << num(-rho) << " J0\n";
+            // Una vuelta más a la profundidad: pared limpia y diámetro exacto
+            o2 << "G2 X" << num(c.x + rho) << " Y" << num(c.y) << " I" << num(-rho) << " J0\n";
+            o2 << "G1 X" << num(c.x) << " Y" << num(c.y) << "\n";   // al centro (ya vaciado)
+        }
+        o2 << "G0 Z" << num(safeZ) << "\n";
+    }
+    o2 << "M5\nM30\n";
+    return o2.str();
 }
 
 } // namespace adza::calib

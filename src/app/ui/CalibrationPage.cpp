@@ -466,6 +466,30 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         auto *bDrill = new QPushButton(QStringLiteral("1b. Cargar el taladrado de los fiduciales"));
         bDrill->setObjectName(QStringLiteral("taladrarFiduciales"));
         connect(bDrill, &QPushButton::clicked, this, &CalibrationPage::drillFiducialsRequested);
+        // Herramienta del taladrado: broca (Ø del fiducial) o fresa en hélice
+        auto *fd = new QFormLayout;
+        drillTool_ = new QComboBox;
+        drillTool_->setObjectName(QStringLiteral("herramientaTaladro"));
+        drillTool_->addItems({QStringLiteral("Broca (Ø del fiducial)"), QStringLiteral("Fresa (en hélice)")});
+        drillDia_ = spin(0.3, 20, 3.175, 3);
+        drillDia_->setObjectName(QStringLiteral("diametroHerramientaTaladro"));
+        drillDia_->setToolTip(QStringLiteral("Diámetro de la fresa: menor que el de los fiduciales."));
+        drillPitch_ = spin(0.05, 5, 0.5, 2);
+        drillPitch_->setObjectName(QStringLiteral("pasoHelice"));
+        drillPitch_->setToolTip(QStringLiteral("Cuánto baja la fresa en cada vuelta de la hélice (0,5 mm va bien en madera)."));
+        drillFeed_ = spin(10, 5000, 300, 0, QStringLiteral(" mm/min"));
+        drillFeed_->setObjectName(QStringLiteral("avanceHelice"));
+        fd->addRow(QStringLiteral("Herramienta:"), drillTool_);
+        fd->addRow(QStringLiteral("Ø de la fresa:"), drillDia_);
+        fd->addRow(QStringLiteral("Paso por vuelta:"), drillPitch_);
+        fd->addRow(QStringLiteral("Avance de la fresa:"), drillFeed_);
+        drillInfo_ = note(QString());
+        drillInfo_->setObjectName(QStringLiteral("infoTaladrado"));
+        fd->addRow(QString(), drillInfo_);
+        v->addLayout(fd);
+        connect(drillTool_, &QComboBox::currentIndexChanged, this, &CalibrationPage::updateDrillInfo);
+        for (QDoubleSpinBox *b : {drillDia_, drillPitch_, drillFeed_})
+            connect(b, &QDoubleSpinBox::valueChanged, this, &CalibrationPage::updateDrillInfo);
         v->addWidget(bEdges);
         v->addWidget(bDrill);
         auto *row = new QHBoxLayout;
@@ -477,8 +501,9 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         // Medir desde un fiducial al que se acerca la sonda: no depende de dónde esté X0 Y0
         v->addWidget(note(QStringLiteral(
             "<b>2a.</b> Acerque la sonda (moviéndola con los botones o el teclado) hasta tenerla sobre uno de los "
-            "fiduciales, elija cuál y pulse «medir». Los otros dos los busca solo. No hace falta poner X0 Y0 en la "
-            "esquina de la sección: el programa se lleva a donde esté la placa.")));
+            "fiduciales, elija cuál y pulse «medir desde aquí». Después la máquina va a donde espera cada uno de los "
+            "otros dos y se para: compruébelo en la vista ampliada, acerque la sonda si hace falta y confirme. No hace "
+            "falta poner X0 Y0 en la esquina de la sección: el programa se lleva a donde esté la placa.")));
         auto *rowF = new QHBoxLayout;
         rowF->addWidget(new QLabel(QStringLiteral("La sonda está sobre")));
         secFid_ = new QComboBox;
@@ -488,9 +513,33 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         auto *bHere = new QPushButton(QStringLiteral("medir desde aquí"));
         bHere->setObjectName(QStringLiteral("medirDesdeAqui"));
         connect(bHere, &QPushButton::clicked, this,
-                [this] { measureSectionFiducials(sectionChoice(), secFid_->currentIndex()); });
+                [this] { startGuidedFiducials(sectionChoice(), secFid_->currentIndex()); });
         rowF->addWidget(bHere, 1);
         v->addLayout(rowF);
+        // Guía: la máquina espera sobre el siguiente fiducial previsto
+        guideBox_ = new QFrame;
+        guideBox_->setObjectName(QStringLiteral("guiaFiducial"));
+        guideBox_->setFrameShape(QFrame::StyledPanel);
+        {
+            auto *gv = new QVBoxLayout(guideBox_);
+            gv->setContentsMargins(6, 4, 6, 4);
+            guideText_ = note(QString());
+            guideText_->setObjectName(QStringLiteral("guiaTexto"));
+            guideConfirm_ = new QPushButton;
+            guideConfirm_->setObjectName(QStringLiteral("confirmarFiducial"));
+            theme::setRole(guideConfirm_, theme::Role::Primary);
+            auto *gc = new QPushButton(QStringLiteral("Cancelar (sube a Z seguro)"));
+            gc->setObjectName(QStringLiteral("cancelarGuia"));
+            auto *gr = new QHBoxLayout;
+            gr->addWidget(guideConfirm_, 1);
+            gr->addWidget(gc);
+            gv->addWidget(guideText_);
+            gv->addLayout(gr);
+            connect(guideConfirm_, &QPushButton::clicked, this, [this] { confirmGuidedFiducial(); });
+            connect(gc, &QPushButton::clicked, this, &CalibrationPage::cancelGuidedFiducials);
+        }
+        guideBox_->hide();
+        v->addWidget(guideBox_);
         auto *rowG = new QHBoxLayout;
         auto *bGo = new QPushButton(QStringLiteral("Ir al fiducial previsto"));
         bGo->setObjectName(QStringLiteral("irFiducialPrevisto"));
@@ -2575,6 +2624,7 @@ void CalibrationPage::refresh()
     if (cache_.heightMap.measured() && hExtend_)
         hExtend_->setValue(cache_.heightMap.extend);
     refreshSectionsTab();
+    updateDrillInfo();
     updateExtendInfo();
     updateSteps();
     const auto &cal = model_->calibration();
@@ -2980,11 +3030,200 @@ bool CalibrationPage::measureSectionFiducials(int k, int fromFiducial)
         }
         meas[i] = calib::FiducialMeasurement{true, run.cx, run.cy, true, run.diameter};
     }
+    return finishSectionFit(k, meas, all);
+}
+
+// --- Medición guiada de los fiduciales de una sección ----------------------------------
+double CalibrationPage::safeTravelZ() const
+{
+    return std::max(machine_.safeZ, 3.0)
+           + (probe() && probe()->type == machine::ProbeType::Mechanical3D ? std::max(0.0, probe()->zOffset) : 0.0);
+}
+
+bool CalibrationPage::measureOneSectionFiducial(int k, size_t f, double x, double y, calib::FiducialMeasurement &m,
+                                                calib::RoutineResult &all)
+{
+    const auto &plan = model_->sectionPlan();
+    calib::HoleParams hp;
+    hp.x = x, hp.y = y;
+    hp.diameter = plan.fiducialDiameter;
+    hp.searchRadius = secSearch_ ? secSearch_->value() : 3.0;
+    // Hacia el centro de la placa (la superficie se mide junto al agujero)
+    const auto &fp = plan.fiducials[f];
+    hp.towardX = model_->material().width / 2 - fp.x, hp.towardY = model_->material().height / 2 - fp.y;
+    LinkGrblIO io(link_);
+    auto ctx = context();
+    ctx.io = &io;
+    const auto run = runWithProgress<calib::HoleRun>(this, QStringLiteral("Sección %1: fiducial F%2").arg(k + 1).arg(f + 1), ctx,
+                                                     [&](calib::RoutineContext &c) { return calib::probeHoleCenter(c, hp); });
+    all.log.insert(all.log.end(), run.log.begin(), run.log.end());
+    all.diagnostics.insert(all.diagnostics.end(), run.diagnostics.begin(), run.diagnostics.end());
+    if (!run.ok)
+        return false;
+    m = calib::FiducialMeasurement{true, run.cx, run.cy, true, run.diameter};
+    return true;
+}
+
+bool CalibrationPage::startGuidedFiducials(int k, int first)
+{
+    machine_ = machineFn_();
+    const auto &plan = model_->sectionPlan();
+    if (!plan.enabled || k < 0 || k >= static_cast<int>(plan.sections.size()) || first < 0 || first > 2) {
+        popup::warning(this, QStringLiteral("Secciones"), QStringLiteral("Elija una sección (Preparar → Placa por secciones)."));
+        return false;
+    }
+    if (plan.fiducials.size() != 3) {
+        popup::warning(this, QStringLiteral("Secciones"), QStringLiteral("Hacen falta los tres fiduciales."));
+        return false;
+    }
+    if (!plan.fiducialsDrilled
+        && !popup::question(this, QStringLiteral("Secciones"),
+                            QStringLiteral("Los fiduciales no constan como taladrados. ¿Están ya hechos en la placa?"), false))
+        return false;
+    setSectionChoice(k);
+    if (!confirmStart(QStringLiteral("Fiduciales de la sección %1 (guiado)").arg(k + 1), true))
+        return false;
+    if (!mountProbe(*probe()))
+        return false;
+    guide_ = Guide{};
+    guide_.active = true;
+    guide_.section = k;
+    guide_.order = {0, 1, 2};
+    std::rotate(guide_.order.begin(), guide_.order.begin() + first, guide_.order.end());
+    guide_.meas.assign(3, calib::FiducialMeasurement{});
+    // El primero, desde donde el operador dejó la sonda
+    return confirmGuidedFiducial();
+}
+
+bool CalibrationPage::confirmGuidedFiducial()
+{
+    if (!guide_.active || guide_.step >= guide_.order.size())
+        return false;
+    machine_ = machineFn_();
+    const int k = guide_.section;
+    const size_t f = guide_.order[guide_.step];
+    const QVector3D here = link_->workPosition();
+    calib::FiducialMeasurement m;
+    if (!measureOneSectionFiducial(k, f, here.x(), here.y(), m, guide_.all)) {
+        // La guía sigue: el operador acerca la sonda y lo vuelve a intentar (o cancela)
+        guide_.all.diagnostics.push_back({Severity::Error, 0,
+                                          "No se encontró el fiducial F" + std::to_string(f + 1)
+                                              + " desde aquí: acerque la sonda hasta tenerla encima y vuelva a pulsar "
+                                                "«La sonda está sobre F" + std::to_string(f + 1) + ": medir» (o cancele)"});
+        report(guide_.all, QStringLiteral("Fiduciales de la sección %1").arg(k + 1));
+        guide_.all = calib::RoutineResult{};
+        guideAdvance();   // sigue esperando el mismo
+        return false;
+    }
+    guide_.meas[f] = m;
+    ++guide_.step;
+    if (guide_.step >= guide_.order.size()) {
+        guide_.active = false;
+        guideBox_->hide();
+        emit zoomToToolRequested(false);
+        auto all = guide_.all;
+        const auto meas = guide_.meas;
+        return finishSectionFit(k, meas, all);
+    }
+    // Al siguiente: Z seguro y XY a donde se espera (desplazamiento con uno medido, ajuste con dos)
+    const auto &plan = model_->sectionPlan();
+    const size_t next = guide_.order[guide_.step];
+    const geo::Point p = calib::predictFiducial(plan.fiducials, guide_.meas, next);
+    const double safe = safeTravelZ();
+    if (!send("G90 G0 Z" + gcode::formatNumber(safe, 3)) || !send("G90 G0 X" + gcode::formatNumber(p.x, 4) + " Y" + gcode::formatNumber(p.y, 4))) {
+        cancelGuidedFiducials();
+        return false;
+    }
+    guideAdvance();
+    return true;
+}
+
+void CalibrationPage::guideAdvance()
+{
+    if (!guide_.active || guide_.step >= guide_.order.size()) {
+        guideBox_->hide();
+        return;
+    }
+    const size_t f = guide_.order[guide_.step];
+    guideText_->setText(QStringLiteral("Sección %1: medidos %2 de 3. La máquina está donde se espera el fiducial <b>F%3</b>. "
+                                       "Mire la vista ampliada: si la sonda no está encima, acérquela con los botones o el "
+                                       "teclado; después confirme.")
+                            .arg(guide_.section + 1)
+                            .arg(guide_.step)
+                            .arg(f + 1));
+    guideConfirm_->setText(QStringLiteral("La sonda está sobre F%1: medir").arg(f + 1));
+    guideBox_->show();
+    emit zoomToToolRequested(true);
+    emit overlayChanged();
+}
+
+void CalibrationPage::cancelGuidedFiducials()
+{
+    if (!guide_.active)
+        return;
+    guide_ = Guide{};
+    guideBox_->hide();
+    emit zoomToToolRequested(false);
+    machine_ = machineFn_();
+    send("G90 G0 Z" + gcode::formatNumber(safeTravelZ(), 3));   // la máquina queda arriba
+    result_->setText(QStringLiteral("Medición de los fiduciales cancelada: la sonda quedó en Z seguro."));
+}
+
+calib::FiducialDrillOptions CalibrationPage::drillOptions() const
+{
+    calib::FiducialDrillOptions o;
+    if (drillTool_ && drillTool_->currentIndex() == 1) {
+        o.tool = calib::FiducialDrillOptions::Tool::EndMill;
+        o.toolDiameter = drillDia_->value();
+        o.helixPitch = drillPitch_->value();
+        o.feed = drillFeed_->value();
+    } else {
+        o.toolDiameter = model_->sectionPlan().fiducialDiameter;
+    }
+    return o;
+}
+
+void CalibrationPage::updateDrillInfo()
+{
+    if (!drillInfo_)
+        return;
+    const bool mill = drillTool_->currentIndex() == 1;
+    drillDia_->setEnabled(mill);
+    drillPitch_->setEnabled(mill);
+    drillFeed_->setEnabled(mill);
+    const auto &plan = model_->sectionPlan();
+    const auto m = machineFn_();
+    const machine::ProbeConfig *p3 = nullptr;
+    for (const auto &pc : m.probes)
+        if (pc.type == machine::ProbeType::Mechanical3D)
+            p3 = &pc;
+    const double depth = calib::fiducialDrillDepth(model_->material().thickness, p3 ? p3->tipDiameter / 2 : 1.0);
+    std::vector<geo::Point> centers = plan.fiducials.empty() ? std::vector<geo::Point>{geo::Point(0.0, 0.0)} : plan.fiducials;
+    Diagnostics d;
+    const std::string g = calib::fiducialDrillProgram(centers, plan.fiducialDiameter, depth, std::max(2.0, m.safeZ), drillOptions(), d);
+    QStringList rows;
+    if (!g.empty()) {
+        gcode::MotionLimits lim;
+        lim.maxRateXY = m.maxFeedXY, lim.maxRateZ = m.maxFeedZ, lim.accelXY = m.accelXY, lim.accelZ = m.accelZ;
+        const auto prog = gcode::parseProgram(g, lim);
+        rows << QStringLiteral("Profundidad %1 mm · tiempo estimado %2 para %3 agujeros.")
+                    .arg(num(depth, 2), QString::fromStdString(gcode::formatDuration(prog.totalSeconds)))
+                    .arg(centers.size());
+    }
+    for (const auto &x : d)
+        rows << QStringLiteral("<span style='color:%1'>%2</span>")
+                    .arg(x.severity == Severity::Error ? QStringLiteral("#c0392b") : QStringLiteral("#b9770e"),
+                         QString::fromStdString(x.message).toHtmlEscaped());
+    drillInfo_->setText(rows.join(QStringLiteral("<br>")));
+}
+
+bool CalibrationPage::finishSectionFit(int k, const std::vector<calib::FiducialMeasurement> &meas, calib::RoutineResult &all)
+{
+    auto plan = model_->sectionPlan();
     std::vector<geo::Point> real;
     for (const auto &m : meas)
         real.push_back({m.x, m.y});
     const auto fit = calib::fitRigid(plan.fiducials, real);
-    plan = model_->sectionPlan();
     auto &s = plan.sections[static_cast<size_t>(k)];
     s.fiducials = meas;
     s.fit = fit;
