@@ -4818,3 +4818,297 @@ TEST_CASE("0.11.7: sección 1 con la alineación de los bordes (sin medir fiduci
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }
+
+namespace {
+/// Placa larga con dos secciones y los fiduciales ya taladrados (para las pruebas de 0.11.8).
+void setupTwoSections(MainWindow &w, QTemporaryDir &tmp)
+{
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 450;
+    mat.height = 150;
+    mat.thickness = 18;
+    m->setMaterial(mat);
+    QFile f(tmp.path() + "/p.nc");
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write("G21 G90\nS10000 M3\nG0 X300 Y20 Z5\nG1 Z-1 F300\nG1 X330 F800\nG0 Z5\nM5\nM30\n");
+    f.close();
+    w.importGcode({f.fileName()});
+    w.sectionPanel()->setEnabledPlan(true);
+    auto p = m->sectionPlan();
+    p.sections.clear();
+    for (double x0 : {0.0, 170.0}) {
+        calib::Section s;
+        s.x0 = x0, s.y0 = -15, s.w = 280, s.h = 180;
+        p.sections.push_back(s);
+    }
+    p.fiducials = {{212.0, 65.0}, {284.0, 65.0}, {248.0, 130.0}};
+    p.fiducialsDrilled = true;
+    m->setSectionPlan(p);
+    w.showTab(MainWindow::TabCnc);
+    w.calibrationPage()->selectProbe(1);
+}
+} // namespace
+
+TEST_CASE("0.11.8: medir con la sección equivocada elegida y cambiar de sección no borra nada; asignar con deshacer")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    setupTwoSections(w, tmp);
+    auto *m = w.model();
+    auto *cal = w.calibrationPage();
+    auto *sim = cal->simulatedMachine();
+    // La placa está colocada para la sección 2, pero el operador tiene elegida la sección 1
+    cal->placeSimulatedSection(1);
+    auto jogTo = [&](int fid) {
+        double x, y;
+        sim->cnc().boardToMachine(m->sectionPlan().fiducials[static_cast<size_t>(fid)].x,
+                                  m->sectionPlan().fiducials[static_cast<size_t>(fid)].y, x, y);
+        sim->cnc().setMachinePosition(x + 0.3, y - 0.2, sim->cnc().mz());
+    };
+    auto *choice = cal->findChild<QComboBox *>("seccionDispositivo");
+    REQUIRE(choice);
+    choice->setCurrentIndex(0);
+    jogTo(0);
+    REQUIRE(cal->startGuidedFiducials(0, 0));
+    REQUIRE(cal->confirmGuidedFiducial());
+    REQUIRE(cal->confirmGuidedFiducial());
+    REQUIRE(m->sectionPlan().sections[0].fit.ok);
+    const calib::RigidFit measured = m->sectionPlan().sections[0].fit;
+    CHECK(measured.maxResidual < 0.05);
+    // Cambiar a la sección 2 no borra la medición (sigue en la 1) y ofrece asignarla
+    auto *assign = cal->findChild<QPushButton *>("asignarMedicion");
+    auto *undo = cal->findChild<QPushButton *>("deshacerAsignacion");
+    REQUIRE(assign);
+    REQUIRE(undo);
+    CHECK(assign->isHidden());
+    choice->setCurrentIndex(1);
+    CHECK(m->sectionPlan().sections[0].fit.ok);
+    CHECK(m->sectionPlan().sections[0].fiducials.size() == 3);
+    CHECK_FALSE(assign->isHidden());
+    CHECK(assign->text() == "Asignar la última medición (fiduciales de la sección 1) a la sección 2");
+    CHECK(cal->findChild<QLabel *>("ajusteSeccion")->text().contains("está guardada en la <b>sección 1</b>"));
+    // Ida y vuelta por las secciones (y por la lista de Preparar): nada cambia
+    choice->setCurrentIndex(0);
+    choice->setCurrentIndex(1);
+    w.sectionPanel()->setSelectedSection(1);
+    w.sectionPanel()->setSelectedSection(0);
+    CHECK(m->sectionPlan().sections[0].fit.ok);
+    // Asignar: pasa a la 2 con su residuo y la 1 vuelve a como estaba (sin medir)
+    choice->setCurrentIndex(1);
+    assign->click();
+    {
+        const auto &p = m->sectionPlan();
+        CHECK_FALSE(p.sections[0].fit.ok);
+        REQUIRE(p.sections[1].fit.ok);
+        CHECK(p.sections[1].fit.maxResidual == doctest::Approx(measured.maxResidual));
+        CHECK(p.sections[1].fit.t.tx == doctest::Approx(measured.t.tx));
+        CHECK(p.sections[1].fitSource == "fiduciales");
+        CHECK(p.sections[1].fiducials.size() == 3);
+        CHECK(p.lastFitSource == "fiduciales de la sección 2");
+    }
+    CHECK(assign->isHidden());
+    CHECK_FALSE(undo->isHidden());
+    // Deshacer la asignación
+    undo->click();
+    CHECK(m->sectionPlan().sections[0].fit.ok);
+    CHECK_FALSE(m->sectionPlan().sections[1].fit.ok);
+    CHECK(undo->isHidden());
+    CHECK(cal->sectionChoice() == 0);
+    // Otra vez, y también con Edición → Deshacer
+    w.history()->commit();
+    REQUIRE(cal->assignLastMeasurement(1));
+    w.history()->commit();
+    w.findChild<QAction *>("deshacer")->trigger();
+    CHECK(m->sectionPlan().sections[0].fit.ok);
+    CHECK_FALSE(m->sectionPlan().sections[1].fit.ok);
+    w.findChild<QAction *>("rehacer")->trigger();
+    REQUIRE(m->sectionPlan().sections[1].fit.ok);
+    // La alineación asignada vale: el corte de la sección 2 se carga
+    REQUIRE(w.cncPage()->loadSectionJob(1));
+    // Volver a medir una sección ya alineada pide confirmación; repartir o quitar con alineaciones también
+    popup::lastMessages().clear();
+    cal->placeSimulatedSection(1);
+    jogTo(0);
+    REQUIRE(cal->startGuidedFiducials(1, 0));
+    CHECK(popup::lastMessages().join("\n").contains("ya tiene una alineación"));
+    cal->cancelGuidedFiducials();
+    popup::lastMessages().clear();
+    w.sectionPanel()->tileSections();   // respuesta por defecto: no
+    CHECK(popup::lastMessages().join("\n").contains("se pierden"));
+    CHECK(m->sectionPlan().sections[1].fit.ok);
+    w.sectionPanel()->setSelectedSection(1);
+    w.sectionPanel()->findChild<QPushButton *>("quitarSeccion")->click();
+    CHECK(m->sectionPlan().sections.size() == 2);
+    // Se guarda con el proyecto (y se puede asignar después de abrirlo)
+    const QString path = tmp.path() + "/asignar.adza";
+    REQUIRE(saveProject(path, *m, "x"));
+    auto loaded = loadProject(path);
+    REQUIRE(loaded.ok);
+    CHECK(loaded.calibration.sections.lastFitSection == m->sectionPlan().lastFitSection);
+    CHECK(loaded.calibration.sections.lastFiducials.size() == 3);
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("0.11.8: medir sin suponer el cero Z: cero de trabajo 15 mm por debajo y 20 mm por encima de la superficie")
+{
+    for (double err : {-15.0, 20.0}) {
+        CAPTURE(err);
+        QTemporaryDir tmp;
+        popup::setAutomaticAnswers(true);
+        MainWindow w;
+        setupTwoSections(w, tmp);
+        auto *m = w.model();
+        auto *cal = w.calibrationPage();
+        auto *sim = cal->simulatedMachine();
+        auto *surface = cal->findChild<QLabel *>("superficieMedida");
+        REQUIRE(surface);
+        CHECK(cal->findChild<QDoubleSpinBox *>("busquedaSuperficie")->value() == doctest::Approx(40));
+        cal->setSimulatedZeroError(err);
+        const double surfaceWork = -0.04 - err;   // Z de trabajo de la superficie real
+        // 1a: bordes inferior e izquierdo
+        REQUIRE(cal->measureFirstEdges());
+        CHECK_FALSE(sim->cnc().alarm());
+        CHECK(surface->text().contains("Z de superficie medida"));
+        CHECK(surface->text().contains("fíjelo con la herramienta"));
+        CHECK(sim->workPosition().z() > surfaceWork);
+        // Sección 2, automático
+        REQUIRE(cal->measureSectionFiducials(1));
+        CHECK(m->sectionPlan().sections[1].fit.maxResidual < 0.05);
+        CHECK(sim->workPosition().z() > surfaceWork);
+        // Sección 1, guiado («medir desde aquí»): al pasar al siguiente sube sobre la superficie medida
+        cal->placeSimulatedSection(0);
+        double x, y;
+        sim->cnc().boardToMachine(m->sectionPlan().fiducials[0].x, m->sectionPlan().fiducials[0].y, x, y);
+        sim->cnc().setMachinePosition(x + 0.3, y - 0.2, sim->cnc().mz());
+        REQUIRE(cal->startGuidedFiducials(0, 0));
+        CHECK(sim->workPosition().z() - surfaceWork > 2.9);
+        REQUIRE(cal->confirmGuidedFiducial());
+        CHECK(sim->workPosition().z() - surfaceWork > 2.9);
+        REQUIRE(cal->confirmGuidedFiducial());
+        CHECK(m->sectionPlan().sections[0].fit.maxResidual < 0.05);
+        CHECK_FALSE(sim->cnc().alarm());
+        // «Ir al fiducial» y cancelar nunca bajan
+        const double before = sim->workPosition().z();
+        cal->goToSectionFiducial(0, 1);
+        CHECK(sim->workPosition().z() >= before - 1e-6);
+        // Si la sonda está demasiado alta, se detiene sin chocar y con el motivo
+        cal->placeSimulatedSection(1);
+        sim->cnc().setMachinePosition(sim->cnc().mx(), sim->cnc().my(), -50 + 45);
+        popup::lastMessages().clear();
+        CHECK_FALSE(cal->measureSectionFiducials(1, 0));
+        CHECK(cal->findChild<QLabel *>("resultadoCalibracion")->text().contains("sin tocar nada"));
+        CHECK_FALSE(sim->cnc().alarm());
+        m->setModified(false);
+        popup::setAutomaticAnswers(false);
+    }
+}
+
+TEST_CASE("0.11.8: mapa de alturas: «Desactivar los que no están sobre el G-code» con un G-code en L, medición y deshacer")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 300;
+    mat.height = 200;
+    mat.thickness = 12;
+    m->setMaterial(mat);
+    // Una L: a lo largo de Y = 30 y de X = 30 (fresa de 3,175 mm), y un grabado con láser lejos
+    QFile f(tmp.path() + "/ele.nc");
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write("G90 G21\nS9000 M3\nG0 Z5\nG0 X270 Y30\nG1 Z-1 F300\nG1 X150 F800\nG1 X30\nG1 Y100\nG1 Y170\nG0 Z5\nM5\nM30\n");
+    f.close();
+    w.importGcode({f.fileName()});
+    auto *cal = w.calibrationPage();
+    w.showTab(MainWindow::TabCnc);
+    cal->selectProbe(1);
+    calib::GridSpec g = cal->heightMapGrid();
+    g.x0 = 10, g.x1 = 290, g.y0 = 10, g.y1 = 190, g.nx = 29, g.ny = 19;   // cada 10 mm
+    cal->setHeightMapGrid(g);
+    cal->findChild<QPushButton *>("medirMapa")->click();
+    REQUIRE(cal->previewKind() == CalibrationPage::PreviewKind::HeightMap);
+    auto *count = cal->findChild<QLabel *>("puntosActivos");
+    CHECK(count->text().contains("551 de 551 activos"));
+    auto *margin = cal->findChild<QDoubleSpinBox *>("margenSobreGcode");
+    REQUIRE(margin);
+    CHECK(margin->value() == 0);   // «1 espaciado» = 10 mm
+    // Nunca automático: hasta pulsar, todos activos
+    for (char c : cal->previewMask())
+        CHECK(c == 1);
+    auto activeCount = [&] {
+        const auto v = cal->previewMask();
+        return std::count(v.begin(), v.end(), 1);
+    };
+    w.history()->commit();
+    cal->findChild<QPushButton *>("desactivarFueraGcode")->click();
+    const auto mk = cal->previewMask();
+    const auto pts = cal->previewPoints();
+    const int active = static_cast<int>(std::count(mk.begin(), mk.end(), 1));
+    MESSAGE("Activos tras desactivar: " << active);
+    CHECK(active < 200);
+    CHECK(active > 60);
+    CHECK(cal->findChild<QLabel *>("resultadoCalibracion")->text().contains("lejos de los cortes"));
+    // Lejos de la L: apagados; junto a ella: activos
+    for (size_t k = 0; k < pts.size(); ++k) {
+        const double dx = std::max(0.0, std::max(30.0 - pts[k].x, pts[k].x - 270.0));
+        const double dh = std::hypot(dx, pts[k].y - 30), dv = std::hypot(pts[k].x - 30, std::max(0.0, std::max(30.0 - pts[k].y, pts[k].y - 170.0)));
+        const double d = std::min(dh, dv);
+        if (d > 10 + 1.6 + 10.5)
+            CHECK(mk[k] == 0);
+        if (d < 10)
+            CHECK(mk[k] == 1);
+    }
+    // Se puede deshacer (Edición → Deshacer) y «Activar todos» también lo revierte
+    w.history()->commit();
+    w.findChild<QAction *>("deshacer")->trigger();
+    CHECK(activeCount() == 551);
+    w.findChild<QAction *>("rehacer")->trigger();
+    CHECK(cal->previewMask() == mk);
+    cal->findChild<QPushButton *>("activarTodos")->click();
+    CHECK(activeCount() == 551);
+    // Compatible con «Desactivar los que caen en cortes»: esos siguen apagados
+    cal->findChild<QPushButton *>("desactivarEnCortes")->click();
+    const auto inCuts = cal->previewMask();
+    cal->findChild<QPushButton *>("desactivarFueraGcode")->click();
+    {
+        const auto both = cal->previewMask();
+        for (size_t k = 0; k < both.size(); ++k)
+            if (!inCuts[k])
+                CHECK(both[k] == 0);
+    }
+    // Se mide así (con los que no están sobre los cortes) y el mapa sobre la L coincide con la superficie
+    cal->findChild<QPushButton *>("activarTodos")->click();
+    cal->findChild<QPushButton *>("desactivarFueraGcode")->click();
+    REQUIRE(cal->sendPreview());
+    const auto &hm = m->calibration().side(board::MachiningSide::Top).heightMap;
+    REQUIRE(hm.measured());
+    CHECK(hm.scattered());
+    auto *sim = cal->simulatedMachine();
+    auto truth = [&](double x, double y) { return sim->cnc().copperZ(x + sim->cnc().wcoX(), y + sim->cnc().wcoY()); };
+    double worst = 0;
+    auto check = [&](double x, double y) {
+        CHECK(hm.inMeasured(x, y));
+        const double e = (hm.interpolate(x, y) - hm.interpolate(30, 30)) - (truth(x, y) - truth(30, 30));
+        worst = std::max(worst, std::fabs(e));
+    };
+    for (int k = 0; k <= 48; ++k)
+        check(30 + 5.0 * k, 30);
+    for (int k = 0; k <= 28; ++k)
+        check(30, 30 + 5.0 * k);
+    MESSAGE("Diferencia máxima sobre la L: " << worst << " mm");
+    CHECK(worst < 0.03);
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}

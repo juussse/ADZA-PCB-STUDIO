@@ -54,7 +54,7 @@ calib::RoutineContext context(calib::GrblIO &io, const machine::ProbeConfig &p)
     c.io = &io;
     c.probe = p;
     c.boardThickness = 1.6;
-    c.startZ = 10;
+    c.surfaceSearch = 40;
     return c;
 }
 
@@ -226,7 +226,7 @@ TEST_CASE("Rutina: mapa de alturas con la sonda de continuidad")
     auto ctx2 = context(io2, probe);
     const auto r2 = calib::probeHeightMap(ctx2, p);
     CHECK_FALSE(r2.ok);
-    CHECK(r2.diagnostics.front().message.find("cero Z aproximado") != std::string::npos);
+    CHECK(r2.diagnostics.front().message.find("sin tocar nada") != std::string::npos);
 }
 
 TEST_CASE("Rutina: centro de fiduciales anchos con la sonda 3D y ajuste")
@@ -468,7 +468,7 @@ TEST_CASE("Rutina: fiduciales con la predicción casi en la pared (retroceso lim
     m.setTool(sim::VirtualProbe::Ball3D, 1.0, 0.37);
     calib::VirtualCncIO io(m);
     auto ctx = context(io, machine::default3DProbe());
-    ctx.startZ = 5;
+    ctx.surfaceSearch = 40;
     std::vector<calib::FiducialMeasurement> meas(3);
     const double a = 0.5 * kPi / 180;
     for (size_t i = 0; i < 3; ++i) {
@@ -1102,4 +1102,124 @@ TEST_CASE("0.11.6: bordes inferior e izquierdo solo en un tramo de cada cara (cl
     s.active.clear();
     s.spans[3] = {5.0, 6.0, 2};
     CHECK_FALSE(calib::probeEdges(ctx, s).ok);
+}
+
+TEST_CASE("0.11.8: las rutinas de sonda no suponen el cero Z (15 mm por debajo y 20 mm por encima de la superficie)")
+{
+    auto probe = machine::default3DProbe();
+    probe.zOffset = 12.3;
+    // La primera orden que mueve es la bajada vigilada desde donde está la sonda (nunca un G0)
+    auto firstMoveIsGuardedDown = [](const std::vector<std::string> &log) {
+        for (const auto &l : log) {
+            if (l.rfind("> G38.3 Z-", 0) == 0)
+                return true;
+            if (l.rfind("> G0", 0) == 0 || l.rfind("> G1", 0) == 0 || l.rfind("> G90 G0", 0) == 0)
+                return false;
+        }
+        return false;
+    };
+    auto crashed = [](const std::vector<std::string> &log) {
+        for (const auto &l : log)
+            if (l.find("choque") != std::string::npos)
+                return true;
+        return false;
+    };
+    for (double dz : {-15.0, 20.0}) {
+        CAPTURE(dz);
+        // dz < 0: el cero Z está por debajo de la superficie (antes, el G0 a Z seguro bajaba
+        // dentro de la placa); dz > 0: por encima (antes, la búsqueda no llegaba)
+        sim::VirtualCnc m(realBoard());
+        m.setWorkOffset(11.5, 8.4, -50.05 + dz);
+        m.setMachinePosition(30, 30, -30);   // la sonda, unos 7 mm sobre la placa
+        m.setTool(sim::VirtualProbe::Ball3D, 1.0, 12.3 + 0.37);
+        calib::VirtualCncIO io(m);
+        auto ctx = context(io, probe);
+        const double surfaceWork = m.copperZ(30, 30) - m.wcoZ() + m.toolExtraLength();   // lo que marca la sonda al tocar
+        // Fiducial (centro con tres puntos)
+        double ex, ey;
+        m.boardToMachine(4, 4, ex, ey);
+        calib::HoleParams hp;
+        hp.x = ex - m.wcoX() + 0.2, hp.y = ey - m.wcoY() - 0.1;
+        hp.diameter = 3;
+        hp.towardX = 50 - 4, hp.towardY = 35 - 4;
+        const auto h = calib::probeHoleCenter(ctx, hp);
+        CHECK_MESSAGE(h.ok, firstMessage(h.diagnostics));
+        CHECK_FALSE(crashed(h.log));
+        CHECK(firstMoveIsGuardedDown(h.log));
+        CHECK(h.surfaceMeasured);
+        CHECK(std::fabs(h.surfaceZ - surfaceWork) < 0.1);   // junto al agujero (la placa está inclinada)
+        CHECK(std::hypot(h.cx - (ex - m.wcoX()), h.cy - (ey - m.wcoY())) < 0.02);
+        CHECK_FALSE(m.alarm());
+        // Mapa de alturas (sonda 3D: sin fijar el cero)
+        m.setMachinePosition(40, 35, -30);
+        calib::HeightMapParams p;
+        p.x0 = 10, p.y0 = 10, p.x1 = 70, p.y1 = 50, p.nx = 3, p.ny = 3;
+        p.setZeroAtReference = false;
+        const auto g = calib::probeHeightMap(ctx, p);
+        CHECK_MESSAGE(g.ok, firstMessage(g.diagnostics));
+        CHECK_FALSE(crashed(g.log));
+        CHECK(firstMoveIsGuardedDown(g.log));
+        CHECK(g.grid.at(1, 1) == doctest::Approx(m.copperZ(40 + 11.5, 30 + 8.4) - m.wcoZ() + m.toolExtraLength()).epsilon(0.003));
+    }
+    // Sonda demasiado alta (45 mm): se detiene tras bajar el máximo, sin otro movimiento
+    sim::VirtualCnc far(realBoard());
+    far.setWorkOffset(11.5, 8.4, -50.05 + 15);
+    far.setMachinePosition(30, 30, -5);
+    far.setTool(sim::VirtualProbe::Ball3D, 1.0, 0);
+    calib::VirtualCncIO io(far);
+    auto ctx = context(io, probe);
+    ctx.surfaceSearch = 40;
+    calib::HoleParams hp;
+    hp.x = 5, hp.y = 4, hp.diameter = 3;
+    const auto h = calib::probeHoleCenter(ctx, hp);
+    CHECK_FALSE(h.ok);
+    CHECK(firstMessage(h.diagnostics).find("sin tocar nada") != std::string::npos);
+    int moves = 0;
+    for (const auto &l : h.log)
+        moves += l.rfind("> G0", 0) == 0 || l.rfind("> G90 G0", 0) == 0 || l.rfind("> G38", 0) == 0;
+    CHECK(moves == 1);
+    CHECK(far.mz() == doctest::Approx(-45));
+}
+
+TEST_CASE("0.11.8: «Desactivar los que no están sobre el G-code»: L sobre una placa grande, cubierta y sin tocar los de keepOff")
+{
+    calib::GridSpec g;
+    g.x0 = 0, g.y0 = 0, g.x1 = 300, g.y1 = 200, g.nx = 16, g.ny = 11;   // cada 20 mm
+    const std::vector<calib::CutSegment> L = {{30, 30, 270, 30, 1.6}, {30, 30, 30, 170, 1.6}, {275, 35, 285, 47, 1.6}};
+    std::vector<char> mask;
+    const auto r = calib::keepPointsNearCuts(g, mask, L, 20);
+    REQUIRE(mask.size() == 16u * 11u);
+    CHECK(r.uncovered.empty());
+    CHECK(r.deactivated > 100);
+    auto at = [&](int i, int j) { return mask[static_cast<size_t>(j) * 16 + i]; };
+    CHECK(at(10, 7) == 0);   // (200, 140): lejos de la L
+    CHECK(at(15, 10) == 0);
+    CHECK(at(5, 1) == 1);    // (100, 20): junto al tramo horizontal
+    CHECK(at(1, 5) == 1);    // (20, 100): junto al vertical
+    // Todo lo que corta queda dentro de la triangulación de los activos
+    calib::HeightGrid h;
+    h.nx = 16, h.ny = 11, h.x0 = 0, h.y0 = 0, h.dx = 20, h.dy = 20;
+    h.z.assign(mask.size(), 0.0);
+    h.valid.assign(mask.size(), 1);
+    h.active = mask;
+    h.prepareScattered();
+    for (const auto &s : L)
+        for (int k = 0; k <= 20; ++k)
+            CHECK(h.inMeasured(s.ax + (s.bx - s.ax) * k / 20, s.ay + (s.by - s.ay) * k / 20));
+    CHECK(calib::heightSelectionProblem(g, mask).empty());
+    // Con un margen pequeño, la cobertura obliga a encender esquinas de celda
+    std::vector<char> m2;
+    const auto r2 = calib::keepPointsNearCuts(g, m2, L, 0.5);
+    CHECK(r2.uncovered.empty());
+    CHECK(r2.reactivated > 0);
+    // Los de keepOff (apagados por caer en un corte) no se vuelven a encender
+    std::vector<char> m3(16 * 11, 1), keep(16 * 11, 0);
+    m3[static_cast<size_t>(1) * 16 + 1] = 0, keep[static_cast<size_t>(1) * 16 + 1] = 1;   // (20, 20)
+    const auto r3 = calib::keepPointsNearCuts(g, m3, L, 0.5, keep);
+    CHECK(m3[static_cast<size_t>(1) * 16 + 1] == 0);
+    CHECK(r3.uncovered.empty());
+    // Un corte fuera de la rejilla no se puede cubrir: se informa
+    std::vector<char> m4;
+    const auto r4 = calib::keepPointsNearCuts(g, m4, {{310, 10, 320, 10, 1}}, 20);
+    CHECK_FALSE(r4.uncovered.empty());
 }

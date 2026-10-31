@@ -728,4 +728,54 @@ std::string fiducialDrillProgram(const std::vector<geo::Point> &centers, double 
     return o2.str();
 }
 
+namespace {
+/// Solo la alineación de una sección (no su rectángulo ni si está cortada).
+void copyAlignment(const Section &from, Section &to)
+{
+    to.fiducials = from.fiducials;
+    to.fit = from.fit;
+    to.fitSource = from.fitSource;
+    to.wcoX = from.wcoX, to.wcoY = from.wcoY, to.wcoKnown = from.wcoKnown;
+}
+
+bool sameFit(const RigidFit &a, const RigidFit &b)
+{
+    return a.ok == b.ok && std::fabs(a.t.angleRad - b.t.angleRad) < 1e-12 && std::fabs(a.t.tx - b.t.tx) < 1e-9
+           && std::fabs(a.t.ty - b.t.ty) < 1e-9;
+}
+} // namespace
+
+bool assignLastMeasurement(SectionPlan &plan, int target, std::string *why)
+{
+    auto no = [&](const std::string &m) {
+        if (why)
+            *why = m;
+        return false;
+    };
+    const int n = static_cast<int>(plan.sections.size());
+    const int from = plan.lastFitSection;
+    if (!plan.lastFit.ok || from < 0 || from >= n)
+        return no("No hay ninguna medición de fiduciales que asignar");
+    if (target < 0 || target >= n)
+        return no("Elija la sección a la que asignar la medición");
+    if (target == from)
+        return no("La medición ya es de la sección " + std::to_string(target + 1));
+    Section measured;
+    measured.fiducials = plan.lastFiducials;
+    measured.fit = plan.lastFit;
+    measured.fitSource = "fiduciales";
+    measured.wcoX = plan.lastWcoX, measured.wcoY = plan.lastWcoY, measured.wcoKnown = plan.lastWcoKnown;
+    Section &src = plan.sections[static_cast<size_t>(from)];
+    Section &dst = plan.sections[static_cast<size_t>(target)];
+    const Section dstBefore = dst;
+    // La de origen vuelve a como estaba (si todavía tiene esta medición)
+    if (sameFit(src.fit, plan.lastFit))
+        copyAlignment(plan.lastFitPrevious, src);
+    copyAlignment(measured, dst);
+    plan.lastFitPrevious = dstBefore;
+    plan.lastFitSection = target;
+    plan.lastFitSource = "fiduciales de la sección " + std::to_string(target + 1);
+    return true;
+}
+
 } // namespace adza::calib

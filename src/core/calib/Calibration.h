@@ -139,6 +139,28 @@ struct GridSpec {
     double py(int j) const { return ny > 1 ? y0 + (y1 - y0) * j / (ny - 1) : y0; }
 };
 
+/// Tramo de corte del G-code (trabajo) con el radio de su herramienta.
+struct CutSegment {
+    double ax = 0, ay = 0, bx = 0, by = 0, r = 0;
+};
+/// Distancia de (x, y) al tramo menos nada (al eje del tramo).
+double distanceToSegment(const CutSegment &s, double x, double y);
+
+struct NearCutsResult {
+    int deactivated = 0;              ///< puntos activos apagados por estar lejos de los cortes
+    int reactivated = 0;              ///< vueltos a encender para cubrir extremos de cortes
+    std::vector<geo::Point> uncovered;   ///< extremos de cortes que siguen sin cubrir (fuera de la rejilla)
+};
+/// «Desactivar los que no están sobre el G-code»: apaga los puntos activos de la rejilla a más
+/// de r + `margin` de cualquier tramo de corte. Después comprueba que todos los extremos de los
+/// tramos quedan dentro de la envolvente (triangulación) de los activos y, si alguno no, enciende
+/// las esquinas de su celda (lo mínimo que lo cubre) o, si no se puede, el punto apagado más
+/// cercano. Nunca enciende los de `keepOff` (1 = debe seguir apagado, p. ej. los desactivados por
+/// caer en un corte; vacío = ninguno). Los extremos que no se pueden cubrir (fuera de la rejilla)
+/// quedan en `uncovered`. `mask` vacío = todos activos.
+NearCutsResult keepPointsNearCuts(const GridSpec &g, std::vector<char> &mask, const std::vector<CutSegment> &cuts,
+                                  double margin, const std::vector<char> &keepOff = {});
+
 /// Motivo por el que no se puede medir el mapa con estos puntos activos (vacío = se puede):
 /// hacen falta al menos 3 activos y no alineados (un plano). `active` vacío = todos.
 std::string heightSelectionProblem(const GridSpec &g, const std::vector<char> &active);
@@ -382,6 +404,13 @@ struct SectionPlan {
     std::string lastFitSource;
     double lastWcoX = 0, lastWcoY = 0;
     bool lastWcoKnown = false;
+    /// Última medición de fiduciales: la sección en la que se guardó (−1 = ninguna, p. ej. si la
+    /// última alineación es la de 1a), sus medidas y cómo estaba esa sección antes de medirla.
+    /// Sirve para pasarla a otra sección si se midió con la equivocada elegida (las medidas son
+    /// de la placa: valen para cualquier sección en esa colocación) sin perder nada.
+    int lastFitSection = -1;
+    std::vector<FiducialMeasurement> lastFiducials;
+    Section lastFitPrevious;
     std::string firstEdgesDate;
     bool fiducialsDrilled = false;
 };

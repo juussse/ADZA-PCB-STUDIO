@@ -360,6 +360,132 @@ bool HeightGrid::nearestMeasured(double x, double y, double &qx, double &qy, dou
     return best < 1e-18;
 }
 
+double distanceToSegment(const CutSegment &s, double x, double y)
+{
+    const double vx = s.bx - s.ax, vy = s.by - s.ay, L2 = vx * vx + vy * vy;
+    const double t = L2 > 0 ? std::clamp(((x - s.ax) * vx + (y - s.ay) * vy) / L2, 0.0, 1.0) : 0.0;
+    return std::hypot(x - (s.ax + vx * t), y - (s.ay + vy * t));
+}
+
+NearCutsResult keepPointsNearCuts(const GridSpec &g, std::vector<char> &mask, const std::vector<CutSegment> &cuts,
+                                  double margin, const std::vector<char> &keepOff)
+{
+    NearCutsResult r;
+    const size_t n = static_cast<size_t>(std::max(0, g.nx)) * std::max(0, g.ny);
+    if (mask.size() != n)
+        mask.assign(n, 1);
+    if (cuts.empty() || g.nx < 2 || g.ny < 2)
+        return r;
+    auto allowed = [&](size_t k) { return keepOff.size() != n || !keepOff[k]; };
+    // 1) Lejos de todos los tramos: fuera
+    const std::vector<char> start = mask;
+    for (int j = 0; j < g.ny; ++j)
+        for (int i = 0; i < g.nx; ++i) {
+            const size_t k = static_cast<size_t>(j) * g.nx + i;
+            if (!mask[k])
+                continue;
+            const double x = g.px(i), y = g.py(j);
+            bool near = false;
+            for (const auto &sg : cuts) {
+                const double m = sg.r + margin;
+                if (x < std::min(sg.ax, sg.bx) - m || x > std::max(sg.ax, sg.bx) + m || y < std::min(sg.ay, sg.by) - m
+                    || y > std::max(sg.ay, sg.by) + m)
+                    continue;
+                if (distanceToSegment(sg, x, y) <= m) {
+                    near = true;
+                    break;
+                }
+            }
+            if (!near)
+                mask[k] = 0;
+        }
+    // 2) Todos los extremos de los cortes dentro de lo medido (la triangulación de los activos)
+    const double dx = (g.x1 - g.x0) / (g.nx - 1), dy = (g.y1 - g.y0) / (g.ny - 1);
+    std::vector<geo::Point> ends;
+    for (const auto &sg : cuts) {
+        ends.push_back(geo::Point(sg.ax, sg.ay));
+        ends.push_back(geo::Point(sg.bx, sg.by));
+    }
+    std::sort(ends.begin(), ends.end(), [](const geo::Point &p, const geo::Point &q) { return p.x < q.x || (p.x == q.x && p.y < q.y); });
+    ends.erase(std::unique(ends.begin(), ends.end(),
+                           [](const geo::Point &p, const geo::Point &q) { return std::hypot(p.x - q.x, p.y - q.y) < 1e-6; }),
+               ends.end());
+    auto gridOf = [&] {
+        HeightGrid hg;
+        hg.nx = g.nx, hg.ny = g.ny, hg.x0 = g.x0, hg.y0 = g.y0, hg.dx = dx, hg.dy = dy;
+        hg.z.assign(n, 0.0);
+        hg.valid.assign(n, 1);
+        hg.active = mask;
+        if (hg.scattered())
+            hg.prepareScattered();
+        return hg;
+    };
+    // Con menos de tres activos (o en línea) no hay triangulación: nada está cubierto
+    auto meshOk = [&] { return heightSelectionProblem(g, mask).empty(); };
+    auto inGrid = [&](const geo::Point &p) {
+        return p.x >= g.x0 - 1e-9 && p.y >= g.y0 - 1e-9 && p.x <= g.x1 + 1e-9 && p.y <= g.y1 + 1e-9;
+    };
+    for (int pass = 0; pass < 64; ++pass) {
+        const HeightGrid hg = gridOf();
+        const bool okMesh = meshOk();
+        int turned = 0;
+        r.uncovered.clear();
+        for (const auto &p : ends) {
+            if (!inGrid(p)) {
+                r.uncovered.push_back(p);   // fuera de la rejilla: no hay puntos que lo cubran
+                continue;
+            }
+            if (okMesh && hg.inMeasured(p.x, p.y))
+                continue;
+            // Las esquinas de su celda (las permitidas); si ya estaban todas, el apagado más cercano
+            const int i0 = std::clamp(static_cast<int>(std::floor((p.x - g.x0) / dx)), 0, g.nx - 2);
+            const int j0 = std::clamp(static_cast<int>(std::floor((p.y - g.y0) / dy)), 0, g.ny - 2);
+            bool any = false;
+            for (int bb = 0; bb < 2; ++bb)
+                for (int aa = 0; aa < 2; ++aa) {
+                    const size_t k = static_cast<size_t>(j0 + bb) * g.nx + i0 + aa;
+                    if (!mask[k] && allowed(k)) {
+                        mask[k] = 1;
+                        ++turned;
+                        any = true;
+                    }
+                }
+            if (!any) {
+                double best = 1e300;
+                size_t bk = n;
+                for (size_t k = 0; k < n; ++k)
+                    if (!mask[k] && allowed(k)) {
+                        const double d = std::hypot(g.px(static_cast<int>(k % g.nx)) - p.x, g.py(static_cast<int>(k / g.nx)) - p.y);
+                        if (d < best)
+                            best = d, bk = k;
+                    }
+                if (bk < n) {
+                    mask[bk] = 1;
+                    ++turned;
+                    any = true;
+                }
+            }
+            if (!any)
+                r.uncovered.push_back(p);
+        }
+        r.reactivated += turned;
+        if (turned == 0)
+            break;
+    }
+    {
+        // Lo que sigue sin cubrir, con la triangulación final
+        const HeightGrid hg = gridOf();
+        std::vector<geo::Point> still;
+        for (const auto &p : ends)
+            if (!inGrid(p) || !meshOk() || !hg.inMeasured(p.x, p.y))
+                still.push_back(p);
+        r.uncovered = still;
+    }
+    for (size_t k = 0; k < n; ++k)
+        r.deactivated += start[k] && !mask[k];
+    return r;
+}
+
 bool HeightGrid::inMeasured(double x, double y) const
 {
     double qx, qy, qz;

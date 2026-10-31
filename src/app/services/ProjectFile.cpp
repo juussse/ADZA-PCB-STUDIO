@@ -325,7 +325,15 @@ QJsonObject sectionsToJson(const calib::SectionPlan &p)
                        {"firstWco", QJsonObject{{"x", p.firstWcoX}, {"y", p.firstWcoY}, {"known", p.firstWcoKnown}}},
                        {"lastFit", fitToJson(p.lastFit)},
                        {"lastFitSource", QString::fromStdString(p.lastFitSource)},
-                       {"lastWco", QJsonObject{{"x", p.lastWcoX}, {"y", p.lastWcoY}, {"known", p.lastWcoKnown}}}};
+                       {"lastWco", QJsonObject{{"x", p.lastWcoX}, {"y", p.lastWcoY}, {"known", p.lastWcoKnown}}},
+                       {"lastFitSection", p.lastFitSection},
+                       {"lastFiducials", measurementsToJson(p.lastFiducials)},
+                       {"lastFitPrevious", QJsonObject{{"fiducials", measurementsToJson(p.lastFitPrevious.fiducials)},
+                                                       {"fit", fitToJson(p.lastFitPrevious.fit)},
+                                                       {"fitSource", QString::fromStdString(p.lastFitPrevious.fitSource)},
+                                                       {"wcoX", p.lastFitPrevious.wcoX},
+                                                       {"wcoY", p.lastFitPrevious.wcoY},
+                                                       {"wcoKnown", p.lastFitPrevious.wcoKnown}}}};
 }
 
 calib::SectionPlan sectionsFromJson(const QJsonObject &o, double boardW, double boardH)
@@ -381,6 +389,16 @@ calib::SectionPlan sectionsFromJson(const QJsonObject &o, double boardW, double 
         p.lastFit = fitFromJson(o.value("lastFit").toObject());
         p.lastFitSource = o.value("lastFitSource").toString().toStdString();
         p.lastWcoX = lw.value("x").toDouble(), p.lastWcoY = lw.value("y").toDouble(), p.lastWcoKnown = lw.value("known").toBool();
+        p.lastFitSection = o.value("lastFitSection").toInt(-1);
+        if (p.lastFitSection >= static_cast<int>(p.sections.size()))
+            p.lastFitSection = -1;
+        p.lastFiducials = measurementsFromJson(o.value("lastFiducials").toArray());
+        const QJsonObject pr = o.value("lastFitPrevious").toObject();
+        p.lastFitPrevious.fiducials = measurementsFromJson(pr.value("fiducials").toArray());
+        p.lastFitPrevious.fit = fitFromJson(pr.value("fit").toObject());
+        p.lastFitPrevious.fitSource = pr.value("fitSource").toString().toStdString();
+        p.lastFitPrevious.wcoX = pr.value("wcoX").toDouble(), p.lastFitPrevious.wcoY = pr.value("wcoY").toDouble();
+        p.lastFitPrevious.wcoKnown = pr.value("wcoKnown").toBool(false);
     }
     return p;
 }

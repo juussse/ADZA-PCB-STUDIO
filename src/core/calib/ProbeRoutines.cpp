@@ -29,12 +29,6 @@ std::string fmt(double v, int dec = 3)
     return s;
 }
 
-/// Altura inicial: la sonda 3D es más larga que la fresa (desfase del perfil).
-double startHeight(const RoutineContext &c)
-{
-    return c.startZ + std::max(0.0, c.probe.zOffset);
-}
-
 struct P3 {
     double x = 0, y = 0, z = 0;
 };
@@ -193,6 +187,39 @@ public:
         return rep.contact ? 1 : 0;
     }
 
+    /// Lo primero de cada rutina: sin suponer que el cero Z esté fijado, baja vigilando (G38.3)
+    /// desde donde dejó la sonda el operador hasta tocar algo, como mucho `surfaceSearch` mm.
+    /// Lo tocado puede ser la placa, el fondo de un agujero o la base junto a la placa: queda en
+    /// `z`, y la rutina sube después lo bastante para salvar la placa entera
+    /// (`liftOverBoard()`). Sin contacto se detiene sin moverse más.
+    bool findSurfaceHere(double &z)
+    {
+        if (!cmd("G21") || !cmd("G90"))
+            return false;
+        const double down = std::clamp(c_.surfaceSearch, 1.0, 200.0);
+        progress(0, "Buscando la superficie bajo la sonda");
+        const int g = guarded(0, 0, -down);
+        if (g < 0)
+            return false;
+        if (g == 0)
+            return fail("La sonda bajó " + fmt(down, 1) + " mm desde donde estaba sin tocar nada: déjela encima de la "
+                        "placa, a menos de esa distancia de la superficie, y vuelva a medir (el cero Z no se usa)");
+        z = pos_.z;
+        kxy_ = kz_ = true;
+        r_.surfaceMeasured = true;
+        r_.surfaceZ = z;
+        return true;
+    }
+    /// Altura sobre lo tocado al empezar que salva la placa aunque se tocara el fondo de un
+    /// agujero o la base junto a ella (espesor + 0,3 mm de taladrado en la base + `clearance`).
+    double liftOverBoard(double clearance) const { return std::max(0.0, c_.boardThickness) + 0.3 + std::max(1.0, clearance); }
+    /// Fija la superficie de referencia de la rutina (la medida de verdad, junto al punto).
+    void setSurface(double z)
+    {
+        r_.surfaceMeasured = true;
+        r_.surfaceZ = z;
+    }
+
     /// Posición tras la última orden (trabajo); se fija con un movimiento absoluto.
     const P3 &position() const { return pos_; }
 
@@ -291,19 +318,25 @@ HeightMapRun probeHeightMap(RoutineContext &ctx, const HeightMapParams &p)
     for (int k = 0; k < p.nx * p.ny; ++k)
         total += isOn(k);
 
+    // Sin suponer el cero Z: primero la superficie bajo la sonda, después el punto de referencia
+    double z1 = 0;
+    if (!P.findSurfaceHere(z1))
+        return r;
     P.progress(0, "Punto de referencia");
-    if (!P.cmd("G21") || !P.cmd("G90") || !P.moveZ(startHeight(ctx)) || !P.moveXY(g.refX, g.refY))
+    const double lift = P.liftOverBoard(p.clearance);
+    if (!P.moveZ(z1 + lift) || !P.moveXY(g.refX, g.refY))
         return r;
     P3 hit;
-    const int c0 = P.probe(0, 0, -1, startHeight(ctx) + ctx.probe.maxTravel, hit);
+    const int c0 = P.probe(0, 0, -1, lift + ctx.probe.maxTravel, hit);
     if (c0 < 0)
         return r;
     if (c0 == 0) {
         P.fail("La sonda no tocó la superficie en el punto de referencia (X " + fmt(g.refX, 2) + ", Y " + fmt(g.refY, 2)
-               + "): fije antes un cero Z aproximado (a menos de " + fmt(ctx.probe.maxTravel, 1) + " mm) y compruebe la pinza.");
+               + ") aunque la encontró al empezar: ¿la referencia está fuera de la placa? Compruebe la zona y la pinza.");
         return r;
     }
     double zref = hit.z;
+    P.setSurface(zref);
     if (p.setZeroAtReference && continuity) {
         // Ahora la sonda está 0,3 mm por encima del contacto
         if (!P.cmd(machine::grbl::setZ(P.position().z - hit.z)))
@@ -401,16 +434,23 @@ HoleRun probeHoleCenter(RoutineContext &ctx, const HoleParams &p)
     // 1) Superficie junto al agujero (la sonda 3D no tiene el cero de la fresa)
     P.progress(0, "Superficie junto al agujero");
     const double sx = p.x + tx * (p.diameter / 2 + rb + 1.5), sy = p.y + ty * (p.diameter / 2 + rb + 1.5);
-    if (!P.cmd("G21") || !P.cmd("G90") || !P.moveZ(startHeight(ctx)) || !P.moveXY(sx, sy))
+    // Sin suponer el cero Z: se baja vigilando desde donde está la sonda (quizá sobre el mismo
+    // agujero, y entonces toca la base), se sube lo que salva la placa y se va junto al agujero
+    double z1 = 0;
+    if (!P.findSurfaceHere(z1))
+        return r;
+    const double lift = P.liftOverBoard(p.clearance);
+    if (!P.moveZ(z1 + lift) || !P.moveXY(sx, sy))
         return r;
     P3 hit;
-    int c = P.probe(0, 0, -1, startHeight(ctx) + ctx.probe.maxTravel + 20, hit);
+    int c = P.probe(0, 0, -1, lift + ctx.probe.maxTravel, hit);
     if (c <= 0) {
         if (c == 0)
             P.fail("No se encontró la superficie junto al agujero");
         return r;
     }
     const double zs = hit.z, travel = zs + p.clearance;
+    P.setSurface(zs);
     if (!P.moveZ(travel) || !P.moveXY(p.x, p.y))
         return r;
     // 2) Bajar dentro del agujero. Si toca la superficie, no está encima: se
@@ -578,18 +618,24 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
                 P.point(static_cast<int>(k), PointState::Pending, plan[k].x, plan[k].y);
     }
 
+    // Sin suponer el cero Z: la superficie bajo la sonda primero; después se mide de verdad en
+    // el centro de la placa (lejos de las sujeciones)
+    double z1 = 0;
+    if (!P.findSurfaceHere(z1))
+        return r;
     P.progress(0, "Superficie de la placa");
-    // La superficie se mide en el centro de la placa (lejos de las sujeciones)
-    if (!P.cmd("G21") || !P.cmd("G90") || !P.moveZ(startHeight(ctx)) || !P.moveXY(x0 + W / 2, y0 + H / 2))
+    const double lift = P.liftOverBoard(s.clearance);
+    if (!P.moveZ(z1 + lift) || !P.moveXY(x0 + W / 2, y0 + H / 2))
         return r;
     P3 hit;
-    int c = P.probe(0, 0, -1, startHeight(ctx) + ctx.probe.maxTravel + 20, hit);
+    int c = P.probe(0, 0, -1, lift + ctx.probe.maxTravel, hit);
     if (c <= 0) {
         if (c == 0)
             P.fail("No se encontró la placa en su centro: revise la esquina y las medidas");
         return r;
     }
     const double zs = hit.z, travel = zs + s.clearance;
+    P.setSurface(zs);
     if (!P.moveZ(travel))
         return r;
 

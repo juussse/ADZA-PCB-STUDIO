@@ -118,9 +118,22 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         top->addWidget(sideLabel_);
         top->addWidget(new QLabel(QStringLiteral("Sonda:")));
         top->addWidget(probe_, 1);
+        // Las mediciones no suponen el cero Z: bajan vigilando desde donde está la sonda
+        top->addWidget(new QLabel(QStringLiteral("Bajada máx. para buscar la superficie:")));
+        surfSearch_ = spin(1, 100, 40, 1);
+        surfSearch_->setObjectName(QStringLiteral("busquedaSuperficie"));
+        surfSearch_->setSuffix(QStringLiteral(" mm"));
+        surfSearch_->setToolTip(QStringLiteral(
+            "Cada medición empieza bajando la sonda (G38.3, a la velocidad de búsqueda) desde donde está hasta tocar la "
+            "superficie, como mucho esta distancia; si no toca, se detiene. Las alturas de la medición (Z seguro, "
+            "profundidades) son relativas a esa superficie: el cero Z de trabajo no se usa."));
+        top->addWidget(surfSearch_);
         right->addLayout(top);
         machineInfo_ = note(QString());
         right->addWidget(machineInfo_);
+        surfaceInfo_ = note(QString());
+        surfaceInfo_->setObjectName(QStringLiteral("superficieMedida"));
+        right->addWidget(surfaceInfo_);
     }
     // --- Métodos -----------------------------------------------------------
     auto *tabs = new QTabWidget;
@@ -613,6 +626,17 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         connect(reuseFit_, &QPushButton::clicked, this, [this] { reuseLastAlignment(sectionChoice()); });
         v->addWidget(useEdges_);
         v->addWidget(reuseFit_);
+        // Medida con la sección equivocada elegida: pasarla a la elegida (con deshacer)
+        assignFit_ = new QPushButton;
+        assignFit_->setObjectName(QStringLiteral("asignarMedicion"));
+        assignFit_->setToolTip(QStringLiteral("Las medidas de los fiduciales son de la placa: valen para cualquier sección en esa "
+                                              "colocación. La sección en la que se guardó vuelve a como estaba."));
+        connect(assignFit_, &QPushButton::clicked, this, [this] { assignLastMeasurement(sectionChoice()); });
+        undoAssign_ = new QPushButton(QStringLiteral("Deshacer la asignación"));
+        undoAssign_->setObjectName(QStringLiteral("deshacerAsignacion"));
+        connect(undoAssign_, &QPushButton::clicked, this, [this] { undoAssignMeasurement(); });
+        v->addWidget(assignFit_);
+        v->addWidget(undoAssign_);
         auto *bCut = new QPushButton(QStringLiteral("2b. Cargar el corte de la sección"));
         bCut->setObjectName(QStringLiteral("cortarSeccion"));
         connect(bCut, &QPushButton::clicked, this, [this] { emit cutSectionRequested(sectionChoice()); });
@@ -654,6 +678,18 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         cuts->setObjectName(QStringLiteral("desactivarEnCortes"));
         cuts->setToolTip(QStringLiteral("Desactiva los puntos que caen sobre lo que corta el G-code de esta cara (con el "
                                         "radio de la herramienta y el de la sonda de margen). Solo al pulsarlo."));
+        auto *offCode = new QPushButton(QStringLiteral("Desactivar los que no están sobre el G-code"));
+        offCode->setObjectName(QStringLiteral("desactivarFueraGcode"));
+        offCode->setToolTip(QStringLiteral(
+            "Desactiva de una vez los puntos lejos de cualquier tramo de corte (fresa bajo Z0; el láser no cuenta), a "
+            "más del radio de la herramienta + el margen. Después comprueba que todos los cortes quedan dentro de la "
+            "zona medida y, si no, reactiva los puntos mínimos. Solo al pulsarlo; se deshace con Edición → Deshacer o "
+            "«Activar todos»."));
+        nearMargin_ = spin(0, 200, 0, 1);
+        nearMargin_->setObjectName(QStringLiteral("margenSobreGcode"));
+        nearMargin_->setSpecialValueText(QStringLiteral("1 espaciado"));
+        nearMargin_->setToolTip(QStringLiteral("Margen alrededor de los cortes (además del radio de la herramienta). «1 "
+                                               "espaciado» = la separación de la rejilla."));
         auto *all = new QPushButton(QStringLiteral("Activar todos"));
         all->setObjectName(QStringLiteral("activarTodos"));
         previewSend_ = new QPushButton(icons::icon(QStringLiteral("send"), Qt::white), QStringLiteral("Enviar"));
@@ -669,11 +705,17 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         row2->addWidget(cuts);
         row2->addWidget(all);
         row2->addStretch();
+        auto *row3 = new QHBoxLayout;
+        row3->addWidget(offCode);
+        row3->addWidget(new QLabel(QStringLiteral("margen:")));
+        row3->addWidget(nearMargin_);
+        row3->addStretch();
         pv->addWidget(previewTitle_);
         pv->addWidget(previewCount_);
         pv->addWidget(previewWhy_);
         pv->addWidget(hint);
         pv->addLayout(row2);
+        pv->addLayout(row3);
         pv->addLayout(row);
         connect(previewSend_, &QPushButton::clicked, this, [this] { sendPreview(); });
         connect(cancel, &QPushButton::clicked, this, &CalibrationPage::cancelPreview);
@@ -682,6 +724,7 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
             result_->setText(n ? QStringLiteral("Desactivados %1 puntos que caen en cortes del G-code.").arg(n)
                                : QStringLiteral("Ningún punto activo cae en los cortes del G-code de esta cara."));
         });
+        connect(offCode, &QPushButton::clicked, this, [this] { deactivatePointsOffCode(); });
         connect(all, &QPushButton::clicked, this, [this] {
             setMask(preview_, std::vector<char>(previewPoints().size(), 1));
         });
@@ -1563,21 +1606,33 @@ void CalibrationPage::selectProbe(int index)
 void CalibrationPage::onWorkAreaChanged()
 {
     const auto b = model_->workBoard();
+    // Solo si cambió de verdad el tamaño (no al deshacer otra cosa): si no, la zona del mapa y
+    // sus puntos que eligió el operador se perderían
+    const bool resized = std::fabs(b.stockWidth - lastBoardW_) > 1e-9 || std::fabs(b.stockHeight - lastBoardH_) > 1e-9
+                         || std::fabs(b.thickness - lastBoardT_) > 1e-9;
+    lastBoardW_ = b.stockWidth, lastBoardH_ = b.stockHeight, lastBoardT_ = b.thickness;
+    // El tipo de material (y el modo) cambian la placa simulada: conduce o no
+    const int kind = model_->isStandardMode() ? static_cast<int>(model_->material().type) : -1;
+    const bool otherMaterial = kind != lastMaterialKind_;
+    lastMaterialKind_ = kind;
     if (refCentered_)
         setReferenceCenter();
-    eW_->setValue(b.stockWidth);
-    eH_->setValue(b.stockHeight);
-    hcx_->setValue(b.stockWidth / 2);
-    hcy_->setValue(b.stockHeight / 2);
-    hw_->setValue(std::max(1.0, b.stockWidth - 12));
-    hh_->setValue(std::max(1.0, b.stockHeight - 12));
-    hnx_->setValue(std::clamp(static_cast<int>(std::round(b.stockWidth / 15)) + 1, 2, 12));
-    hny_->setValue(std::clamp(static_cast<int>(std::round(b.stockHeight / 15)) + 1, 2, 12));
+    if (resized) {
+        eW_->setValue(b.stockWidth);
+        eH_->setValue(b.stockHeight);
+        hcx_->setValue(b.stockWidth / 2);
+        hcy_->setValue(b.stockHeight / 2);
+        hw_->setValue(std::max(1.0, b.stockWidth - 12));
+        hh_->setValue(std::max(1.0, b.stockHeight - 12));
+        hnx_->setValue(std::clamp(static_cast<int>(std::round(b.stockWidth / 15)) + 1, 2, 12));
+        hny_->setValue(std::clamp(static_cast<int>(std::round(b.stockHeight / 15)) + 1, 2, 12));
+    }
     syncProbes();   // el tipo de material decide qué sondas sirven
     if (autoSide_ && sequenceSide() != sideValue_)
         sideValue_ = sequenceSide();   // al cambiar de modo, la cara también puede cambiar
     updateSideLabel();
-    resetSimulatedBoard();
+    if (resized || otherMaterial)
+        resetSimulatedBoard();
     refresh();
 }
 
@@ -1733,7 +1788,7 @@ calib::RoutineContext CalibrationPage::context()
     calib::RoutineContext c;
     c.probe = probe() ? *probe() : machine::defaultContinuityProbe();
     c.boardThickness = model_->workBoard().thickness;
-    c.startZ = std::max(5.0, machine_.safeZ);
+    c.surfaceSearch = surfSearch_ ? surfSearch_->value() : 40.0;
     beginTrace();
     c.point = [this](int index, calib::PointState st, double x, double y) {
         if (index < 0)
@@ -2021,16 +2076,11 @@ bool CalibrationPage::previewClick(const QPointF &pos, bool activate, const Scre
     return true;
 }
 
-int CalibrationPage::deactivatePointsInCuts()
+std::vector<calib::CutSegment> CalibrationPage::cutSegmentsOfSide()
 {
-    if (preview_ == PreviewKind::None)
-        return 0;
     machine_ = machineFn_();
     // Lo que corta el G-code de esta cara (trabajo), con el radio de su herramienta
-    struct Seg {
-        double ax, ay, bx, by, r;
-    };
-    std::vector<Seg> segs;
+    std::vector<calib::CutSegment> segs;
     const auto post = buildGcode(*model_, machine_, QStringLiteral("calibracion"));
     for (const auto &f : post.files) {
         if (!model_->isStandardMode() && f.side != side())
@@ -2045,9 +2095,65 @@ int CalibrationPage::deactivatePointsInCuts()
             for (const auto &tl : f.toolsByLine)
                 if (tl.first <= mv.line)
                     d = tl.second.diameter;
-            segs.push_back(Seg{mv.from.x, mv.from.y, mv.to.x, mv.to.y, d / 2});
+            segs.push_back(calib::CutSegment{mv.from.x, mv.from.y, mv.to.x, mv.to.y, d / 2});
         }
     }
+    return segs;
+}
+
+int CalibrationPage::deactivatePointsOffCode()
+{
+    if (preview_ != PreviewKind::HeightMap)
+        return 0;
+    const auto segs = cutSegmentsOfSide();
+    if (segs.empty()) {
+        result_->setText(QStringLiteral("No hay cortes con fresa en el G-code de esta cara: no se desactiva nada."));
+        return 0;
+    }
+    const calib::GridSpec g = heightMapGrid();
+    const double spacing = std::max(g.nx > 1 ? (g.x1 - g.x0) / (g.nx - 1) : 0.0, g.ny > 1 ? (g.y1 - g.y0) / (g.ny - 1) : 0.0);
+    const double margin = nearMargin_ && nearMargin_->value() > 0 ? nearMargin_->value() : spacing;
+    auto mask = previewMask();
+    const auto before = mask;
+    // Los que están apagados por caer en un corte siguen apagados (compatible con «Desactivar los
+    // que caen en cortes»)
+    const auto *pr = probe();
+    const double probeR = pr ? std::max(0.0, pr->tipDiameter / 2) : 0.0;
+    std::vector<char> keepOff(mask.size(), 0);
+    for (int j = 0; j < g.ny; ++j)
+        for (int i = 0; i < g.nx; ++i) {
+            const size_t k = static_cast<size_t>(j) * g.nx + i;
+            if (k >= mask.size() || mask[k])
+                continue;
+            for (const auto &s : segs)
+                if (calib::distanceToSegment(s, g.px(i), g.py(j)) < s.r + probeR) {
+                    keepOff[k] = 1;
+                    break;
+                }
+        }
+    const auto r = calib::keepPointsNearCuts(g, mask, segs, margin, keepOff);
+    if (mask != before)
+        setMask(preview_, mask);   // con deshacer (Edición → Deshacer) y se guarda con el proyecto
+    QString text = QStringLiteral("Desactivados %1 puntos lejos de los cortes del G-code (margen %2 mm + radio de la "
+                                  "herramienta).")
+                       .arg(r.deactivated)
+                       .arg(num(margin, 1));
+    if (r.reactivated)
+        text += QStringLiteral(" Activados %1 para que todos los cortes queden dentro de lo medido.").arg(r.reactivated);
+    if (!r.uncovered.empty())
+        text += QStringLiteral(" <span style='color:#b9770e'>%1 extremos de cortes quedan fuera de la rejilla (X %2, Y %3…): "
+                               "amplíe la zona del mapa.</span>")
+                    .arg(r.uncovered.size())
+                    .arg(num(r.uncovered.front().x), num(r.uncovered.front().y));
+    result_->setText(text);
+    return r.deactivated;
+}
+
+int CalibrationPage::deactivatePointsInCuts()
+{
+    if (preview_ == PreviewKind::None)
+        return 0;
+    const auto segs = cutSegmentsOfSide();
     const auto *pr = probe();
     const double probeR = pr ? std::max(0.0, pr->tipDiameter / 2) : 0.0;
     const auto pts = previewPoints();
@@ -2165,13 +2271,51 @@ void CalibrationPage::jog(double dx, double dy, double dz)
 
 void CalibrationPage::goTo(double x, double y)
 {
+    // Solo sube (nunca baja): sobre la última superficie medida si se conoce y, si no, a la altura
+    // segura sobre el cero Z
     const QVector3D p = link_->workPosition();
-    const double safe = std::max(machine_.safeZ, 3.0) + (probe() && probe()->type == machine::ProbeType::Mechanical3D
-                                                             ? std::max(0.0, probe()->zOffset)
-                                                             : 0.0);
+    double safe = std::max(machine_.safeZ, 3.0) + (probe() && probe()->type == machine::ProbeType::Mechanical3D
+                                                       ? std::max(0.0, probe()->zOffset)
+                                                       : 0.0);
+    if (surfaceKnown_)
+        safe = std::max(safe, surfaceWorkZ() + std::max(machine_.safeZ, 3.0));
     if (p.z() < safe && !send("G90 G0 Z" + gcode::formatNumber(safe, 3)))
         return;
     send("G90 G0 X" + gcode::formatNumber(x, 4) + " Y" + gcode::formatNumber(y, 4));
+}
+
+void CalibrationPage::noteSurface(const calib::RoutineResult &r)
+{
+    if (!r.surfaceMeasured || !surfaceInfo_)
+        return;
+    // En coordenadas de máquina: sigue valiendo aunque después se cambie el cero Z
+    surfaceKnown_ = true;
+    surfaceMachineZ_ = r.surfaceZ + link_->workOffset().z();
+    surfaceInfo_->setText(
+        QStringLiteral("Z de superficie medida: <b>%1 mm</b> (trabajo, %2): es la referencia de la medición; el cero Z no "
+                       "se usa.%3")
+            .arg(num(r.surfaceZ), now())
+            .arg(std::fabs(r.surfaceZ) > 1.0
+                     ? QStringLiteral(" <span style='color:#b9770e'>El cero Z de trabajo está a %1 mm de la superficie: "
+                                      "fíjelo con la herramienta antes de cortar.</span>")
+                           .arg(num(std::fabs(r.surfaceZ)))
+                     : QString()));
+}
+
+double CalibrationPage::surfaceWorkZ() const
+{
+    return surfaceMachineZ_ - link_->workOffset().z();
+}
+
+bool CalibrationPage::liftAboveSurface()
+{
+    // Nunca baja: sin superficie medida, la sonda se queda a su altura
+    if (!surfaceKnown_)
+        return true;
+    const double z = surfaceWorkZ() + std::max(machine_.safeZ, 3.0);
+    if (z <= link_->workPosition().z() + 1e-3)
+        return true;
+    return send("G90 G0 Z" + gcode::formatNumber(z, 3));
 }
 
 void CalibrationPage::setXYZeroHere()
@@ -2257,14 +2401,14 @@ bool CalibrationPage::confirmStart(const QString &what, bool needs3D)
     return popup::question(
         this, what,
         QStringLiteral("Antes de empezar:\n• La zona de trabajo está despejada y %4 bien sujeta.\n"
-                       "• Está montada «%1»%2.\n• El cero Z aproximado está fijado (la máquina baja como mucho %3 mm "
-                       "para buscar la superficie).\n• El paro de emergencia está a mi alcance.\n\n¿Empezar?")
+                       "• Está montada «%1»%2.\n• La sonda está encima de %4, a menos de %3 mm de la superficie: la máquina "
+                       "empieza bajando desde ahí, vigilando, hasta tocarla (el cero Z no se usa).\n• El paro de emergencia está a mi alcance.\n\n¿Empezar?")
             .arg(QString::fromStdString(p->name))
             .arg(p->type == machine::ProbeType::Continuity
                      ? (model_->isStandardMode() ? QStringLiteral(" y la pinza conectada al material")
                                                  : QStringLiteral(" y la pinza conectada al cobre"))
                      : QString())
-            .arg(num(context().startZ + p->maxTravel, 1))
+            .arg(num(surfSearch_ ? surfSearch_->value() : 40.0, 1))
             .arg(model_->isStandardMode() ? QStringLiteral("el material") : QStringLiteral("la placa")),
         true);
 }
@@ -2389,6 +2533,7 @@ bool CalibrationPage::measureHeightMap()
     ctx.io = &io;
     const auto run = runWithProgress<calib::HeightMapRun>(this, QStringLiteral("Midiendo el mapa de alturas"), ctx,
                                                           [&](calib::RoutineContext &c) { return calib::probeHeightMap(c, p); });
+    noteSurface(run);
     if (run.ok) {
         auto sc = sideData();
         sc.heightMap = run.grid;
@@ -2574,6 +2719,7 @@ bool CalibrationPage::probeFiducial(int index)
     ctx.io = &io;
     const auto run = runWithProgress<calib::HoleRun>(this, QStringLiteral("Midiendo el fiducial %1").arg(index + 1), ctx,
                                                      [&](calib::RoutineContext &c) { return calib::probeHoleCenter(c, hp); });
+    noteSurface(run);
     if (run.ok) {
         sc.fiducials[static_cast<size_t>(index)] = {true, run.cx, run.cy, true, run.diameter};
         updateFit(sc);
@@ -2646,6 +2792,7 @@ bool CalibrationPage::measureEdges()
     ctx.io = &io;
     const auto run = runWithProgress<calib::EdgeRun>(this, QStringLiteral("Midiendo los bordes"), ctx,
                                                      [&](calib::RoutineContext &c) { return calib::probeEdges(c, s); });
+    noteSurface(run);
     if (run.ok) {
         auto sc = sideData();
         sc.edges = run.edges;
@@ -2951,6 +3098,16 @@ void CalibrationPage::refreshSectionsTab()
         flTo_->setSpecialValueText(QStringLiteral("alcance (%1)").arg(num(s.height, 0)));
     }
     updating_ = wasUpdating;
+    if (assignFit_) {
+        const int k = sectionChoice();
+        const bool can = canAssignLastMeasurement(k);
+        assignFit_->setVisible(can);
+        if (can)
+            assignFit_->setText(QStringLiteral("Asignar la última medición (fiduciales de la sección %1) a la sección %2")
+                                    .arg(plan.lastFitSection + 1)
+                                    .arg(k + 1));
+        undoAssign_->setVisible(assignUndo_.has_value());
+    }
     if (useEdges_) {
         useEdges_->setEnabled(plan.enabled && plan.firstEdges.measured);
         reuseFit_->setEnabled(plan.enabled && plan.lastFit.ok);
@@ -2975,8 +3132,14 @@ void CalibrationPage::refreshSectionsTab()
         return;
     }
     const auto &s = plan.sections[static_cast<size_t>(k)];
+    const QString elsewhere =
+        canAssignLastMeasurement(k)
+            ? QStringLiteral("<br>La última medición de los fiduciales está guardada en la <b>sección %1</b>: si la hizo con "
+                             "la sección equivocada elegida, pulse «Asignar la última medición…».")
+                  .arg(plan.lastFitSection + 1)
+            : QString();
     if (!s.fit.ok) {
-        secFit_->setText(QStringLiteral("Sección %1: fiduciales sin medir en esta colocación.").arg(k + 1));
+        secFit_->setText(QStringLiteral("Sección %1: fiduciales sin medir en esta colocación.%2").arg(k + 1).arg(elsewhere));
         return;
     }
     secFit_->setText(QStringLiteral("Sección %1 (alineación: <b>%8</b>): giro <b>%2°</b>, desplazamiento X %3, Y %4 mm; "
@@ -2987,7 +3150,8 @@ void CalibrationPage::refreshSectionsTab()
                          .arg(num(s.fit.maxResidual))
                          .arg(s.fit.maxResidual > 0.05 ? QStringLiteral("</b> (más de 0,05: revise la placa y la sonda)</span>")
                                                        : QString())
-                         .arg(QString::fromStdString(s.fitSource.empty() ? std::string("fiduciales") : s.fitSource)));
+                         .arg(QString::fromStdString(s.fitSource.empty() ? std::string("fiduciales") : s.fitSource))
+                     + elsewhere);
 }
 
 void CalibrationPage::placeSimulatedSection(int k)
@@ -3015,7 +3179,7 @@ void CalibrationPage::placeSimulatedSection(int k)
         ox = sec.x0, oy = sec.y0, sw = sec.w, sh = sec.h;
     }
     const double wx = std::max(2.0, (machine_.travelX - sw) / 2), wy = std::max(2.0, (machine_.travelY - sh) / 2);
-    const double wz = -50 + 0.04;
+    const double wz = -50 + 0.04 + simZeroError_;
     const double angle = k < 0 ? 0.5 : 0.3 - 0.15 * k;
     const double ex = k < 0 ? 0.6 : 0.7 - 0.3 * k, ey = k < 0 ? -0.45 : -0.5 + 0.25 * k;
     const double a = angle * 3.14159265358979323846 / 180;
@@ -3025,7 +3189,7 @@ void CalibrationPage::placeSimulatedSection(int k)
     w.surfaceZ = -50;
     sim_->setWorld(w);
     sim_->cnc().setWorkOffset(wx, wy, wz);
-    sim_->cnc().setMachinePosition(wx + 5, wy + 5, wz + 10);
+    sim_->cnc().setMachinePosition(wx + 5, wy + 5, -50 + 10.04);   // 10 mm sobre la superficie
     sim_->cnc().clearAlarm();
     emit sim_->positionChanged();
 }
@@ -3054,6 +3218,7 @@ bool CalibrationPage::measureFirstEdges()
     ctx.io = &io;
     const auto run = runWithProgress<calib::EdgeRun>(this, QStringLiteral("Bordes inferior e izquierdo"), ctx,
                                                      [&](calib::RoutineContext &c) { return calib::probeEdges(c, s); });
+    noteSurface(run);
     if (run.ok) {
         plan = model_->sectionPlan();
         plan.firstEdges = run.edges;
@@ -3064,6 +3229,7 @@ bool CalibrationPage::measureFirstEdges()
         plan.lastFit.ok = true;
         plan.lastFit.t = run.edges.t;
         plan.lastFitSource = "bordes 1a";
+        plan.lastFitSection = -1;
         plan.lastWcoX = plan.firstWcoX, plan.lastWcoY = plan.firstWcoY, plan.lastWcoKnown = plan.firstWcoKnown;
         model_->setSectionPlan(plan);
     }
@@ -3118,6 +3284,8 @@ bool CalibrationPage::measureSectionFiducials(int k, int fromFiducial)
                             QStringLiteral("Los fiduciales no constan como taladrados. ¿Están ya hechos en la placa?"), false))
         return false;
     setSectionChoice(k);   // la que se mide queda elegida (su ajuste se ve debajo)
+    if (!confirmReplaceAlignment(k))
+        return false;
     if (!confirmStart(QStringLiteral("Fiduciales de la sección %1").arg(k + 1), true))
         return false;
     const bool fromHere = fromFiducial >= 0 && fromFiducial < 3;
@@ -3166,6 +3334,7 @@ bool CalibrationPage::measureSectionFiducials(int k, int fromFiducial)
         const auto run = runWithProgress<calib::HoleRun>(
             this, QStringLiteral("Sección %1: fiducial %2 de 3").arg(k + 1).arg(i + 1), ctx,
             [&](calib::RoutineContext &c) { return calib::probeHoleCenter(c, hp); });
+        noteSurface(run);
         all.log.insert(all.log.end(), run.log.begin(), run.log.end());
         all.diagnostics.insert(all.diagnostics.end(), run.diagnostics.begin(), run.diagnostics.end());
         if (!run.ok) {
@@ -3181,11 +3350,6 @@ bool CalibrationPage::measureSectionFiducials(int k, int fromFiducial)
 }
 
 // --- Medición guiada de los fiduciales de una sección ----------------------------------
-double CalibrationPage::safeTravelZ() const
-{
-    return std::max(machine_.safeZ, 3.0)
-           + (probe() && probe()->type == machine::ProbeType::Mechanical3D ? std::max(0.0, probe()->zOffset) : 0.0);
-}
 
 bool CalibrationPage::measureOneSectionFiducial(int k, size_t f, double x, double y, calib::FiducialMeasurement &m,
                                                 calib::RoutineResult &all)
@@ -3203,6 +3367,7 @@ bool CalibrationPage::measureOneSectionFiducial(int k, size_t f, double x, doubl
     ctx.io = &io;
     const auto run = runWithProgress<calib::HoleRun>(this, QStringLiteral("Sección %1: fiducial F%2").arg(k + 1).arg(f + 1), ctx,
                                                      [&](calib::RoutineContext &c) { return calib::probeHoleCenter(c, hp); });
+    noteSurface(run);
     all.log.insert(all.log.end(), run.log.begin(), run.log.end());
     all.diagnostics.insert(all.diagnostics.end(), run.diagnostics.begin(), run.diagnostics.end());
     if (!run.ok)
@@ -3228,6 +3393,8 @@ bool CalibrationPage::startGuidedFiducials(int k, int first)
                             QStringLiteral("Los fiduciales no constan como taladrados. ¿Están ya hechos en la placa?"), false))
         return false;
     setSectionChoice(k);
+    if (!confirmReplaceAlignment(k))
+        return false;
     if (!confirmStart(QStringLiteral("Fiduciales de la sección %1 (guiado)").arg(k + 1), true))
         return false;
     if (!mountProbe(*probe()))
@@ -3272,12 +3439,12 @@ bool CalibrationPage::confirmGuidedFiducial()
         const auto meas = guide_.meas;
         return finishSectionFit(k, meas, all);
     }
-    // Al siguiente: Z seguro y XY a donde se espera (desplazamiento con uno medido, ajuste con dos)
+    // Al siguiente: sube (relativo a la superficie medida en este fiducial; nunca baja) y XY a
+    // donde se espera (desplazamiento con uno medido, ajuste con dos)
     const auto &plan = model_->sectionPlan();
     const size_t next = guide_.order[guide_.step];
     const geo::Point p = calib::predictFiducial(plan.fiducials, guide_.meas, next);
-    const double safe = safeTravelZ();
-    if (!send("G90 G0 Z" + gcode::formatNumber(safe, 3)) || !send("G90 G0 X" + gcode::formatNumber(p.x, 4) + " Y" + gcode::formatNumber(p.y, 4))) {
+    if (!liftAboveSurface() || !send("G90 G0 X" + gcode::formatNumber(p.x, 4) + " Y" + gcode::formatNumber(p.y, 4))) {
         cancelGuidedFiducials();
         return false;
     }
@@ -3312,8 +3479,8 @@ void CalibrationPage::cancelGuidedFiducials()
     guideBox_->hide();
     emit zoomToToolRequested(false);
     machine_ = machineFn_();
-    send("G90 G0 Z" + gcode::formatNumber(safeTravelZ(), 3));   // la máquina queda arriba
-    result_->setText(QStringLiteral("Medición de los fiduciales cancelada: la sonda quedó en Z seguro."));
+    liftAboveSurface();   // sube sobre la superficie medida (nunca baja)
+    result_->setText(QStringLiteral("Medición de los fiduciales cancelada: la sonda quedó sobre la superficie medida."));
 }
 
 calib::FiducialDrillOptions CalibrationPage::drillOptions() const
@@ -3372,6 +3539,7 @@ bool CalibrationPage::finishSectionFit(int k, const std::vector<calib::FiducialM
         real.push_back({m.x, m.y});
     const auto fit = calib::fitRigid(plan.fiducials, real);
     auto &s = plan.sections[static_cast<size_t>(k)];
+    const calib::Section before = s;   // para devolverla a como estaba si se asigna a otra sección
     s.fiducials = meas;
     s.fit = fit;
     s.fitSource = "fiduciales";
@@ -3381,7 +3549,11 @@ bool CalibrationPage::finishSectionFit(int k, const std::vector<calib::FiducialM
         plan.lastFit = fit;
         plan.lastFitSource = "fiduciales de la sección " + std::to_string(k + 1);
         plan.lastWcoX = s.wcoX, plan.lastWcoY = s.wcoY, plan.lastWcoKnown = s.wcoKnown;
+        plan.lastFitSection = k;
+        plan.lastFiducials = meas;
+        plan.lastFitPrevious = before;
     }
+    assignUndo_.reset();
     model_->setSectionPlan(plan);
     all.ok = fit.ok;
     char buf[200];
@@ -3431,6 +3603,8 @@ bool CalibrationPage::applyStoredAlignment(int k, const calib::RigidFit &fit, co
                                    "XY se movieron desde la medición (%1).")
                         .arg(QString::fromStdString(source)));
     }
+    if (!confirmReplaceAlignment(k))
+        return false;
     auto &s = plan.sections[static_cast<size_t>(k)];
     s.fit = fit;
     s.fiducials.clear();
@@ -3440,6 +3614,84 @@ bool CalibrationPage::applyStoredAlignment(int k, const calib::RigidFit &fit, co
     result_->setText(QStringLiteral("Sección %1: alineación «%2» (sin medir los fiduciales). Se supone que la placa no se movió.")
                          .arg(k + 1)
                          .arg(QString::fromStdString(source)));
+    refreshSectionsTab();
+    return true;
+}
+
+bool CalibrationPage::confirmReplaceAlignment(int k)
+{
+    const auto &plan = model_->sectionPlan();
+    if (k < 0 || k >= static_cast<int>(plan.sections.size()))
+        return true;
+    const auto &s = plan.sections[static_cast<size_t>(k)];
+    if (!s.fit.ok || s.cut)
+        return true;
+    return popup::question(this, QStringLiteral("Sección %1").arg(k + 1),
+                           QStringLiteral("La sección %1 ya tiene una alineación (%2). Si sigue, se sustituye; la anterior se "
+                                          "puede recuperar con Edición → Deshacer o asignando la nueva medición a otra "
+                                          "sección.\n\n¿Seguir?")
+                               .arg(k + 1)
+                               .arg(QString::fromStdString(s.fitSource.empty() ? std::string("fiduciales") : s.fitSource)),
+                           true);
+}
+
+bool CalibrationPage::canAssignLastMeasurement(int k) const
+{
+    const auto &plan = model_->sectionPlan();
+    return plan.enabled && plan.lastFit.ok && plan.lastFitSection >= 0
+           && plan.lastFitSection < static_cast<int>(plan.sections.size()) && k >= 0
+           && k < static_cast<int>(plan.sections.size()) && k != plan.lastFitSection;
+}
+
+bool CalibrationPage::assignLastMeasurement(int k)
+{
+    auto plan = model_->sectionPlan();
+    const int from = plan.lastFitSection;
+    std::string why;
+    const calib::SectionPlan before = plan;
+    if (!calib::assignLastMeasurement(plan, k, &why)) {
+        popup::warning(this, QStringLiteral("Secciones"), QString::fromStdString(why));
+        return false;
+    }
+    assignUndo_ = before;
+    setSectionChoice(k);
+    model_->setSectionPlan(plan);
+    result_->setText(QStringLiteral("La medición de los fiduciales (guardada en la sección %1) pasa a la sección %2; la "
+                                    "sección %1 vuelve a como estaba antes de medir. «Deshacer la asignación» lo revierte.")
+                         .arg(from + 1)
+                         .arg(k + 1));
+    refreshSectionsTab();
+    return true;
+}
+
+bool CalibrationPage::undoAssignMeasurement()
+{
+    if (!assignUndo_)
+        return false;
+    // Solo las alineaciones y la última medición: lo demás del plan (lo cortado, las secciones) se queda
+    auto plan = model_->sectionPlan();
+    const calib::SectionPlan &b = *assignUndo_;
+    if (plan.sections.size() != b.sections.size()) {
+        assignUndo_.reset();
+        popup::warning(this, QStringLiteral("Secciones"),
+                       QStringLiteral("Las secciones cambiaron desde la asignación: use Edición → Deshacer."));
+        refreshSectionsTab();
+        return false;
+    }
+    for (size_t i = 0; i < plan.sections.size(); ++i) {
+        auto &s = plan.sections[i];
+        const auto &o = b.sections[i];
+        s.fiducials = o.fiducials, s.fit = o.fit, s.fitSource = o.fitSource;
+        s.wcoX = o.wcoX, s.wcoY = o.wcoY, s.wcoKnown = o.wcoKnown;
+    }
+    plan.lastFitSection = b.lastFitSection, plan.lastFitSource = b.lastFitSource;
+    plan.lastFiducials = b.lastFiducials, plan.lastFitPrevious = b.lastFitPrevious;
+    const int back = b.lastFitSection;
+    assignUndo_.reset();
+    if (back >= 0)
+        setSectionChoice(back);
+    model_->setSectionPlan(plan);
+    result_->setText(QStringLiteral("Asignación deshecha: la medición vuelve a la sección %1.").arg(back + 1));
     refreshSectionsTab();
     return true;
 }

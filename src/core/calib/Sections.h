@@ -155,6 +155,14 @@ double fiducialDrillDepth(double thickness, double ballRadius);
 std::string fiducialDrillProgram(const std::vector<geo::Point> &centers, double holeDiameter, double depth, double safeZ,
                                  const FiducialDrillOptions &o, Diagnostics &d);
 
+/// Se midieron los fiduciales con la sección equivocada elegida: la última medición
+/// (`lastFitSection`) pasa a la sección `target` (con su ajuste, residuo, medidas y desfase de
+/// trabajo), y la sección en la que se guardó vuelve a como estaba antes de medir (si sigue con
+/// esa medición; si no, no se toca). La que tenía `target` queda en `lastFitPrevious` (se puede
+/// volver a asignar). Nada se borra. Devuelve false (con el motivo en `why`) si no hay medición
+/// que asignar o `target` no vale.
+bool assignLastMeasurement(SectionPlan &plan, int target, std::string *why = nullptr);
+
 /// Firma de los programas (para saber si `done` sigue valiendo).
 std::string programsKey(const std::vector<std::string> &texts);
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "SectionPanel.h"
+#include "SafetyDialogs.h"
 
 #include "services/GcodeExport.h"
 #include "services/ProjectModel.h"
@@ -290,6 +291,14 @@ void SectionPanel::removeSection()
     auto p = model_->sectionPlan();
     if (selected_ < 0 || selected_ >= static_cast<int>(p.sections.size()))
         return;
+    const auto &s = p.sections[static_cast<size_t>(selected_)];
+    if ((s.fit.ok || s.cut)
+        && !popup::question(this, QStringLiteral("Quitar la sección %1").arg(selected_ + 1),
+                            QStringLiteral("La sección %1 tiene %2. ¿Quitarla igualmente? (Edición → Deshacer la recupera)")
+                                .arg(selected_ + 1)
+                                .arg(s.cut ? QStringLiteral("lo cortado marcado") : QStringLiteral("una alineación medida")),
+                            false))
+        return;
     p.sections.erase(p.sections.begin() + selected_);
     const int next = std::min(selected_, static_cast<int>(p.sections.size()) - 1);
     model_->setSectionPlan(p);
@@ -299,6 +308,17 @@ void SectionPanel::removeSection()
 void SectionPanel::tileSections()
 {
     auto p = model_->sectionPlan();
+    int kept = 0;
+    for (const auto &s : p.sections)
+        kept += s.fit.ok || s.cut;
+    if (kept > 0
+        && !popup::question(this, QStringLiteral("Repartir la placa"),
+                            QStringLiteral("%1 de las secciones actuales tienen alineaciones medidas o lo cortado marcado: al "
+                                           "repartir la placa se pierden. ¿Repartirla igualmente? (Edición → Deshacer lo "
+                                           "recupera)")
+                                .arg(kept),
+                            false))
+        return;
     const auto &m = model_->material();
     const int nx = std::max(1, static_cast<int>(std::ceil(m.width / p.sectionW - 1e-9)));
     const int ny = std::max(1, static_cast<int>(std::ceil(m.height / p.sectionH - 1e-9)));
@@ -330,6 +350,11 @@ void SectionPanel::suggestFiducials()
 void SectionPanel::resetDone()
 {
     auto p = model_->sectionPlan();
+    if (!popup::question(this, QStringLiteral("Olvidar lo cortado"),
+                         QStringLiteral("Se vuelven a dar por hacer todas las trayectorias y secciones. ¿Seguir? (Edición → "
+                                        "Deshacer lo recupera)"),
+                         false))
+        return;
     p.done.clear();
     p.programKey.clear();
     for (auto &s : p.sections)

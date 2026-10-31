@@ -59,8 +59,11 @@ struct RoutineContext {
     GrblIO *io = nullptr;
     machine::ProbeConfig probe;
     double boardThickness = 1.6;
-    /// Altura de trabajo segura para empezar (sobre el cero Z actual).
-    double startZ = 10;
+    /// Bajada máxima (mm) desde donde está la sonda al empezar para encontrar la superficie. Las
+    /// rutinas no suponen que el cero Z esté fijado: lo primero es bajar vigilando (G38.3) desde
+    /// la posición actual, y todas las alturas (Z seguro, profundidades) son relativas a lo
+    /// medido. Si no toca nada en esa distancia, se detienen sin moverse más.
+    double surfaceSearch = 40;
     std::function<void(double fraction, const std::string &message)> progress;
     std::function<bool()> cancelled;
     /// Puntos de la rutina (trabajo): al empezar, todos los previstos como pendientes; después,
@@ -72,6 +75,9 @@ struct RoutineContext {
 
 struct RoutineResult {
     bool ok = false;
+    /// Z de trabajo de la superficie medida al empezar (la referencia de la rutina).
+    bool surfaceMeasured = false;
+    double surfaceZ = 0;
     Diagnostics diagnostics;
     std::vector<std::string> log;   ///< órdenes enviadas y respuestas
 };

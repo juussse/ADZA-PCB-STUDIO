@@ -23,6 +23,7 @@
 #include <QWidget>
 
 #include <functional>
+#include <optional>
 
 class QCheckBox;
 class QComboBox;
@@ -204,12 +205,21 @@ public:
     /// La placa no se movió desde la última medición (bordes de 1a o fiduciales de una sección):
     /// la sección `k` reutiliza esa alineación (p. ej. para recargar una sección interrumpida).
     bool reuseLastAlignment(int k);
+    /// Se midieron los fiduciales con la sección equivocada elegida: la última medición pasa a la
+    /// sección `k` y aquella vuelve a como estaba (calib::assignLastMeasurement). Se deshace con
+    /// undoAssignMeasurement() (o Edición → Deshacer).
+    bool assignLastMeasurement(int k);
+    bool canAssignLastMeasurement(int k) const;
+    bool undoAssignMeasurement();
 
     /// Herramienta del taladrado de los fiduciales (broca o fresa, con sus datos).
     calib::FiducialDrillOptions drillOptions() const;
     /// Máquina simulada: coloca la placa como la pondría el operador para la sección `k` (−1 =
     /// primera colocación), algo girada y desplazada, con los fiduciales si ya están taladrados.
     void placeSimulatedSection(int k);
+    /// Máquina simulada (pruebas): al colocar la placa, el cero Z de trabajo queda `mm` por encima
+    /// (> 0) o por debajo (< 0) de la superficie real; la sonda sigue 10 mm sobre ella.
+    void setSimulatedZeroError(double mm) { simZeroError_ = mm; }
     int sectionChoice() const;
     void setSectionChoice(int k);
 
@@ -243,6 +253,11 @@ public:
     /// «Desactivar los que caen en cortes»: los puntos a menos del radio de la herramienta + el de
     /// la sonda de un corte del G-code de esta cara. Nunca se hace solo. Devuelve cuántos.
     int deactivatePointsInCuts();
+    /// «Desactivar los que no están sobre el G-code» (mapa de alturas): los puntos a más del radio
+    /// de la herramienta + el margen (por defecto, un espaciado de la rejilla) de todo corte con
+    /// fresa; después reactiva los mínimos para que los cortes queden dentro de lo medido
+    /// (calib::keepPointsNearCuts). Nunca se hace solo; se deshace. Devuelve cuántos desactivó.
+    int deactivatePointsOffCode();
     /// Máscaras guardadas (1 = activo) para la rejilla y los bordes actuales.
     std::vector<char> heightMapMask() const;
     std::vector<char> edgeMask() const;
@@ -368,6 +383,10 @@ private:
     QComboBox *secChoice_ = nullptr;
     QComboBox *secFid_ = nullptr;          ///< fiducial sobre el que está la sonda (F1, F2, F3)
     QPushButton *useEdges_ = nullptr, *reuseFit_ = nullptr;
+    QPushButton *assignFit_ = nullptr, *undoAssign_ = nullptr;
+    std::optional<calib::SectionPlan> assignUndo_;   ///< el plan antes de la última asignación
+    /// La sección `k` ya tiene una alineación: pregunta antes de sustituirla (true = seguir).
+    bool confirmReplaceAlignment(int k);
     bool assumedStillWarned_ = false;      ///< ya se avisó de que se supone que nada se movió
     /// Asigna a la sección `k` el ajuste `fit` (de `source`), comprobando el cero de trabajo XY.
     bool applyStoredAlignment(int k, const calib::RigidFit &fit, const std::string &source, double wcoX, double wcoY,
@@ -395,7 +414,22 @@ private:
                                    calib::RoutineResult &all);
     /// Ajuste rígido de la sección con las tres mediciones; lo guarda y lo informa.
     bool finishSectionFit(int k, const std::vector<calib::FiducialMeasurement> &meas, calib::RoutineResult &all);
-    double safeTravelZ() const;
+    // Superficie medida al empezar cada rutina (las alturas son relativas a ella, no al cero Z)
+    QDoubleSpinBox *surfSearch_ = nullptr;
+    QLabel *surfaceInfo_ = nullptr;
+    QDoubleSpinBox *nearMargin_ = nullptr;   ///< margen de «Desactivar los que no están sobre el G-code»
+    /// Tramos de corte con fresa del G-code de esta cara (trabajo), con el radio de su herramienta.
+    std::vector<calib::CutSegment> cutSegmentsOfSide();
+    bool surfaceKnown_ = false;
+    double simZeroError_ = 0;
+    double lastBoardW_ = -1, lastBoardH_ = -1, lastBoardT_ = -1;   ///< tamaño de la placa la última vez
+    int lastMaterialKind_ = -2;
+    double surfaceMachineZ_ = 0;           ///< Z de máquina (vale aunque cambie el cero Z)
+    void noteSurface(const calib::RoutineResult &r);
+    double surfaceWorkZ() const;
+    /// Sube a la altura segura sobre la última superficie medida; nunca baja (sin superficie medida
+    /// no se mueve).
+    bool liftAboveSurface();
     // Taladrado de los fiduciales
     QComboBox *drillTool_ = nullptr;
     QDoubleSpinBox *drillDia_ = nullptr, *drillPitch_ = nullptr, *drillFeed_ = nullptr;

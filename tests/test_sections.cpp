@@ -239,7 +239,7 @@ TEST_CASE("0.11.0: placa simulada de 450 × 280 en cuatro secciones: la unión d
         ctx.io = &io;
         ctx.probe = probe;
         ctx.boardThickness = 18;
-        ctx.startZ = 10;
+        ctx.surfaceSearch = 40;
         const calib::Rigid2D nominal = calib::nominalPlacement(sec);
         std::vector<geo::Point> measured;
         for (const auto &f : plan.fiducials) {
@@ -687,4 +687,45 @@ TEST_CASE("0.11.5: taladrado de los fiduciales con fresa en hélice: diámetro y
         CHECK(g.find("G1 Z-12 F150") != std::string::npos);
         CHECK(g.find("G2 ") == std::string::npos);
     }
+}
+
+TEST_CASE("0.11.8: asignar la última medición de fiduciales a otra sección sin perder nada")
+{
+    calib::SectionPlan p;
+    p.enabled = true;
+    p.fiducials = {{100, 50}, {170, 50}, {135, 110}};
+    p.sections.resize(3);
+    // La sección 3 ya tenía una alineación propia
+    p.sections[2].fit.ok = true, p.sections[2].fit.t.tx = 7, p.sections[2].fitSource = "bordes 1a";
+    std::string why;
+    CHECK_FALSE(calib::assignLastMeasurement(p, 1, &why));
+    CHECK(why.find("No hay") != std::string::npos);
+    // Se midió con la sección 1 elegida (antes estaba sin medir)
+    calib::RigidFit fit;
+    fit.ok = true, fit.t.angleRad = 0.002, fit.t.tx = -3, fit.t.ty = 4, fit.maxResidual = 0.011;
+    p.lastFitPrevious = p.sections[0];
+    p.sections[0].fit = fit, p.sections[0].fitSource = "fiduciales";
+    p.sections[0].fiducials = {{true, 1, 2, true, 6}, {true, 3, 4, true, 6}, {true, 5, 6, true, 6}};
+    p.lastFit = fit, p.lastFitSection = 0, p.lastFiducials = p.sections[0].fiducials;
+    p.lastWcoX = 10, p.lastWcoY = 20, p.lastWcoKnown = true;
+    CHECK_FALSE(calib::assignLastMeasurement(p, 0, &why));
+    REQUIRE(calib::assignLastMeasurement(p, 1, &why));
+    CHECK_FALSE(p.sections[0].fit.ok);          // vuelve a como estaba: sin medir
+    CHECK(p.sections[0].fiducials.empty());
+    CHECK(p.sections[1].fit.ok);
+    CHECK(p.sections[1].fit.maxResidual == doctest::Approx(0.011));
+    CHECK(p.sections[1].fiducials.size() == 3);
+    CHECK(p.sections[1].fitSource == "fiduciales");
+    CHECK(p.sections[1].wcoX == 10);
+    CHECK(p.lastFitSection == 1);
+    CHECK(p.lastFitSource == "fiduciales de la sección 2");
+    // A la 3 (que tenía la suya): la 2 vuelve a sin medir y la de la 3 queda para volver atrás
+    REQUIRE(calib::assignLastMeasurement(p, 2));
+    CHECK_FALSE(p.sections[1].fit.ok);
+    CHECK(p.sections[2].fit.t.tx == doctest::Approx(-3));
+    CHECK(p.lastFitPrevious.fitSource == "bordes 1a");
+    REQUIRE(calib::assignLastMeasurement(p, 1));
+    CHECK(p.sections[2].fitSource == "bordes 1a");   // recuperada
+    CHECK(p.sections[2].fit.t.tx == doctest::Approx(7));
+    CHECK(p.sections[1].fit.ok);
 }
