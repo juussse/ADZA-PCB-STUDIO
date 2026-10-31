@@ -4595,3 +4595,76 @@ TEST_CASE("0.11.5: fiduciales guiados (la máquina espera sobre el previsto y el
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }
+
+TEST_CASE("0.11.6: Secciones 1a: tramo y puntos de cada cara, vista previa con el tramo, y se guarda en el proyecto")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 450;
+    mat.height = 150;
+    mat.thickness = 18;
+    m->setMaterial(mat);
+    w.sectionPanel()->setEnabledPlan(true);
+    auto *cal = w.calibrationPage();
+    w.showTab(MainWindow::TabCnc);
+    cal->selectProbe(1);
+    // Por defecto: desde 5 mm hasta el alcance (inferior: 290 = recorrido − 10; izquierda: 150 = la placa), 3 puntos
+    {
+        const auto s = cal->firstEdgeSettings();
+        double a, b;
+        calib::edgeRange(s, 2, a, b);
+        CHECK(a == doctest::Approx(5));
+        CHECK(b == doctest::Approx(290));
+        calib::edgeRange(s, 3, a, b);
+        CHECK(b == doctest::Approx(150));
+        CHECK(calib::edgePointCount(s, 3) == 3);
+    }
+    // Clamp en la cara izquierda: solo de 5 a 60 mm
+    auto *to = cal->findChild<QDoubleSpinBox *>("bordeIzqHasta");
+    REQUIRE(to);
+    to->setValue(60);
+    cal->findChild<QSpinBox *>("bordeInfPuntos")->setValue(4);
+    CHECK(m->sectionPlan().firstLeft.to == doctest::Approx(60));
+    CHECK(m->sectionPlan().firstBottom.points == 4);
+    // «1a» abre la vista previa de los puntos (no mide todavía)
+    cal->findChild<QPushButton *>("medirBordesSecciones")->click();
+    REQUIRE(cal->previewKind() == CalibrationPage::PreviewKind::FirstEdges);
+    CHECK_FALSE(m->sectionPlan().firstEdges.measured);
+    const auto pts = cal->previewPoints();
+    REQUIRE(pts.size() == 7);
+    CHECK(pts[4].x == doctest::Approx(0));
+    CHECK(pts[6].y == doctest::Approx(60));
+    // Un punto de la izquierda desactivado (el del medio); con dos menos, no deja enviar
+    cal->setPreviewPointActive(5, false);
+    CHECK(cal->findChild<QLabel *>("puntosActivos")->text().contains("6 de 7"));
+    cal->setPreviewPointActive(4, false);
+    CHECK_FALSE(cal->findChild<QPushButton *>("enviarPuntos")->isEnabled());
+    CHECK(cal->findChild<QLabel *>("motivoPuntos")->text().contains("izquierdo tiene 1"));
+    cal->setPreviewPointActive(4, true);
+    REQUIRE(cal->sendPreview());
+    const auto &fe = m->sectionPlan().firstEdges;
+    REQUIRE(fe.measured);
+    CHECK(fe.bottom.size() == 4);
+    REQUIRE(fe.left.size() == 2);
+    for (const auto &q : fe.left)
+        CHECK(q.y < 61);
+    // Se guarda con el proyecto
+    const QString path = tmp.path() + "/tramos.adza";
+    REQUIRE(saveProject(path, *m, "x"));
+    auto loaded = loadProject(path);
+    REQUIRE(loaded.ok);
+    const auto &lp = loaded.calibration.sections;
+    CHECK(lp.firstLeft.to == doctest::Approx(60));
+    CHECK(lp.firstLeft.from == doctest::Approx(5));
+    CHECK(lp.firstBottom.points == 4);
+    CHECK(lp.firstEdgeSelection.off == std::vector<int>{5});
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}

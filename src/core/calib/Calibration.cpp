@@ -774,36 +774,67 @@ geo::Point predictFiducial(const std::vector<geo::Point> &nominal, const std::ve
 }
 
 // ---------------------------------------------------------------------------
+int edgePointCount(const EdgeSettings &s, int edge)
+{
+    const auto &sp = s.spans[std::clamp(edge, 0, 3)];
+    if (sp.points > 0 && sp.to > sp.from)
+        return std::clamp(sp.points, 2, 12);
+    return std::clamp(s.pointsPerEdge, 2, 6);
+}
+
+void edgeRange(const EdgeSettings &s, int edge, double &a, double &b)
+{
+    const bool horizontal = edge == 0 || edge == 2;
+    const double o = horizontal ? s.cornerX : s.cornerY, L = horizontal ? s.width : s.height;
+    const auto &sp = s.spans[std::clamp(edge, 0, 3)];
+    if (sp.points > 0 && sp.to > sp.from) {
+        a = o + sp.from, b = o + sp.to;
+        return;
+    }
+    const double cc = std::max(0.0, s.cornerClearance);
+    a = o + cc, b = o + L - cc;
+}
+
+int edgeFirstIndex(const EdgeSettings &s, int pos)
+{
+    const auto list = s.edgeList();
+    int idx = 0;
+    for (int p = 0; p < pos && p < static_cast<int>(list.size()); ++p)
+        idx += edgePointCount(s, list[static_cast<size_t>(p)]);
+    return idx;
+}
+
 std::vector<geo::Point> edgePlanPoints(const EdgeSettings &s)
 {
-    const int n = std::clamp(s.pointsPerEdge, 2, 6);
-    const double cc = std::max(0.0, s.cornerClearance);
     const double x0 = s.cornerX, y0 = s.cornerY, W = s.width, H = s.height;
-    const double xa = x0 + cc, xb = x0 + W - cc, ya = y0 + cc, yb = y0 + H - cc;
-    auto at = [&](double a, double b, int k) { return a + (b - a) * k / (n - 1); };
     std::vector<geo::Point> out;
-    for (int e : s.edgeList())
+    for (int e : s.edgeList()) {
+        const int n = edgePointCount(s, e);
+        double a, b;
+        edgeRange(s, e, a, b);
+        auto at = [&](double u, double v, int k) { return u + (v - u) * k / (n - 1); };
         for (int k = 0; k < n; ++k)
             switch (e) {
-            case 0: out.push_back({at(xa, xb, k), y0 + H}); break;
-            case 1: out.push_back({x0 + W, at(ya, yb, k)}); break;
-            case 2: out.push_back({at(xb, xa, k), y0}); break;
-            default: out.push_back({x0, at(ya, yb, k)}); break;
+            case 0: out.push_back({at(a, b, k), y0 + H}); break;
+            case 1: out.push_back({x0 + W, at(a, b, k)}); break;
+            case 2: out.push_back({at(b, a, k), y0}); break;   // en sentido contrario (sin volver atrás)
+            default: out.push_back({x0, at(a, b, k)}); break;
             }
+    }
     return out;
 }
 
 std::string edgeSelectionProblem(const EdgeSettings &s)
 {
-    const int n = std::clamp(s.pointsPerEdge, 2, 6);
     const auto list = s.edgeList();
     const int edges = static_cast<int>(list.size());
     static const char *names[4] = {"superior", "derecho", "inferior", "izquierdo"};
     for (int pos = 0; pos < edges; ++pos) {
-        const int e = pos;   // índice en `active`
+        const int n = edgePointCount(s, list[static_cast<size_t>(pos)]);
+        const int first = edgeFirstIndex(s, pos);
         int on = 0;
         for (int k = 0; k < n; ++k) {
-            const size_t i = static_cast<size_t>(e * n + k);
+            const size_t i = static_cast<size_t>(first + k);
             on += s.active.empty() || (i < s.active.size() && s.active[i]);
         }
         if (on < 2)

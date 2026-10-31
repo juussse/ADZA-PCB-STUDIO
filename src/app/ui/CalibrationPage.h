@@ -209,7 +209,12 @@ public:
     /// visualizador, activos en rojo e inactivos en gris con una cruz; clic izquierdo desactiva y
     /// derecho reactiva (en 3D, el más cercano a la cámara). «Enviar» mide solo los activos. La
     /// selección se guarda con el proyecto.
-    enum class PreviewKind { None, HeightMap, Edges };
+    enum class PreviewKind { None, HeightMap, Edges, FirstEdges };
+    /// Primera colocación del corte por secciones: vista previa de los puntos de los bordes
+    /// inferior e izquierdo (en el tramo de cada cara) antes de medirlos.
+    void previewFirstEdges();
+    /// Ajustes de la medición de la primera colocación (tramos, puntos y puntos activos).
+    calib::EdgeSettings firstEdgeSettings() const;
     void previewHeightMap();
     void previewEdges();
     void cancelPreview();
@@ -354,6 +359,10 @@ private:
     int sectionsTab_ = -1;
     QComboBox *secChoice_ = nullptr;
     QComboBox *secFid_ = nullptr;          ///< fiducial sobre el que está la sonda (F1, F2, F3)
+    // Primera colocación: tramo (desde, hasta) y puntos de las caras inferior e izquierda
+    QDoubleSpinBox *fbFrom_ = nullptr, *fbTo_ = nullptr, *flFrom_ = nullptr, *flTo_ = nullptr;
+    QSpinBox *fbPts_ = nullptr, *flPts_ = nullptr;
+    void applyFirstSpans();
     // Medición guiada
     struct Guide {
         bool active = false;

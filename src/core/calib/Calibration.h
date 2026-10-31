@@ -243,6 +243,16 @@ struct EdgeSettings {
     /// con los cuatro, inferior e izquierdo; con `bottomLeft`, inferior e izquierdo): n por borde.
     /// Vacío = todos.
     std::vector<char> active;
+    /// Tramo y puntos propios de un borde (0 superior, 1 derecho, 2 inferior, 3 izquierdo): mm
+    /// desde la esquina inferior izquierda de la placa a lo largo del borde (los horizontales en
+    /// X, los verticales en Y). Con `points` = 0, los de siempre: `pointsPerEdge` repartidos entre
+    /// `cornerClearance` y el otro extremo menos `cornerClearance`. Para no medir donde hay
+    /// sujeciones.
+    struct Span {
+        double from = 0, to = 0;
+        int points = 0;
+    };
+    Span spans[4];
     /// Bordes que se miden, en orden (0 superior, 1 derecho, 2 inferior, 3 izquierdo).
     std::vector<int> edgeList() const
     {
@@ -260,6 +270,12 @@ struct EdgeSettings {
     bool allEdges = false;
 };
 
+/// Puntos de un borde (los de su tramo, o `pointsPerEdge`) y su tramo [a, b] en coordenadas de
+/// trabajo a lo largo del borde (X en los horizontales, Y en los verticales).
+int edgePointCount(const EdgeSettings &s, int edge);
+void edgeRange(const EdgeSettings &s, int edge, double &a, double &b);
+/// Índice en `EdgeSettings::active` del primer punto del borde que va en la posición `pos` de edgeList().
+int edgeFirstIndex(const EdgeSettings &s, int pos);
 /// Puntos previstos de los bordes (sobre el canto nominal), en el orden de `EdgeSettings::active`.
 std::vector<geo::Point> edgePlanPoints(const EdgeSettings &s);
 /// Motivo por el que no se pueden medir los bordes con estos puntos activos (vacío = se puede):
@@ -346,6 +362,11 @@ struct SectionPlan {
     /// Firma de los programas, las secciones y los fiduciales a los que se refiere `done` (los
     /// trozos dependen de los tres)
     std::string programKey;
+    /// Primera colocación: tramo de cada cara que se mide (mm desde la esquina; `to` = 0: hasta
+    /// donde alcanza la máquina, recorrido − 10 mm, o el largo de la placa) y sus puntos; puntos
+    /// desactivados en la vista previa (a = puntos de la inferior, b = de la izquierda).
+    EdgeSettings::Span firstBottom{5.0, 0.0, 3}, firstLeft{5.0, 0.0, 3};
+    PointSelection firstEdgeSelection;
     /// Primera colocación: bordes inferior e izquierdo (escuadrados) y esquina = X0 Y0.
     EdgeResult firstEdges;
     std::string firstEdgesDate;

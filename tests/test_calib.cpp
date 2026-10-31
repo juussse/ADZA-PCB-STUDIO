@@ -1056,3 +1056,50 @@ TEST_CASE("0.10.10: aviso (sin bloquear) si el G-code corta en la zona extrapola
     CHECK(has(n2, "zona extrapolada") == calib::NoticeLevel::Warning);
     CHECK(has(n2, "no cubre") == calib::NoticeLevel::Warning);
 }
+
+TEST_CASE("0.11.6: bordes inferior e izquierdo solo en un tramo de cada cara (clamp), con un punto desactivado")
+{
+    auto m = largeStock(0.5);
+    calib::VirtualCncIO io(m);
+    auto probe = machine::default3DProbe();
+    auto ctx = context(io, probe);
+    ctx.boardThickness = 18;
+    calib::EdgeSettings s;
+    s.bottomLeft = true;
+    s.width = 290, s.height = 190;
+    s.spans[2] = {5.0, 290.0, 3};   // inferior: casi entera
+    s.spans[3] = {5.0, 60.0, 3};    // izquierda: solo hasta 60 mm (más arriba hay un clamp)
+    const auto plan = calib::edgePlanPoints(s);
+    REQUIRE(plan.size() == 6);
+    CHECK(plan[3].y == doctest::Approx(5));
+    CHECK(plan[4].y == doctest::Approx(32.5));
+    CHECK(plan[5].y == doctest::Approx(60));
+    CHECK(plan[0].x == doctest::Approx(290));   // la inferior se recorre hacia la esquina
+    s.active = {1, 1, 1, 1, 0, 1};               // el del medio de la izquierda, desactivado
+    const auto r = calib::probeEdges(ctx, s);
+    INFO(firstMessage(r.diagnostics));
+    REQUIRE(r.ok);
+    CHECK(r.edges.bottom.size() == 3);
+    REQUIRE(r.edges.left.size() == 2);
+    for (const auto &q : r.edges.left) {
+        CHECK(q.y > 4);
+        CHECK(q.y < 61);
+    }
+    CHECK(r.edges.angleDeg == doctest::Approx(0.5).epsilon(0.03));
+    // Ningún contacto por encima de 61 mm en la cara izquierda (el clamp)
+    for (const auto &l : r.log)
+        if (l.rfind("< [PRB:", 0) == 0) {
+            double x, y, z;
+            bool c;
+            REQUIRE(calib::parsePrb(l.substr(2), x, y, z, c));
+            if (x - m.wcoX() < 10)   // los de la cara izquierda
+                CHECK(y - m.wcoY() < 61);
+        }
+    // Una cara con un solo punto activo: no empieza
+    s.active = {1, 1, 1, 0, 0, 1};
+    CHECK_FALSE(calib::probeEdges(ctx, s).ok);
+    // Un tramo de menos de 2 mm: no empieza
+    s.active.clear();
+    s.spans[3] = {5.0, 6.0, 2};
+    CHECK_FALSE(calib::probeEdges(ctx, s).ok);
+}

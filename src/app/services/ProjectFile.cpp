@@ -311,6 +311,14 @@ QJsonObject sectionsToJson(const calib::SectionPlan &p)
                                                   {"bottom", pointsToJson(p.firstEdges.bottom)},
                                                   {"left", pointsToJson(p.firstEdges.left)}}},
                        {"firstEdgesDate", QString::fromStdString(p.firstEdgesDate)},
+                       {"firstBottom", QJsonObject{{"from", p.firstBottom.from}, {"to", p.firstBottom.to}, {"points", p.firstBottom.points}}},
+                       {"firstLeft", QJsonObject{{"from", p.firstLeft.from}, {"to", p.firstLeft.to}, {"points", p.firstLeft.points}}},
+                       {"firstEdgeSelection", [&] {
+                            QJsonArray off;
+                            for (int k : p.firstEdgeSelection.off)
+                                off.append(k);
+                            return QJsonObject{{"a", p.firstEdgeSelection.a}, {"b", p.firstEdgeSelection.b}, {"off", off}};
+                        }()},
                        {"fiducialsDrilled", p.fiducialsDrilled}};
 }
 
@@ -343,6 +351,20 @@ calib::SectionPlan sectionsFromJson(const QJsonObject &o, double boardW, double 
         p.firstEdges = calib::solveEdges({}, {}, pointsFromJson(fe.value("bottom")), pointsFromJson(fe.value("left")), boardW,
                                          boardH);
     p.firstEdgesDate = o.value("firstEdgesDate").toString().toStdString();
+    auto span = [](const QJsonObject &s, calib::EdgeSettings::Span def) {
+        if (s.isEmpty())
+            return def;
+        return calib::EdgeSettings::Span{s.value("from").toDouble(def.from), s.value("to").toDouble(def.to),
+                                         s.value("points").toInt(def.points)};
+    };
+    p.firstBottom = span(o.value("firstBottom").toObject(), p.firstBottom);
+    p.firstLeft = span(o.value("firstLeft").toObject(), p.firstLeft);
+    {
+        const QJsonObject fs = o.value("firstEdgeSelection").toObject();
+        p.firstEdgeSelection.a = fs.value("a").toInt(), p.firstEdgeSelection.b = fs.value("b").toInt();
+        for (const auto &v : fs.value("off").toArray())
+            p.firstEdgeSelection.off.push_back(v.toInt());
+    }
     p.fiducialsDrilled = o.value("fiducialsDrilled").toBool(false);
     return p;
 }

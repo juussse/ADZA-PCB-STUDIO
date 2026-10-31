@@ -462,7 +462,45 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         v->addWidget(secInfo_);
         auto *bEdges = new QPushButton(QStringLiteral("1a. Medir bordes inferior e izquierdo"));
         bEdges->setObjectName(QStringLiteral("medirBordesSecciones"));
-        connect(bEdges, &QPushButton::clicked, this, &CalibrationPage::measureFirstEdges);
+        bEdges->setToolTip(QStringLiteral("Muestra antes los puntos en el visualizador (con el tramo de cada cara) para "
+                                          "desactivar los que caigan sobre una sujeción."));
+        connect(bEdges, &QPushButton::clicked, this, &CalibrationPage::previewFirstEdges);
+        // Tramo de cada cara que se mide (desde la esquina) y sus puntos: lejos de las sujeciones
+        {
+            auto *g = new QGridLayout;
+            g->addWidget(new QLabel(QStringLiteral("Cara")), 0, 0);
+            g->addWidget(new QLabel(QStringLiteral("Medir desde")), 0, 1);
+            g->addWidget(new QLabel(QStringLiteral("hasta")), 0, 2);
+            g->addWidget(new QLabel(QStringLiteral("Puntos")), 0, 3);
+            auto mk = [&](int row, const QString &name, const QString &key, QDoubleSpinBox *&from, QDoubleSpinBox *&to,
+                          QSpinBox *&pts) {
+                g->addWidget(new QLabel(name), row, 0);
+                from = spin(0, 2000, 5.0, 1);
+                from->setObjectName(key + QStringLiteral("Desde"));
+                to = spin(0, 2000, 0.0, 1);
+                to->setObjectName(key + QStringLiteral("Hasta"));
+                to->setSpecialValueText(QStringLiteral("alcance"));
+                to->setToolTip(QStringLiteral("mm desde la esquina. «alcance» = hasta donde llega la máquina (recorrido − 10 mm) "
+                                              "o el largo de la placa."));
+                pts = ispin(2, 12, 3);
+                pts->setObjectName(key + QStringLiteral("Puntos"));
+                g->addWidget(from, row, 1);
+                g->addWidget(to, row, 2);
+                g->addWidget(pts, row, 3);
+                for (QDoubleSpinBox *b : {from, to})
+                    connect(b, &QDoubleSpinBox::valueChanged, this, [this] {
+                        if (!updating_)
+                            applyFirstSpans();
+                    });
+                connect(pts, &QSpinBox::valueChanged, this, [this] {
+                    if (!updating_)
+                        applyFirstSpans();
+                });
+            };
+            mk(1, QStringLiteral("Inferior"), QStringLiteral("bordeInf"), fbFrom_, fbTo_, fbPts_);
+            mk(2, QStringLiteral("Izquierda"), QStringLiteral("bordeIzq"), flFrom_, flTo_, flPts_);
+            v->addLayout(g);
+        }
         auto *bDrill = new QPushButton(QStringLiteral("1b. Cargar el taladrado de los fiduciales"));
         bDrill->setObjectName(QStringLiteral("taladrarFiduciales"));
         connect(bDrill, &QPushButton::clicked, this, &CalibrationPage::drillFiducialsRequested);
@@ -1028,6 +1066,19 @@ void CalibrationPage::paintOverlay(QPainter &p, const std::function<bool(double,
                 p.drawText(a + QPointF(8, -8), QStringLiteral("F%1 %2").arg(f + 1).arg(fitted ? QStringLiteral("(medido)")
                                                                                             : QStringLiteral("(previsto)")));
             }
+        }
+    }
+    // Primera colocación: el tramo elegido de cada cara, en naranja
+    if (preview_ == PreviewKind::FirstEdges) {
+        const auto s = firstEdgeSettings();
+        p.setPen(QPen(QColor(255, 150, 40), 3));
+        for (int e : {2, 3}) {
+            double a, b;
+            calib::edgeRange(s, e, a, b);
+            QPointF u, w;
+            const bool ok = e == 2 ? pt(a, 0, u) && pt(b, 0, w) : pt(0, a, u) && pt(0, b, w);
+            if (ok)
+                p.drawLine(u, w);
         }
     }
     // Vista previa: los puntos que se medirán (rojo) y los desactivados (gris con una cruz)
@@ -1769,12 +1820,58 @@ void CalibrationPage::setMask(PreviewKind k, const std::vector<char> &mask)
         sc.heightSelection = calib::PointSelection::fromMask(g.nx, g.ny, mask);
     } else if (k == PreviewKind::Edges) {
         sc.edgeSelection = calib::PointSelection::fromMask(ePts_->value(), eAll_->isChecked() ? 4 : 2, mask);
+    } else if (k == PreviewKind::FirstEdges) {
+        // Del plan de secciones (no de la cara)
+        auto plan = model_->sectionPlan();
+        const auto s = firstEdgeSettings();
+        plan.firstEdgeSelection = calib::PointSelection::fromMask(calib::edgePointCount(s, 2), calib::edgePointCount(s, 3), mask);
+        model_->setSectionPlan(plan);
+        updatePreviewPanel();
+        emit overlayChanged();
+        return;
     } else {
         return;
     }
     commit(sc);   // se guarda con el proyecto (y se puede deshacer)
     updatePreviewPanel();
     emit overlayChanged();
+}
+
+calib::EdgeSettings CalibrationPage::firstEdgeSettings() const
+{
+    calib::EdgeSettings s = edgeSettingsFromUi();
+    const auto m = machineFn_();
+    const auto &plan = model_->sectionPlan();
+    s.bottomLeft = true;
+    s.allEdges = false;
+    s.cornerX = s.cornerY = 0;
+    // Solo lo que alcanza la máquina desde esta colocación
+    s.width = std::min(model_->material().width, m.travelX - 10);
+    s.height = std::min(model_->material().height, m.travelY - 10);
+    s.spans[2] = {plan.firstBottom.from, plan.firstBottom.to > 0 ? plan.firstBottom.to : s.width, plan.firstBottom.points};
+    s.spans[3] = {plan.firstLeft.from, plan.firstLeft.to > 0 ? plan.firstLeft.to : s.height, plan.firstLeft.points};
+    const int nb = calib::edgePointCount(s, 2), nl = calib::edgePointCount(s, 3);
+    s.active = plan.firstEdgeSelection.mask(nb, nl, nb + nl);
+    return s;
+}
+
+void CalibrationPage::applyFirstSpans()
+{
+    auto plan = model_->sectionPlan();
+    plan.firstBottom = {fbFrom_->value(), fbTo_->value(), fbPts_->value()};
+    plan.firstLeft = {flFrom_->value(), flTo_->value(), flPts_->value()};
+    model_->setSectionPlan(plan);
+    updatePreviewPanel();
+    emit overlayChanged();
+}
+
+void CalibrationPage::previewFirstEdges()
+{
+    if (!model_->sectionPlan().enabled) {
+        popup::warning(this, QStringLiteral("Secciones"), QStringLiteral("Active antes el corte por secciones en Preparar."));
+        return;
+    }
+    startPreview(PreviewKind::FirstEdges);
 }
 
 std::vector<geo::Point> CalibrationPage::previewPoints() const
@@ -1787,12 +1884,16 @@ std::vector<geo::Point> CalibrationPage::previewPoints() const
                 out.push_back({g.px(i), g.py(j)});
     } else if (preview_ == PreviewKind::Edges) {
         out = calib::edgePlanPoints(edgeSettingsFromUi());
+    } else if (preview_ == PreviewKind::FirstEdges) {
+        out = calib::edgePlanPoints(firstEdgeSettings());
     }
     return out;
 }
 
 std::vector<char> CalibrationPage::previewMask() const
 {
+    if (preview_ == PreviewKind::FirstEdges)
+        return firstEdgeSettings().active;
     return preview_ == PreviewKind::HeightMap ? heightMapMask() : preview_ == PreviewKind::Edges ? edgeMask()
                                                                                                    : std::vector<char>{};
 }
@@ -1803,14 +1904,19 @@ QString CalibrationPage::previewProblem() const
         return QString::fromStdString(calib::heightSelectionProblem(heightMapGrid(), heightMapMask()));
     if (preview_ == PreviewKind::Edges)
         return QString::fromStdString(calib::edgeSelectionProblem(edgeSettingsFromUi()));
+    if (preview_ == PreviewKind::FirstEdges)
+        return QString::fromStdString(calib::edgeSelectionProblem(firstEdgeSettings()));
     return {};
 }
 
 void CalibrationPage::startPreview(PreviewKind k)
 {
     preview_ = k;
-    previewTitle_->setText(k == PreviewKind::HeightMap
-                               ? QStringLiteral("<b>Mapa de alturas: puntos que se medirán</b>")
+    previewTitle_->setText(k == PreviewKind::HeightMap ? QStringLiteral("<b>Mapa de alturas: puntos que se medirán</b>")
+                           : k == PreviewKind::FirstEdges
+                               ? QStringLiteral("<b>Primera colocación: bordes inferior e izquierdo</b> (solo en el tramo "
+                                                "elegido de cada cara, marcado en naranja: desactive los que caigan sobre una "
+                                                "sujeción; al menos 2 por cara)")
                                : QStringLiteral("<b>Bordes: puntos que se medirán</b> (todo el borde, también cerca de "
                                                 "las esquinas: desactive los que caigan sobre una sujeción)"));
     previewBox_->show();
@@ -1846,6 +1952,8 @@ bool CalibrationPage::sendPreview()
         return false;
     }
     cancelPreview();
+    if (k == PreviewKind::FirstEdges)
+        return measureFirstEdges();
     return k == PreviewKind::HeightMap ? measureHeightMap() : measureEdges();
 }
 
@@ -2817,6 +2925,17 @@ void CalibrationPage::refreshSectionsTab()
                                                                                     : QString()));
     }
     secChoice_->setCurrentIndex(std::min(keep, secChoice_->count() - 1));
+    if (fbFrom_) {
+        fbFrom_->setValue(plan.firstBottom.from);
+        fbTo_->setValue(plan.firstBottom.to);
+        fbPts_->setValue(std::max(2, plan.firstBottom.points));
+        flFrom_->setValue(plan.firstLeft.from);
+        flTo_->setValue(plan.firstLeft.to);
+        flPts_->setValue(std::max(2, plan.firstLeft.points));
+        const auto s = firstEdgeSettings();
+        fbTo_->setSpecialValueText(QStringLiteral("alcance (%1)").arg(num(s.width, 0)));
+        flTo_->setSpecialValueText(QStringLiteral("alcance (%1)").arg(num(s.height, 0)));
+    }
     updating_ = wasUpdating;
     if (!plan.enabled) {
         secInfo_->setText(QStringLiteral("<span style='color:#b9770e'>El corte por secciones no está activado (Preparar → "
@@ -2896,18 +3015,16 @@ bool CalibrationPage::measureFirstEdges()
         popup::warning(this, QStringLiteral("Secciones"), QStringLiteral("Active antes el corte por secciones en Preparar."));
         return false;
     }
+    if (const QString why = QString::fromStdString(calib::edgeSelectionProblem(firstEdgeSettings())); !why.isEmpty()) {
+        popup::warning(this, QStringLiteral("Bordes inferior e izquierdo"), why);
+        return false;
+    }
     if (!confirmStart(QStringLiteral("Bordes inferior e izquierdo"), true))
         return false;
     if (!mountProbe(*probe()))
         return false;
-    calib::EdgeSettings s = edgeSettingsFromUi();
-    s.bottomLeft = true;
-    s.allEdges = false;
-    s.active.clear();
-    s.cornerX = s.cornerY = 0;
-    // Solo lo que alcanza la máquina desde esta colocación
-    s.width = std::min(model_->material().width, machine_.travelX - 10);
-    s.height = std::min(model_->material().height, machine_.travelY - 10);
+    // Tramo y puntos de cada cara (y los desactivados en la vista previa)
+    const calib::EdgeSettings s = firstEdgeSettings();
     placeSimulatedSection(-1);
     LinkGrblIO io(link_);
     auto ctx = context();

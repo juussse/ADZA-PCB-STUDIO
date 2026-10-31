@@ -501,9 +501,13 @@ HoleRun probeHoleCenter(RoutineContext &ctx, const HoleParams &p)
 // ---------------------------------------------------------------------------
 double edgeExpectedDeviation(const EdgeSettings &s)
 {
-    // Entre el primer punto de un borde y el último (el borde más largo manda)
-    const double cc = std::max(0.0, s.cornerClearance);
-    const double span = std::max({0.0, s.width - 2 * cc, s.height - 2 * cc});
+    // Entre el primer punto de un borde y el último (el tramo más largo manda)
+    double span = 0;
+    for (int e : s.edgeList()) {
+        double a, b;
+        edgeRange(s, e, a, b);
+        span = std::max(span, b - a);
+    }
     return span * std::tan(std::clamp(s.maxAngleDeg, 0.0, 10.0) * kPi / 180);
 }
 
@@ -528,10 +532,15 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
     }
     // Los puntos van por el centro de cada borde, lejos de las esquinas (sujeciones)
     const double cc = std::max(0.0, s.cornerClearance);
-    if (s.width - 2 * cc < 2 || s.height - 2 * cc < 2) {
-        P.fail("La placa es demasiado pequeña para medir sus bordes a más de " + fmt(cc, 1)
-               + " mm de las esquinas: reduzca esa distancia o use fiduciales");
-        return r;
+    for (int e : s.edgeList()) {
+        double a, b;
+        edgeRange(s, e, a, b);
+        if (b - a < 2) {
+            P.fail(s.spans[e].points > 0 ? "El tramo que se mide en un borde es demasiado corto (menos de 2 mm): amplíelo"
+                                         : "La placa es demasiado pequeña para medir sus bordes a más de " + fmt(cc, 1)
+                                               + " mm de las esquinas: reduzca esa distancia o use fiduciales");
+            return r;
+        }
     }
     double tip, rEff;
     if (!wallProbeDepth(rb, ctx.boardThickness, tip, rEff)) {
@@ -550,7 +559,6 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
                + " (giro de hasta " + fmt(s.maxAngleDeg, 1) + "°) + 2 mm");
         return r;
     }
-    const int n = std::clamp(s.pointsPerEdge, 2, 6);
     const double step = std::clamp(s.step, 0.2, 5.0);
     const double inset = std::max(s.inset, rb + 1.0);
     const double x0 = s.cornerX, y0 = s.cornerY, W = s.width, H = s.height;
@@ -560,10 +568,8 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
         P.fail(why);
         return r;
     }
-    const bool selection = s.active.size() == static_cast<size_t>(edges * n);
+    const bool selection = s.active.size() == static_cast<size_t>(edgeFirstIndex(s, edges));
     auto isOn = [&](int index) { return !selection || s.active[static_cast<size_t>(index)] != 0; };
-    auto at = [&](double a, double b, int k) { return n > 1 ? a + (b - a) * k / (n - 1) : (a + b) / 2; };
-    const double xa = x0 + cc, xb = x0 + W - cc, ya = y0 + cc, yb = y0 + H - cc;
     // Puntos previstos (pendientes) sobre el canto nominal; los desactivados no se miden
     {
         const auto plan = edgePlanPoints(s);
@@ -598,7 +604,7 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
     const double retreat = s.retreat > 0 ? s.retreat : need;
     constexpr double kApproach = 1.0;   // altura sobre la superficie desde la que se baja a buscar el canto
     auto depthText = [&](double z) { return fmt(std::max(0.0, zs - z), 2) + " mm bajo la superficie"; };
-    auto edgePoint = [&](const std::string &edge, int index, int k, double ax, double ay, double ox, double oy,
+    auto edgePoint = [&](const std::string &edge, int index, int k, int n, double ax, double ay, double ox, double oy,
                          bool located, geo::Point &out) -> bool {
         const std::string tag = edge + ", punto " + std::to_string(k + 1) + " de " + std::to_string(n);
         P.setWhere(tag, index);
@@ -686,7 +692,7 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
         return P.moveZ(travel);
     };
     std::vector<geo::Point> top, right, bottom, left;
-    auto frac = [&](int edge, int k) { return 0.05 + 0.9 * (edge + double(k) / n) / edges; };
+    auto frac = [&](int edge, int k) { return 0.05 + 0.9 * (edge + double(k) / edgePointCount(s, edgeList[static_cast<size_t>(edge)])) / edges; };
     // Cada borde: sus puntos activos en orden; el primero que se mide busca el canto
     struct EdgeRun1 {
         const char *name;
@@ -697,21 +703,25 @@ EdgeRun probeEdges(RoutineContext &ctx, const EdgeSettings &s)
                                {"Borde izquierdo", 3, &left}};
     for (int e = 0; e < edges; ++e) {
         const auto &E = order[edgeList[static_cast<size_t>(e)]];
+        const int n = edgePointCount(s, E.edge);
+        double ra, rb2;
+        edgeRange(s, E.edge, ra, rb2);
+        auto at = [&](double a, double b, int k) { return n > 1 ? a + (b - a) * k / (n - 1) : (a + b) / 2; };
         bool located = false;
         for (int k = 0; k < n; ++k) {
-            const int index = e * n + k;
+            const int index = edgeFirstIndex(s, e) + k;
             if (!isOn(index))
                 continue;
             P.progress(frac(e, k), std::string(E.name) + ": punto " + std::to_string(k + 1) + " de " + std::to_string(n));
             double ax = 0, ay = 0, ox = 0, oy = 0;
             switch (E.edge) {
-            case 0: ax = at(xa, xb, k), ay = y0 + H - inset, oy = 1; break;
-            case 1: ax = x0 + W - inset, ay = at(ya, yb, k), ox = 1; break;
-            case 2: ax = at(xb, xa, k), ay = y0 + inset, oy = -1; break;   // en sentido contrario (sin volver atrás)
-            default: ax = x0 + inset, ay = at(ya, yb, k), ox = -1; break;
+            case 0: ax = at(ra, rb2, k), ay = y0 + H - inset, oy = 1; break;
+            case 1: ax = x0 + W - inset, ay = at(ra, rb2, k), ox = 1; break;
+            case 2: ax = at(rb2, ra, k), ay = y0 + inset, oy = -1; break;   // en sentido contrario (sin volver atrás)
+            default: ax = x0 + inset, ay = at(ra, rb2, k), ox = -1; break;
             }
             geo::Point pt;
-            if (!edgePoint(E.name, index, k, ax, ay, ox, oy, located, pt))
+            if (!edgePoint(E.name, index, k, n, ax, ay, ox, oy, located, pt))
                 return r;
             located = true;
             E.out->push_back(pt);
