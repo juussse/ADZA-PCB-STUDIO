@@ -294,7 +294,9 @@ QJsonObject sectionsToJson(const calib::SectionPlan &p)
     QJsonArray secs;
     for (const auto &s : p.sections)
         secs.append(QJsonObject{{"x0", s.x0}, {"y0", s.y0}, {"w", s.w}, {"h", s.h}, {"cut", s.cut},
-                                {"fiducials", measurementsToJson(s.fiducials)}, {"fit", fitToJson(s.fit)}});
+                                {"fiducials", measurementsToJson(s.fiducials)}, {"fit", fitToJson(s.fit)},
+                                {"fitSource", QString::fromStdString(s.fitSource)}, {"wcoX", s.wcoX}, {"wcoY", s.wcoY},
+                                {"wcoKnown", s.wcoKnown}});
     QString done;
     for (char c : p.done)
         done.append(c ? QLatin1Char('1') : QLatin1Char('0'));
@@ -319,7 +321,11 @@ QJsonObject sectionsToJson(const calib::SectionPlan &p)
                                 off.append(k);
                             return QJsonObject{{"a", p.firstEdgeSelection.a}, {"b", p.firstEdgeSelection.b}, {"off", off}};
                         }()},
-                       {"fiducialsDrilled", p.fiducialsDrilled}};
+                       {"fiducialsDrilled", p.fiducialsDrilled},
+                       {"firstWco", QJsonObject{{"x", p.firstWcoX}, {"y", p.firstWcoY}, {"known", p.firstWcoKnown}}},
+                       {"lastFit", fitToJson(p.lastFit)},
+                       {"lastFitSource", QString::fromStdString(p.lastFitSource)},
+                       {"lastWco", QJsonObject{{"x", p.lastWcoX}, {"y", p.lastWcoY}, {"known", p.lastWcoKnown}}}};
 }
 
 calib::SectionPlan sectionsFromJson(const QJsonObject &o, double boardW, double boardH)
@@ -341,6 +347,9 @@ calib::SectionPlan sectionsFromJson(const QJsonObject &o, double boardW, double 
         s.cut = so.value("cut").toBool(false);
         s.fiducials = measurementsFromJson(so.value("fiducials").toArray());
         s.fit = fitFromJson(so.value("fit").toObject());
+        s.fitSource = so.value("fitSource").toString(s.fit.ok ? QStringLiteral("fiduciales") : QString()).toStdString();
+        s.wcoX = so.value("wcoX").toDouble(), s.wcoY = so.value("wcoY").toDouble();
+        s.wcoKnown = so.value("wcoKnown").toBool(false);
         p.sections.push_back(s);
     }
     for (QChar c : o.value("done").toString())
@@ -366,6 +375,13 @@ calib::SectionPlan sectionsFromJson(const QJsonObject &o, double boardW, double 
             p.firstEdgeSelection.off.push_back(v.toInt());
     }
     p.fiducialsDrilled = o.value("fiducialsDrilled").toBool(false);
+    {
+        const QJsonObject fw = o.value("firstWco").toObject(), lw = o.value("lastWco").toObject();
+        p.firstWcoX = fw.value("x").toDouble(), p.firstWcoY = fw.value("y").toDouble(), p.firstWcoKnown = fw.value("known").toBool();
+        p.lastFit = fitFromJson(o.value("lastFit").toObject());
+        p.lastFitSource = o.value("lastFitSource").toString().toStdString();
+        p.lastWcoX = lw.value("x").toDouble(), p.lastWcoY = lw.value("y").toDouble(), p.lastWcoKnown = lw.value("known").toBool();
+    }
     return p;
 }
 } // namespace

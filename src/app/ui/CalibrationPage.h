@@ -197,6 +197,14 @@ public:
     /// Fiducial que espera la guía (−1 = no hay guía en marcha).
     int guidedNext() const { return guide_.active && guide_.step < guide_.order.size() ? static_cast<int>(guide_.order[guide_.step]) : -1; }
 
+    /// La placa no se movió desde la primera colocación: la sección `k` usa la alineación de los
+    /// bordes de 1a (giro + esquina = X0 Y0) sin medir los fiduciales. Comprueba que el cero de
+    /// trabajo XY es el mismo que al medir (si no, avisa y pide confirmar).
+    bool useFirstEdgesAlignment(int k);
+    /// La placa no se movió desde la última medición (bordes de 1a o fiduciales de una sección):
+    /// la sección `k` reutiliza esa alineación (p. ej. para recargar una sección interrumpida).
+    bool reuseLastAlignment(int k);
+
     /// Herramienta del taladrado de los fiduciales (broca o fresa, con sus datos).
     calib::FiducialDrillOptions drillOptions() const;
     /// Máquina simulada: coloca la placa como la pondría el operador para la sección `k` (−1 =
@@ -359,6 +367,11 @@ private:
     int sectionsTab_ = -1;
     QComboBox *secChoice_ = nullptr;
     QComboBox *secFid_ = nullptr;          ///< fiducial sobre el que está la sonda (F1, F2, F3)
+    QPushButton *useEdges_ = nullptr, *reuseFit_ = nullptr;
+    bool assumedStillWarned_ = false;      ///< ya se avisó de que se supone que nada se movió
+    /// Asigna a la sección `k` el ajuste `fit` (de `source`), comprobando el cero de trabajo XY.
+    bool applyStoredAlignment(int k, const calib::RigidFit &fit, const std::string &source, double wcoX, double wcoY,
+                              bool wcoKnown);
     // Primera colocación: tramo (desde, hasta) y puntos de las caras inferior e izquierda
     QDoubleSpinBox *fbFrom_ = nullptr, *fbTo_ = nullptr, *flFrom_ = nullptr, *flTo_ = nullptr;
     QSpinBox *fbPts_ = nullptr, *flPts_ = nullptr;

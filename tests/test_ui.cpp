@@ -4668,3 +4668,153 @@ TEST_CASE("0.11.6: Secciones 1a: tramo y puntos de cada cara, vista previa con e
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }
+
+TEST_CASE("0.11.7: sección 1 con la alineación de los bordes (sin medir fiduciales), reutilizar tras interrumpir y cero XY cambiado")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 450;
+    mat.height = 150;
+    mat.thickness = 18;
+    m->setMaterial(mat);
+    {
+        std::string g = "(T1 D=3.175 flat end mill)\nG21 G90 G94\nS12000 M3\nG0 Z5\n";
+        char b[160];
+        for (int j = 0; j < 2; ++j)
+            for (int i = 0; i < 6; ++i) {
+                const double x = 20 + i * 72, y = 20 + j * 66;
+                std::snprintf(b, sizeof b, "G0 X%.3f Y%.3f\nG1 Z-1 F300\nG1 X%.3f F900\nG1 Y%.3f\nG1 X%.3f\nG1 Y%.3f\nG0 Z5\n", x, y,
+                              x + 24, y + 24, x, y);
+                g += b;
+            }
+        g += "M5\nM30\n";
+        QFile f(tmp.path() + "/larga.nc");
+        REQUIRE(f.open(QIODevice::WriteOnly));
+        f.write(g.c_str());
+        f.close();
+        w.importGcode({f.fileName()});
+    }
+    w.sectionPanel()->setEnabledPlan(true);
+    {
+        auto p = m->sectionPlan();
+        p.sections.clear();
+        for (double x0 : {0.0, 170.0}) {
+            calib::Section s;
+            s.x0 = x0, s.y0 = -15, s.w = 280, s.h = 180;
+            p.sections.push_back(s);
+        }
+        p.fiducials = {{212.0, 65.0}, {284.0, 65.0}, {248.0, 130.0}};
+        m->setSectionPlan(p);
+    }
+    auto *cal = w.calibrationPage();
+    auto *cnc = w.cncPage();
+    w.showTab(MainWindow::TabCnc);
+    cal->selectProbe(1);
+    auto *speed = cnc->findChild<QComboBox *>("velocidadEnvio");
+    speed->setCurrentIndex(speed->findData(1000));
+    auto *sim = cal->simulatedMachine();
+    // Antes de 1a no hay alineación que usar
+    CHECK_FALSE(cal->findChild<QPushButton *>("usarBordes1a")->isEnabled());
+    CHECK_FALSE(cal->useFirstEdgesAlignment(0));
+    // 1a y taladrado de los fiduciales
+    REQUIRE(cal->measureFirstEdges());
+    CHECK(cal->findChild<QPushButton *>("usarBordes1a")->isEnabled());
+    REQUIRE(cnc->loadFiducialDrillJob());
+    REQUIRE(cnc->startJob());
+    REQUIRE(QTest_wait([&] { return cnc->sender()->state() == JobSender::State::Finished; }, 30000));
+    const auto job = w.standardJob();
+    const auto original = cutSegments(job->job.files[0].text, 0, [](double x, double y, double &u, double &v) { u = x, v = y; });
+    std::vector<CutSeg> cut;
+    auto toBoard = [&](double x, double y, double &u, double &v) {
+        sim->cnc().machineToBoard(x + sim->cnc().wcoX(), y + sim->cnc().wcoY(), u, v);
+    };
+    auto finish = [&] {
+        REQUIRE(QTest_wait([&] { return cnc->sender()->state() == JobSender::State::Finished; }, 30000));
+        for (int f = 0; f < cnc->sender()->fileCount(); ++f) {
+            const auto c = cutSegments(cnc->sender()->file(f).text, 0, toBoard);
+            cut.insert(cut.end(), c.begin(), c.end());
+        }
+    };
+    // Sección 1: la placa no se movió desde 1a → la alineación de los bordes, sin medir fiduciales
+    REQUIRE(cal->useFirstEdgesAlignment(0));
+    {
+        const auto &s = m->sectionPlan().sections[0];
+        CHECK(s.fit.ok);
+        CHECK(s.fiducials.empty());
+        CHECK(s.fitSource == "bordes 1a");
+        CHECK(cal->findChild<QLabel *>("ajusteSeccion")->text().contains("bordes 1a"));
+    }
+    // (la alineación por bordes es menos precisa que la de fiduciales: aquí ~0,06 mm)
+    {
+        const auto &t = m->sectionPlan().sections[0].fit.t;
+        double worst = 0;
+        for (auto q : {geo::Point(0.0, 0.0), geo::Point(280.0, 0.0), geo::Point(0.0, 150.0), geo::Point(280.0, 150.0)}) {
+            double x, y;
+            sim->cnc().boardToMachine(q.x, q.y, x, y);
+            const auto e = t.apply(q);
+            worst = std::max(worst, std::hypot(e.x - (x - sim->cnc().wcoX()), e.y - (y - sim->cnc().wcoY())));
+        }
+        MESSAGE("error de la alineación por bordes en la sección 1: " << worst << " mm");
+        CHECK(worst < 0.1);
+    }
+    REQUIRE(cnc->loadSectionJob(0));
+    REQUIRE(cnc->startJob());
+    finish();
+    CHECK(m->sectionPlan().sections[0].cut);
+    // Sección 2: se corre la placa y se miden los fiduciales (automático: la simulación la coloca)
+    REQUIRE(cal->measureSectionFiducials(1));
+    CHECK(m->sectionPlan().sections[1].fitSource == "fiduciales");
+    CHECK(m->sectionPlan().lastFitSource == "fiduciales de la sección 2");
+    // Se interrumpe a mitad...
+    REQUIRE(cnc->loadSectionJob(1));
+    speed->setCurrentIndex(speed->findData(5));
+    const int rows = static_cast<int>(cnc->sender()->rows().size());
+    REQUIRE(cnc->startJob());
+    REQUIRE(QTest_wait([&] { return cnc->sender()->sentRows() > rows / 2; }, 60000));
+    cnc->stopJob();
+    QTest_wait([&] { return !cnc->sender()->busy(); }, 10000);
+    int lastDone = 0;
+    for (const auto &r : cnc->sender()->rows())
+        if (r.state == SenderRow::Done)
+            lastDone = std::max(lastDone, r.line);
+    {
+        const auto part = cutSegments(cnc->sender()->file(0).text, lastDone, toBoard);
+        cut.insert(cut.end(), part.begin(), part.end());
+    }
+    speed->setCurrentIndex(speed->findData(1000));
+    // ...y se vuelve a cargar reutilizando la alineación (sin medir otra vez)
+    REQUIRE(cal->reuseLastAlignment(1));
+    CHECK(m->sectionPlan().sections[1].fitSource == "reutilizada (fiduciales de la sección 2)");
+    REQUIRE(cnc->loadSectionJob(1));
+    REQUIRE(cnc->startJob());
+    finish();
+    CHECK(m->sectionPlan().sections[1].cut);
+    // La unión de lo cortado (en la placa real) = el programa (con la precisión de los bordes)
+    CHECK(covers(original, cut, 0.1));
+    CHECK(covers(cut, original, 0.1));
+    // Si se cambió el cero XY entre la medición y la reutilización: aviso claro y no se usa (salvo confirmar)
+    sim->cnc().setWorkOffset(sim->cnc().wcoX() + 3.0, sim->cnc().wcoY(), sim->cnc().wcoZ());
+    popup::lastMessages().clear();
+    CHECK_FALSE(cal->reuseLastAlignment(1));
+    CHECK(popup::lastMessages().join("\n").contains("El cero de trabajo XY cambió"));
+    CHECK_FALSE(cal->useFirstEdgesAlignment(0));
+    // Se guarda con el proyecto: de dónde viene cada alineación y el cero de entonces
+    const QString path = tmp.path() + "/alineaciones.adza";
+    REQUIRE(saveProject(path, *m, "x"));
+    auto loaded = loadProject(path);
+    REQUIRE(loaded.ok);
+    const auto &lp = loaded.calibration.sections;
+    CHECK(lp.sections[0].fitSource == "bordes 1a");
+    CHECK(lp.firstWcoKnown);
+    CHECK(lp.lastFit.ok);
+    CHECK(lp.lastFitSource == "fiduciales de la sección 2");
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}

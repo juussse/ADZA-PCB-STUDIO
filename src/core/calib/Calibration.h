@@ -342,6 +342,11 @@ struct Section {
     double x0 = 0, y0 = 0, w = 280, h = 180;   ///< rectángulo de la placa (mm)
     std::vector<FiducialMeasurement> fiducials; ///< medidos en esta colocación (trabajo)
     RigidFit fit;                               ///< placa → trabajo de esta colocación
+    /// De dónde viene `fit`: "fiduciales", "bordes 1a" o "reutilizada (…)".
+    std::string fitSource;
+    /// Desfase de trabajo (G54, mm de máquina) cuando se obtuvo `fit`: si cambia, el ajuste ya no vale.
+    double wcoX = 0, wcoY = 0;
+    bool wcoKnown = false;
     bool cut = false;                           ///< ya se cortó entera
     bool contains(const geo::BBox &b) const
     {
@@ -369,6 +374,14 @@ struct SectionPlan {
     PointSelection firstEdgeSelection;
     /// Primera colocación: bordes inferior e izquierdo (escuadrados) y esquina = X0 Y0.
     EdgeResult firstEdges;
+    double firstWcoX = 0, firstWcoY = 0;         ///< desfase de trabajo al medir los bordes
+    bool firstWcoKnown = false;
+    /// Última alineación medida (bordes de 1a o fiduciales de una sección), para reutilizarla si
+    /// la placa no se movió: el ajuste, de dónde viene y el desfase de trabajo de entonces.
+    RigidFit lastFit;
+    std::string lastFitSource;
+    double lastWcoX = 0, lastWcoY = 0;
+    bool lastWcoKnown = false;
     std::string firstEdgesDate;
     bool fiducialsDrilled = false;
 };

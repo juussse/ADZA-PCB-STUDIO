@@ -600,6 +600,19 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         rowS->addWidget(secSearch_);
         rowS->addStretch();
         v->addLayout(rowS);
+        // Sin medir: la placa no se movió desde la última alineación
+        useEdges_ = new QPushButton(QStringLiteral("La placa no se ha movido: usar la alineación de los bordes (1a)"));
+        useEdges_->setObjectName(QStringLiteral("usarBordes1a"));
+        useEdges_->setToolTip(QStringLiteral("Para las secciones que se cortan en la misma colocación que «1a» (la primera, o "
+                                             "varias si caben): no hace falta medir los fiduciales."));
+        connect(useEdges_, &QPushButton::clicked, this, [this] { useFirstEdgesAlignment(sectionChoice()); });
+        reuseFit_ = new QPushButton(QStringLiteral("La placa no se ha movido: reutilizar la última alineación medida"));
+        reuseFit_->setObjectName(QStringLiteral("reutilizarAlineacion"));
+        reuseFit_->setToolTip(QStringLiteral("La de «1a» o la de la última medición de fiduciales (p. ej. para volver a cargar una "
+                                             "sección interrumpida)."));
+        connect(reuseFit_, &QPushButton::clicked, this, [this] { reuseLastAlignment(sectionChoice()); });
+        v->addWidget(useEdges_);
+        v->addWidget(reuseFit_);
         auto *bCut = new QPushButton(QStringLiteral("2b. Cargar el corte de la sección"));
         bCut->setObjectName(QStringLiteral("cortarSeccion"));
         connect(bCut, &QPushButton::clicked, this, [this] { emit cutSectionRequested(sectionChoice()); });
@@ -2920,9 +2933,10 @@ void CalibrationPage::refreshSectionsTab()
     secChoice_->clear();
     for (size_t k = 0; k < plan.sections.size(); ++k) {
         const auto &s = plan.sections[k];
-        secChoice_->addItem(QStringLiteral("Sección %1%2").arg(k + 1).arg(s.cut ? QStringLiteral(" (cortada)")
-                                                                         : s.fit.ok ? QStringLiteral(" (medida)")
-                                                                                    : QString()));
+        secChoice_->addItem(QStringLiteral("Sección %1%2").arg(k + 1).arg(
+            s.cut ? QStringLiteral(" (cortada)")
+                  : s.fit.ok ? QStringLiteral(" (alineada: %1)").arg(QString::fromStdString(s.fitSource))
+                             : QString()));
     }
     secChoice_->setCurrentIndex(std::min(keep, secChoice_->count() - 1));
     if (fbFrom_) {
@@ -2937,6 +2951,13 @@ void CalibrationPage::refreshSectionsTab()
         flTo_->setSpecialValueText(QStringLiteral("alcance (%1)").arg(num(s.height, 0)));
     }
     updating_ = wasUpdating;
+    if (useEdges_) {
+        useEdges_->setEnabled(plan.enabled && plan.firstEdges.measured);
+        reuseFit_->setEnabled(plan.enabled && plan.lastFit.ok);
+        reuseFit_->setText(plan.lastFit.ok ? QStringLiteral("La placa no se ha movido: reutilizar la última alineación (%1)")
+                                                 .arg(QString::fromStdString(plan.lastFitSource))
+                                           : QStringLiteral("La placa no se ha movido: reutilizar la última alineación medida"));
+    }
     if (!plan.enabled) {
         secInfo_->setText(QStringLiteral("<span style='color:#b9770e'>El corte por secciones no está activado (Preparar → "
                                          "Placa por secciones).</span>"));
@@ -2958,13 +2979,15 @@ void CalibrationPage::refreshSectionsTab()
         secFit_->setText(QStringLiteral("Sección %1: fiduciales sin medir en esta colocación.").arg(k + 1));
         return;
     }
-    secFit_->setText(QStringLiteral("Sección %1: giro <b>%2°</b>, desplazamiento X %3, Y %4 mm; residuo máximo %5%6 mm%7.")
+    secFit_->setText(QStringLiteral("Sección %1 (alineación: <b>%8</b>): giro <b>%2°</b>, desplazamiento X %3, Y %4 mm; "
+                                    "residuo máximo %5%6 mm%7.")
                          .arg(k + 1)
                          .arg(num(s.fit.t.angleDeg(), 3), num(s.fit.t.tx), num(s.fit.t.ty))
                          .arg(s.fit.maxResidual > 0.05 ? QStringLiteral("<span style='color:#c0392b'><b>") : QString())
                          .arg(num(s.fit.maxResidual))
                          .arg(s.fit.maxResidual > 0.05 ? QStringLiteral("</b> (más de 0,05: revise la placa y la sonda)</span>")
-                                                       : QString()));
+                                                       : QString())
+                         .arg(QString::fromStdString(s.fitSource.empty() ? std::string("fiduciales") : s.fitSource)));
 }
 
 void CalibrationPage::placeSimulatedSection(int k)
@@ -3035,6 +3058,13 @@ bool CalibrationPage::measureFirstEdges()
         plan = model_->sectionPlan();
         plan.firstEdges = run.edges;
         plan.firstEdgesDate = now().toStdString();
+        const QVector3D wco = link_->workOffset();
+        plan.firstWcoX = wco.x(), plan.firstWcoY = wco.y(), plan.firstWcoKnown = link_->isConnected();
+        plan.lastFit = calib::RigidFit{};
+        plan.lastFit.ok = true;
+        plan.lastFit.t = run.edges.t;
+        plan.lastFitSource = "bordes 1a";
+        plan.lastWcoX = plan.firstWcoX, plan.lastWcoY = plan.firstWcoY, plan.lastWcoKnown = plan.firstWcoKnown;
         model_->setSectionPlan(plan);
     }
     report(run, QStringLiteral("Bordes inferior e izquierdo"));
@@ -3344,6 +3374,14 @@ bool CalibrationPage::finishSectionFit(int k, const std::vector<calib::FiducialM
     auto &s = plan.sections[static_cast<size_t>(k)];
     s.fiducials = meas;
     s.fit = fit;
+    s.fitSource = "fiduciales";
+    const QVector3D wco = link_->workOffset();
+    s.wcoX = wco.x(), s.wcoY = wco.y(), s.wcoKnown = link_->isConnected();
+    if (fit.ok) {
+        plan.lastFit = fit;
+        plan.lastFitSource = "fiduciales de la sección " + std::to_string(k + 1);
+        plan.lastWcoX = s.wcoX, plan.lastWcoY = s.wcoY, plan.lastWcoKnown = s.wcoKnown;
+    }
     model_->setSectionPlan(plan);
     all.ok = fit.ok;
     char buf[200];
@@ -3362,6 +3400,72 @@ bool CalibrationPage::finishSectionFit(int k, const std::vector<calib::FiducialM
                            .arg(num(fit.maxResidual)));
     refreshSectionsTab();
     return fit.ok;
+}
+
+// --- Reutilizar una alineación (la placa no se movió) ------------------------------------
+bool CalibrationPage::applyStoredAlignment(int k, const calib::RigidFit &fit, const std::string &source, double wcoX,
+                                           double wcoY, bool wcoKnown)
+{
+    auto plan = model_->sectionPlan();
+    if (!plan.enabled || k < 0 || k >= static_cast<int>(plan.sections.size()) || !fit.ok)
+        return false;
+    setSectionChoice(k);
+    const QVector3D wco = link_->workOffset();
+    const bool nowKnown = link_->isConnected();
+    if (wcoKnown && nowKnown) {
+        const double dx = wco.x() - wcoX, dy = wco.y() - wcoY;
+        if (std::hypot(dx, dy) > 0.01) {
+            // Se volvió a fijar el cero XY: la alineación medida ya no corresponde
+            if (!popup::question(this, QStringLiteral("Alineación de la sección %1").arg(k + 1),
+                                 QStringLiteral("El cero de trabajo XY cambió desde que se midió la alineación (%1): se movió "
+                                                "%2 mm en X y %3 mm en Y. Así la alineación ya no vale: lo seguro es medir los "
+                                                "fiduciales.\n\n¿Usarla igualmente?")
+                                     .arg(QString::fromStdString(source), num(dx), num(dy)),
+                                 false))
+                return false;
+        }
+    } else if (!assumedStillWarned_) {
+        assumedStillWarned_ = true;
+        popup::info(this, QStringLiteral("Alineación de la sección %1").arg(k + 1),
+                    QStringLiteral("No se puede comprobar el cero de trabajo de entonces: se supone que ni la placa ni el cero "
+                                   "XY se movieron desde la medición (%1).")
+                        .arg(QString::fromStdString(source)));
+    }
+    auto &s = plan.sections[static_cast<size_t>(k)];
+    s.fit = fit;
+    s.fiducials.clear();
+    s.fitSource = source;
+    s.wcoX = wcoX, s.wcoY = wcoY, s.wcoKnown = wcoKnown;
+    model_->setSectionPlan(plan);
+    result_->setText(QStringLiteral("Sección %1: alineación «%2» (sin medir los fiduciales). Se supone que la placa no se movió.")
+                         .arg(k + 1)
+                         .arg(QString::fromStdString(source)));
+    refreshSectionsTab();
+    return true;
+}
+
+bool CalibrationPage::useFirstEdgesAlignment(int k)
+{
+    const auto &plan = model_->sectionPlan();
+    if (!plan.firstEdges.measured) {
+        popup::warning(this, QStringLiteral("Secciones"), QStringLiteral("Mida antes los bordes inferior e izquierdo (1a)."));
+        return false;
+    }
+    calib::RigidFit fit;
+    fit.ok = true;
+    fit.t = plan.firstEdges.t;
+    return applyStoredAlignment(k, fit, "bordes 1a", plan.firstWcoX, plan.firstWcoY, plan.firstWcoKnown);
+}
+
+bool CalibrationPage::reuseLastAlignment(int k)
+{
+    const auto plan = model_->sectionPlan();
+    if (!plan.lastFit.ok) {
+        popup::warning(this, QStringLiteral("Secciones"), QStringLiteral("Todavía no hay ninguna alineación medida."));
+        return false;
+    }
+    return applyStoredAlignment(k, plan.lastFit, "reutilizada (" + plan.lastFitSource + ")", plan.lastWcoX, plan.lastWcoY,
+                                plan.lastWcoKnown);
 }
 
 } // namespace adza::app
