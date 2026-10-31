@@ -71,7 +71,7 @@ CMake (Compilar → Ejecutar CMake).
 | `CMakeLists.txt` | Proyecto principal. **Aquí está la versión** (`project(... VERSION 0.9.6 ...)`), las opciones `ADZA_BUILD_APP`, `ADZA_BUILD_TESTS`, `ADZA_OPTIMIZE_CORE_IN_DEBUG`, la búsqueda de Qt 6 (Core, Gui, Widgets, Concurrent; SerialPort opcional) y la biblioteca `miniz`. |
 | `README.md` | Presentación, tabla de estado por versión, cómo compilar. |
 | `LICENSE` | Licencia MIT. |
-| `empaquetar_windows.bat` | (en tu copia de Windows) Crea `AdzaPCB_portable\` y `AdzaPCB_portable.zip` con `windeployqt` y las DLL de MinGW, para llevar el programa a otra PC. |
+| `empaquetar_windows.bat` | (en tu copia de Windows) **Compila en Release desde el código actual** (CMake de Qt, carpeta `build\Desktop_Qt_6_11_1_MinGW_64_bit_Release`) y crea `AdzaPCB_portable\` (con `VERSION.txt`) y `AdzaPCB_portable.zip` con `windeployqt` y las DLL de MinGW, para llevar el programa a otra PC. Si la compilación falla, o hay un `Adza_pcb_studio.exe` abierto desde esa carpeta o desde el paquete, se detiene sin empaquetar (antes solo copiaba el `.exe` que hubiera en la carpeta Release, aunque fuera viejo). |
 | `.gitignore` | Excluye `build/`, el portable y el ZIP. |
 | `docs/` | Documentación (ver §8). |
 | `external/` | Bibliotecas de terceros incluidas (ver §7). |
