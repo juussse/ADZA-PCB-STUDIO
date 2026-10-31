@@ -55,6 +55,9 @@
 #include <QMenu>
 #include <QStyle>
 #include <QSettings>
+#include <optional>
+#include <QSet>
+#include <QRegularExpression>
 #include <QSplitter>
 #include <QTimer>
 #include <QStackedWidget>
@@ -154,6 +157,7 @@ MainWindow::MainWindow(QWidget *parent)
     materialPanel_ = new MaterialPanel(model_);
     gcodePanel_ = new GcodeJobPanel(model_);
     connect(gcodePanel_, &GcodeJobPanel::openRequested, this, &MainWindow::chooseGcodeFiles);
+    connect(gcodePanel_, &GcodeJobPanel::reloadRequested, this, [this](int i) { reloadGcodeInteractive(i); });
     sectionPanel_ = new SectionPanel(model_, [this] { return machine_; });
     connect(sectionPanel_, &SectionPanel::selectedSectionChanged, this, [this](int i) {
         viewer_->setSelectedSection(i);
@@ -925,6 +929,8 @@ void MainWindow::buildMenus()
     mFile->addSeparator();
     actImport_ = mFile->addAction(QStringLiteral("Importar archivos de fabricación…"), QKeySequence(Qt::CTRL | Qt::Key_I), this, &MainWindow::chooseFiles);
     actImportZip_ = mFile->addAction(QStringLiteral("Importar ZIP…"), this, &MainWindow::chooseZip);
+    mFile->addAction(QStringLiteral("Recargar G-code…"), this, [this] { reloadGcodeInteractive(); })
+        ->setObjectName(QStringLiteral("recargarGcodeMenu"));
     mFile->addSeparator();
     mFile->addAction(QStringLiteral("Quitar todas las capas"), this, [this] { model_->clear(); });
     mFile->addSeparator();
@@ -1038,6 +1044,192 @@ void MainWindow::importGcode(const QStringList &paths)
         statusBar()->showMessage(QStringLiteral("Abiertos %1 programa(s) G-code").arg(add.size()), 6000);
     }
     emit importFinished();
+}
+
+void MainWindow::reloadGcodeInteractive(int index)
+{
+    const auto &progs = model_->gcodePrograms();
+    if (index < 0)
+        index = gcodePanel_->selectedFile();
+    if (index < 0 && progs.size() == 1)
+        index = 0;
+    if (!model_->isStandardMode() || index < 0 || index >= progs.size()) {
+        popup::info(this, QStringLiteral("Recargar G-code"), QStringLiteral("Elija en Preparar el programa G-code que quiere recargar."));
+        return;
+    }
+    const GcodeSource &cur = progs[index];
+    // Si el archivo de origen cambió en disco, se ofrece directamente
+    if (!cur.origin.isEmpty()) {
+        QFile f(cur.origin);
+        if (f.open(QIODevice::ReadOnly) && f.readAll() != cur.text
+            && popup::question(this, QStringLiteral("Recargar G-code"),
+                               QStringLiteral("«%1» cambió en disco desde que se abrió:\n%2\n\n¿Recargarlo desde ahí?")
+                                   .arg(cur.name, cur.origin),
+                               true)) {
+            reloadGcode(index, cur.origin);
+            return;
+        }
+    }
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Recargar «%1»").arg(cur.name), cur.origin,
+        QStringLiteral("G-code (*.nc *.gcode *.ngc *.tap *.cnc *.gc *.txt);;Todos los archivos (*)"));
+    if (!path.isEmpty())
+        reloadGcode(index, path);
+}
+
+bool MainWindow::reloadGcode(int index, const QString &path)
+{
+    const auto &progs = model_->gcodePrograms();
+    if (!model_->isStandardMode() || index < 0 || index >= progs.size())
+        return false;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        popup::warning(this, QStringLiteral("Recargar G-code"), QStringLiteral("No se pudo leer «%1»: %2").arg(path, f.errorString()));
+        return false;
+    }
+    GcodeSource src = progs[index];
+    src.text = f.readAll();
+    src.name = QFileInfo(path).fileName();
+    src.origin = QFileInfo(path).absoluteFilePath();
+    // El cambio, ensayado en una copia del proyecto
+    ProjectModel tmp;
+    tmp.setWorkMode(model_->workMode());
+    tmp.restore(model_->snapshot());
+    tmp.replaceGcodeProgram(index, src);
+    const StandardJob oldJob = buildStandardJob(*model_, machine_), newJob = buildStandardJob(tmp, machine_);
+    QStringList warn;
+    // Validación (como al importar) y avisos nuevos (placa, recorrido…)
+    if (static_cast<size_t>(index) < newJob.fileDiagnostics.size()) {
+        const auto &nd = newJob.fileDiagnostics[static_cast<size_t>(index)];
+        QSet<QString> before;
+        if (static_cast<size_t>(index) < oldJob.fileDiagnostics.size())
+            for (const auto &d : oldJob.fileDiagnostics[static_cast<size_t>(index)])
+                before.insert(QString::fromStdString(d.message));
+        int errors = 0;
+        for (const auto &d : nd) {
+            const QString msg = QString::fromStdString(d.message);
+            if (d.severity == Severity::Error) {
+                if (++errors <= 3)
+                    warn << QStringLiteral("Error%1: %2").arg(d.line > 0 ? QStringLiteral(" (línea %1)").arg(d.line) : QString(), msg);
+            } else if (d.severity == Severity::Warning && !before.contains(msg)) {
+                warn << QStringLiteral("Aviso nuevo%1: %2").arg(d.line > 0 ? QStringLiteral(" (línea %1)").arg(d.line) : QString(), msg);
+            }
+        }
+        if (errors > 3)
+            warn << QStringLiteral("… y %1 errores más.").arg(errors - 3);
+    }
+    // Tamaño de lo que corta
+    auto boundsOf = [](const StandardJob &j, int i, double &x0, double &y0, double &x1, double &y1) {
+        return static_cast<size_t>(i) < j.programs.size() && j.programs[static_cast<size_t>(i)]
+               && gcode::feedBounds(*j.programs[static_cast<size_t>(i)], x0, y0, x1, y1);
+    };
+    {
+        double a0, b0, a1, b1, c0, d0, c1, d1;
+        const bool o = boundsOf(oldJob, index, a0, b0, a1, b1), n = boundsOf(newJob, index, c0, d0, c1, d1);
+        if (o && n && (std::fabs((a1 - a0) - (c1 - c0)) > 0.01 || std::fabs((b1 - b0) - (d1 - d0)) > 0.01))
+            warn << QStringLiteral("Cambia de tamaño: lo que corta pasa de %1 × %2 a %3 × %4 mm.")
+                        .arg(a1 - a0, 0, 'f', 2)
+                        .arg(b1 - b0, 0, 'f', 2)
+                        .arg(c1 - c0, 0, 'f', 2)
+                        .arg(d1 - d0, 0, 'f', 2);
+        const auto &mat = model_->material();
+        if (n && (c0 < -0.01 || d0 < -0.01 || c1 > mat.width + 0.01 || d1 > mat.height + 0.01))
+            warn << QStringLiteral("Se sale de la placa (corta de X %1 a %2 e Y %3 a %4; la placa mide %5 × %6 mm).")
+                        .arg(c0, 0, 'f', 1)
+                        .arg(c1, 0, 'f', 1)
+                        .arg(d0, 0, 'f', 1)
+                        .arg(d1, 0, 'f', 1)
+                        .arg(mat.width, 0, 'f', 0)
+                        .arg(mat.height, 0, 'f', 0);
+        if (n && !model_->sectionPlan().enabled && (c1 - c0 > machine_.travelX + 0.01 || d1 - d0 > machine_.travelY + 0.01))
+            warn << QStringLiteral("Es mayor que el recorrido de la máquina (%1 × %2 mm).").arg(machine_.travelX).arg(machine_.travelY);
+        // El mapa de alturas ya no cubre el trabajo
+        const auto &hm = model_->calibration().side(board::MachiningSide::Top).heightMap;
+        if (n && hm.measured() && !hm.covers(c0, d0, c1, d1) && (!o || hm.covers(a0, b0, a1, b1)))
+            warn << QStringLiteral("El mapa de alturas medido ya no cubre lo que corta el programa.");
+    }
+    // Pivote «Centro de lo que corta»
+    const auto &jt = model_->jobTransform();
+    if (!jt.identity() && jt.pivot == gcode::JobTransform::Pivot::CutCenter
+        && std::hypot(newJob.pivotX - oldJob.pivotX, newJob.pivotY - oldJob.pivotY) > 0.01)
+        warn << QStringLiteral("La colocación gira, espeja o escala alrededor del «Centro de lo que corta»: con el nuevo "
+                               "archivo ese centro pasa de X %1, Y %2 a X %3, Y %4 (todo se coloca algo distinto).")
+                    .arg(oldJob.pivotX, 0, 'f', 2)
+                    .arg(oldJob.pivotY, 0, 'f', 2)
+                    .arg(newJob.pivotX, 0, 'f', 2)
+                    .arg(newJob.pivotY, 0, 'f', 2);
+    // Unidades y herramientas
+    {
+        const QRegularExpression inch(QStringLiteral("\\bG0*20(?![0-9])"));
+        if (inch.match(QString::fromLatin1(progs[index].text)).hasMatch() != inch.match(QString::fromLatin1(src.text)).hasMatch())
+            warn << QStringLiteral("Cambian las unidades (G20 pulgadas / G21 mm).");
+        auto tools = [](const StandardJob &j, int i) {
+            QStringList t;
+            if (static_cast<size_t>(i) < j.job.files.size())
+                for (const auto &tl : j.job.files[static_cast<size_t>(i)].toolsByLine)
+                    t << QString::number(tl.second.diameter, 'f', 3);
+            t.removeDuplicates();
+            t.sort();
+            return t;
+        };
+        const QStringList to = tools(oldJob, index), tn = tools(newJob, index);
+        if (to != tn)
+            warn << QStringLiteral("Cambian las herramientas: Ø %1 → Ø %2 mm.").arg(to.join(QStringLiteral(", ")), tn.join(QStringLiteral(", ")));
+    }
+    // Secciones: lo hecho, emparejado por geometría
+    QString summary;
+    std::optional<calib::SectionPlan> plan;
+    if (model_->sectionPlan().enabled) {
+        const auto &p = model_->sectionPlan();
+        const SectionsView ov = app::sectionsView(*model_, oldJob, machine_, -1);
+        const SectionsView nv = app::sectionsView(tmp, newJob, machine_, -1);
+        const bool hadDone = ov.doneValid && !p.done.empty();
+        const auto r = calib::remapDone(ov.assignment, ov.programs, hadDone ? p.done : std::vector<char>{}, nv.assignment,
+                                        nv.programs);
+        summary = QStringLiteral("%1 trayectorias iguales (se conservan %2 hechas), %3 nuevas o cambiadas, %4 eliminadas.")
+                      .arg(r.same)
+                      .arg(r.keptDone)
+                      .arg(r.changed)
+                      .arg(r.removed);
+        if (r.lostDone)
+            summary += QStringLiteral(" %1 de las hechas cambiaron o ya no están (las cambiadas quedan por hacer).").arg(r.lostDone);
+        if (!hadDone && !p.done.empty())
+            summary += QStringLiteral(" (Lo marcado como hecho ya no correspondía a los programas: se sigue sin saber.)");
+        if (nv.assignment.unplaceable.size() > ov.assignment.unplaceable.size())
+            warn << QStringLiteral("%1 trozo(s) quedan fuera de todas las secciones (en violeta): mueva o añada secciones.")
+                        .arg(nv.assignment.unplaceable.size());
+        if (nv.assignment.fiducialHazard.size() > ov.assignment.fiducialHazard.size())
+            warn << QStringLiteral("%1 trozo(s) pasan por un fiducial (se apartan para la última sección).")
+                        .arg(nv.assignment.fiducialHazard.size());
+        if (hadDone) {
+            calib::SectionPlan np = p;
+            np.done = r.done;
+            np.programKey = nv.programKey;
+            // Una sección «cortada» con algo nuevo por hacer vuelve a estar por cortar
+            for (size_t k = 0; k < np.sections.size(); ++k) {
+                bool pending = false;
+                for (size_t i = 0; i < nv.assignment.pieces.size(); ++i)
+                    pending = pending || (nv.assignment.pieces[i].section == static_cast<int>(k) && !np.done[i]);
+                if (pending)
+                    np.sections[k].cut = false;
+            }
+            plan = np;
+        }
+    } else {
+        summary = src.text == progs[index].text ? QStringLiteral("El programa es idéntico al actual.")
+                                                : QStringLiteral("El programa cambia.");
+    }
+    QString text = QStringLiteral("Recargar «%1» desde\n%2\n\n%3").arg(progs[index].name, src.origin, summary);
+    if (!warn.isEmpty())
+        text += QStringLiteral("\n\nAvisos:\n• ") + warn.join(QStringLiteral("\n• "));
+    text += QStringLiteral("\n\nSe conservan la colocación, el material, las secciones, los fiduciales, las alineaciones, "
+                           "los bordes (1a) y el mapa de alturas. ¿Recargar? (Edición → Deshacer lo revierte)");
+    lastReloadSummary_ = text;
+    if (!popup::question(this, QStringLiteral("Recargar G-code"), text, true))
+        return false;
+    model_->replaceGcodeProgram(index, src, plan ? &*plan : nullptr);
+    statusBar()->showMessage(QStringLiteral("Recargado «%1»: %2").arg(src.name, summary), 8000);
+    return true;
 }
 
 void MainWindow::refreshStandardJob()

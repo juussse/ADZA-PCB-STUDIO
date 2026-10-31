@@ -163,6 +163,25 @@ std::string fiducialDrillProgram(const std::vector<geo::Point> &centers, double 
 /// que asignar o `target` no vale.
 bool assignLastMeasurement(SectionPlan &plan, int target, std::string *why = nullptr);
 
+/// Recorrido de un trozo (placa, mm, con Z): el de sus movimientos de corte si es una trayectoria
+/// entera, o sus puntos si es la parte de una partida.
+std::vector<cam::Point3> pieceGeometry(const Piece &pc, const std::vector<const gcode::Program *> &programs);
+
+/// Al recargar un programa: empareja los trozos nuevos con los antiguos por geometría (la misma
+/// secuencia de puntos y Z a menos de `tol` mm y la misma herramienta). Los iguales conservan su
+/// «hecho»; los demás quedan por hacer.
+struct DoneRemap {
+    std::vector<char> done;     ///< por trozo nuevo
+    int same = 0;               ///< trozos nuevos iguales a uno antiguo
+    int keptDone = 0;           ///< de ellos, hechos (se conservan)
+    int changed = 0;            ///< nuevos o cambiados (por hacer)
+    int removed = 0;            ///< antiguos sin pareja (ya no están)
+    int lostDone = 0;           ///< hechos que ya no están o cambiaron
+};
+DoneRemap remapDone(const SectionAssignment &oldA, const std::vector<const gcode::Program *> &oldPrograms,
+                    const std::vector<char> &oldDone, const SectionAssignment &newA,
+                    const std::vector<const gcode::Program *> &newPrograms, double tol = 0.01);
+
 /// Firma de los programas (para saber si `done` sigue valiendo).
 std::string programsKey(const std::vector<std::string> &texts);
 

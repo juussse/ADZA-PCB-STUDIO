@@ -729,3 +729,56 @@ TEST_CASE("0.11.8: asignar la última medición de fiduciales a otra sección si
     CHECK(p.sections[2].fit.t.tx == doctest::Approx(7));
     CHECK(p.sections[1].fit.ok);
 }
+
+TEST_CASE("0.11.10: recargar un programa: lo hecho se empareja por geometría")
+{
+    auto prog = [](double shift) {
+        std::string g = "G21 G90\nS10000 M3\nG0 Z5\n";
+        char b[200];
+        for (int i = 0; i < 4; ++i) {
+            const double x = 10 + i * 30 + (i == 2 ? shift : 0.0);
+            std::snprintf(b, sizeof b, "G0 X%.3f Y10\nG1 Z-1 F300\nG1 X%.3f F800\nG1 Y30\nG0 Z5\n", x, x + 20);
+            g += b;
+        }
+        return gcode::parseProgram(g + "M5\nM30\n", {});
+    };
+    calib::SectionPlan plan;
+    plan.enabled = true;
+    calib::Section s;
+    s.x0 = 0, s.y0 = 0, s.w = 200, s.h = 100;
+    plan.sections = {s};
+    auto assign = [&](const gcode::Program &p, std::vector<const gcode::Program *> &ps) {
+        ps = {&p};
+        return calib::assignSections(plan, calib::splitTrajectories(p, 0, 0, {}), ps);
+    };
+    const auto a = prog(0), same = prog(0), moved = prog(0.5), tiny = prog(0.004);
+    std::vector<const gcode::Program *> pa, pb;
+    const auto A = assign(a, pa);
+    REQUIRE(A.pieces.size() == 4);
+    const std::vector<char> done = {1, 1, 1, 0};
+    {
+        const auto B = assign(same, pb);
+        const auto r = calib::remapDone(A, pa, done, B, pb);
+        CHECK(r.same == 4);
+        CHECK(r.keptDone == 3);
+        CHECK(r.done == done);
+        CHECK(r.changed == 0);
+        CHECK(r.removed == 0);
+    }
+    {
+        // El tercero se movió 0,5 mm: pendiente; los demás conservan su estado
+        const auto B = assign(moved, pb);
+        const auto r = calib::remapDone(A, pa, done, B, pb);
+        CHECK(r.same == 3);
+        CHECK(r.keptDone == 2);
+        CHECK(r.changed == 1);
+        CHECK(r.removed == 1);
+        CHECK(r.lostDone == 1);
+        CHECK(r.done == std::vector<char>{1, 1, 0, 0});
+    }
+    {
+        // Menos de 0,01 mm: es la misma
+        const auto B = assign(tiny, pb);
+        CHECK(calib::remapDone(A, pa, done, B, pb).done == done);
+    }
+}

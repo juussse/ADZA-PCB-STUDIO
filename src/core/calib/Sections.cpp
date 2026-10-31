@@ -728,6 +728,79 @@ std::string fiducialDrillProgram(const std::vector<geo::Point> &centers, double 
     return o2.str();
 }
 
+std::vector<cam::Point3> pieceGeometry(const Piece &pc, const std::vector<const gcode::Program *> &programs)
+{
+    if (!pc.whole || !pc.pts.empty())
+        return pc.pts;
+    std::vector<cam::Point3> out;
+    if (pc.program < 0 || pc.program >= static_cast<int>(programs.size()) || !programs[static_cast<size_t>(pc.program)])
+        return out;
+    const auto &mv = programs[static_cast<size_t>(pc.program)]->moves;
+    for (size_t i = pc.firstMove; i <= pc.lastMove && i < mv.size(); ++i) {
+        if (out.empty())
+            out.push_back(mv[i].from);
+        out.push_back(mv[i].to);
+    }
+    return out;
+}
+
+DoneRemap remapDone(const SectionAssignment &oldA, const std::vector<const gcode::Program *> &oldPrograms,
+                    const std::vector<char> &oldDone, const SectionAssignment &newA,
+                    const std::vector<const gcode::Program *> &newPrograms, double tol)
+{
+    DoneRemap r;
+    std::vector<std::vector<cam::Point3>> oldG, newG;
+    for (const auto &pc : oldA.pieces)
+        oldG.push_back(pieceGeometry(pc, oldPrograms));
+    for (const auto &pc : newA.pieces)
+        newG.push_back(pieceGeometry(pc, newPrograms));
+    auto close = [&](const cam::Point3 &a, const cam::Point3 &b) {
+        return std::fabs(a.x - b.x) <= tol && std::fabs(a.y - b.y) <= tol && std::fabs(a.z - b.z) <= tol;
+    };
+    auto same = [&](size_t o, size_t n) {
+        const auto &a = oldG[o], &b = newG[n];
+        if (a.size() != b.size() || a.empty())
+            return false;
+        if (std::fabs(oldA.pieces[o].toolDiameter - newA.pieces[n].toolDiameter) > 1e-6)
+            return false;
+        if (!close(a.front(), b.front()) || !close(a.back(), b.back()))
+            return false;
+        for (size_t i = 0; i < a.size(); ++i)
+            if (!close(a[i], b[i]))
+                return false;
+        return true;
+    };
+    std::vector<char> used(oldA.pieces.size(), 0);
+    r.done.assign(newA.pieces.size(), 0);
+    size_t hint = 0;   // normalmente en el mismo orden: se busca primero desde el siguiente al último emparejado
+    for (size_t n = 0; n < newA.pieces.size(); ++n) {
+        size_t match = oldA.pieces.size();
+        for (size_t step = 0; step < oldA.pieces.size(); ++step) {
+            const size_t o = (hint + step) % oldA.pieces.size();
+            if (!used[o] && same(o, n)) {
+                match = o;
+                break;
+            }
+        }
+        if (match < oldA.pieces.size()) {
+            used[match] = 1;
+            hint = match + 1;
+            ++r.same;
+            const bool d = match < oldDone.size() && oldDone[match];
+            r.done[n] = d ? 1 : 0;
+            r.keptDone += d;
+        } else {
+            ++r.changed;
+        }
+    }
+    for (size_t o = 0; o < oldA.pieces.size(); ++o)
+        if (!used[o]) {
+            ++r.removed;
+            r.lostDone += o < oldDone.size() && oldDone[o];
+        }
+    return r;
+}
+
 namespace {
 /// Solo la alineación de una sección (no su rectángulo ni si está cortada).
 void copyAlignment(const Section &from, Section &to)

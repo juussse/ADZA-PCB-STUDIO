@@ -5273,3 +5273,158 @@ TEST_CASE("0.11.9: taladrar los fiduciales sin medir bordes (placa girada 0,3° 
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }
+
+TEST_CASE("0.11.10: «Recargar G-code»: idéntico, un tramo cambiado, una trayectoria fuera de las secciones, más grande, deshacer y proyecto")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 450;
+    mat.height = 150;
+    mat.thickness = 18;
+    m->setMaterial(mat);
+    // 12 cuadrados; `change` mueve el 3.º; `extra` añade uno; `big` uno enorme
+    auto program = [&](const QString &name, double change, bool extra, bool big) {
+        std::string g = "(T1 D=3.175 flat end mill)\nG21 G90 G94\nS12000 M3\nG0 Z5\n";
+        char b[200];
+        for (int j = 0; j < 2; ++j)
+            for (int i = 0; i < 6; ++i) {
+                const double x = 20 + i * 72 + (j == 0 && i == 2 ? change : 0.0), y = 20 + j * 66;
+                std::snprintf(b, sizeof b, "G0 X%.3f Y%.3f\nG1 Z-1 F300\nG1 X%.3f F900\nG1 Y%.3f\nG1 X%.3f\nG1 Y%.3f\nG0 Z5\n", x, y,
+                              x + 24, y + 24, x, y);
+                g += b;
+            }
+        if (extra)
+            g += "G0 X200 Y168\nG1 Z-1 F300\nG1 X230 F900\nG0 Z5\n";   // fuera de las secciones (y de la placa)
+        if (big)
+            g += "G0 X-20 Y-20\nG1 Z-1 F300\nG1 X480 F900\nG0 Z5\n";
+        g += "M5\nM30\n";
+        QFile f(tmp.path() + "/" + name);
+        REQUIRE(f.open(QIODevice::WriteOnly));
+        f.write(g.c_str());
+        f.close();
+        return f.fileName();
+    };
+    const QString path = program("placa.nc", 0, false, false);
+    w.importGcode({path});
+    // Colocación, secciones, fiduciales, alineaciones, 1a y lo hecho
+    gcode::JobTransform jt;
+    jt.dx = 0.5, jt.dy = -0.25;
+    m->setJobTransform(jt);
+    w.sectionPanel()->setEnabledPlan(true);
+    {
+        auto p = m->sectionPlan();
+        p.sections.clear();
+        for (double x0 : {0.0, 170.0}) {
+            calib::Section s;
+            s.x0 = x0, s.y0 = -15, s.w = 280, s.h = 180;
+            p.sections.push_back(s);
+        }
+        p.fiducials = {{212.0, 65.0}, {284.0, 65.0}, {248.0, 130.0}};
+        p.fiducialsDrilled = true;
+        p.sections[0].fit.ok = true, p.sections[0].fit.t.tx = 1.25, p.sections[0].fitSource = "fiduciales";
+        p.sections[0].fiducials = {{true, 1, 2, true, 6}, {true, 3, 4, true, 6}, {true, 5, 6, true, 6}};
+        const std::vector<geo::Point> none, bottom{{20.0, 0.0}, {200.0, 0.0}}, left{{0.0, 10.0}, {0.0, 120.0}};
+        p.firstEdges = calib::solveEdges(none, none, bottom, left, 450, 150);
+        m->setSectionPlan(p);
+    }
+    QTest_wait([&] { return w.sectionsView() != nullptr; });
+    REQUIRE(w.sectionsView());
+    const size_t pieces = w.sectionsView()->assignment.pieces.size();
+    REQUIRE(pieces == 12);
+    {
+        auto p = m->sectionPlan();
+        p.done.assign(pieces, 0);
+        for (size_t i = 0; i < 6; ++i)
+            p.done[i] = 1;   // la fila de abajo, hecha
+        p.programKey = w.sectionsView()->programKey;
+        m->setSectionPlan(p);
+    }
+    QTest_wait([&] { return w.sectionsView() && w.sectionsView()->assignment.doneCount == 6; });
+    REQUIRE(w.sectionsView()->assignment.doneCount == 6);
+    const auto before = m->sectionPlan();
+    auto doneCount = [&] {
+        QTest_wait([&] { return w.sectionsView() != nullptr; });
+        return w.sectionsView() && w.sectionsView()->doneValid ? w.sectionsView()->assignment.doneCount : -1;
+    };
+    auto keepsEverything = [&] {
+        const auto &p = m->sectionPlan();
+        CHECK(m->jobTransform() == jt);
+        CHECK(p.sections.size() == 2);
+        CHECK(p.sections[1].x0 == doctest::Approx(170));
+        CHECK(p.fiducials[2].y == doctest::Approx(130));
+        CHECK(p.sections[0].fit.ok);
+        CHECK(p.sections[0].fit.t.tx == doctest::Approx(1.25));
+        CHECK(p.sections[0].fiducials.size() == 3);
+        CHECK(p.firstEdges.measured);
+        CHECK(p.fiducialsDrilled);
+        CHECK(m->material().width == doctest::Approx(450));
+    };
+    auto *reload = w.findChild<QPushButton *>("recargarGcode");
+    REQUIRE(reload);
+    REQUIRE(w.findChild<QAction *>("recargarGcodeMenu"));
+    // 1) Idéntico: todo igual y lo hecho se conserva
+    w.history()->commit();
+    REQUIRE(w.reloadGcode(0, path));
+    CHECK(w.lastReloadSummary().contains("12 trayectorias iguales (se conservan 6 hechas), 0 nuevas o cambiadas, 0 eliminadas"));
+    CHECK_FALSE(w.lastReloadSummary().contains("Avisos"));
+    keepsEverything();
+    CHECK(doneCount() == 6);
+    // 2) Un tramo cambiado (el 3.º de abajo, hecho): solo ese queda pendiente
+    w.history()->commit();
+    const QString changed = program("placa_v2.nc", 0.8, false, false);
+    REQUIRE(w.reloadGcode(0, changed));
+    CHECK(w.lastReloadSummary().contains("11 trayectorias iguales (se conservan 5 hechas), 1 nuevas o cambiadas, 1 eliminadas"));
+    CHECK(w.lastReloadSummary().contains("cambiaron o ya no están"));
+    keepsEverything();
+    CHECK(doneCount() == 5);
+    CHECK(m->gcodePrograms()[0].name == "placa_v2.nc");
+    // Deshacer: vuelve el programa anterior con sus 6 hechas
+    w.history()->commit();
+    w.findChild<QAction *>("deshacer")->trigger();
+    CHECK(m->gcodePrograms()[0].name == "placa.nc");
+    CHECK(doneCount() == 6);
+    keepsEverything();
+    // 3) Una trayectoria añadida fuera de las secciones: aviso violeta (y fuera de la placa)
+    REQUIRE(w.reloadGcode(0, program("placa_extra.nc", 0, true, false)));
+    CHECK(w.lastReloadSummary().contains("12 trayectorias iguales (se conservan 6 hechas), 1 nuevas o cambiadas"));
+    CHECK(w.lastReloadSummary().contains("violeta"));
+    CHECK(w.lastReloadSummary().contains("Se sale de la placa"));
+    CHECK(doneCount() == 6);
+    // 4) Más grande: cambio de tamaño y fuera de la placa
+    REQUIRE(w.reloadGcode(0, program("placa_grande.nc", 0, false, true)));
+    CHECK(w.lastReloadSummary().contains("Cambia de tamaño"));
+    CHECK(w.lastReloadSummary().contains("Se sale de la placa"));
+    keepsEverything();
+    // 5) Guardar y reabrir conserva todo (también lo hecho del programa recargado)
+    REQUIRE(w.reloadGcode(0, changed));
+    const int doneNow = doneCount();
+    CHECK(doneNow == 5);
+    const QString proj = tmp.path() + "/recargado.adza";
+    REQUIRE(saveProject(proj, *m, "x"));
+    auto loaded = loadProject(proj);
+    REQUIRE(loaded.ok);
+    CHECK(loaded.gcode.size() == 1);
+    CHECK(loaded.gcode[0].name == "placa_v2.nc");
+    CHECK(loaded.jobTransform == jt);
+    const auto &lp = loaded.calibration.sections;
+    CHECK(lp.done == m->sectionPlan().done);
+    CHECK(lp.programKey == m->sectionPlan().programKey);
+    CHECK(lp.sections[0].fit.ok);
+    CHECK(lp.firstEdges.measured);
+    // Con el pivote «Centro de lo que corta», se avisa de que el centro cambió
+    jt.pivot = gcode::JobTransform::Pivot::CutCenter;
+    jt.rotationDeg = 0.5;
+    m->setJobTransform(jt);
+    REQUIRE(w.reloadGcode(0, program("placa_grande2.nc", 0, false, true)));
+    CHECK(w.lastReloadSummary().contains("Centro de lo que corta"));
+    CHECK(m->jobTransform() == jt);
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}

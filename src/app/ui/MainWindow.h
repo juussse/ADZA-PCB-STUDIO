@@ -76,6 +76,16 @@ public:
     GradientVeil *modeVeil() const { return veil_; }
     /// Modo Sender estándar: añade programas G-code al proyecto (leídos de disco).
     void importGcode(const QStringList &paths);
+    /// «Recargar G-code»: sustituye solo el texto del programa `index` por el de `path` y conserva
+    /// todo lo demás (colocación, material, secciones, fiduciales, alineaciones, 1a, mapa…). Lo
+    /// hecho se empareja por geometría (calib::remapDone). Antes muestra un resumen con los avisos
+    /// y se puede cancelar. Se deshace con Edición → Deshacer.
+    bool reloadGcode(int index, const QString &path);
+    /// Elige el archivo: si el de origen cambió en disco, lo ofrece; si no, un diálogo (por
+    /// defecto, la misma ruta). `index` < 0: el elegido en la lista (o el único).
+    void reloadGcodeInteractive(int index = -1);
+    /// Resumen de la última recarga (lo que se mostró antes de aplicarla).
+    QString lastReloadSummary() const { return lastReloadSummary_; }
     /// Último resultado de la validación del trabajo estándar (nulo en modo PCB).
     std::shared_ptr<const StandardJob> standardJob() const { return standardJob_; }
     /// Corte por secciones: el reparto actual (nulo si no está activado) y su panel.
@@ -228,6 +238,7 @@ private:
     QLabel *statusMeasure_;
 
     class UndoHistory *history_ = nullptr;
+    QString lastReloadSummary_;
     NotificationCenter *notifications_ = nullptr;
     QAction *actUndo_ = nullptr, *actRedo_ = nullptr;
     QAction *actImport_ = nullptr;

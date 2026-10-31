@@ -30,6 +30,8 @@ public:
 
 signals:
     void openRequested();
+    /// «Recargar»: sustituir el texto del programa `index` (lo hace la ventana principal).
+    void reloadRequested(int index);
 
 private:
     void refreshList();
@@ -45,6 +47,7 @@ private:
     QTreeWidget *files_;
     QListWidget *notes_;
     QLabel *summary_, *status_;
+    QPushButton *reload_ = nullptr;
     QPushButton *open_, *remove_, *up_, *down_, *clear_;
     QDoubleSpinBox *dx_, *dy_, *rotation_, *scale_;
     QCheckBox *mirrorX_, *mirrorY_;

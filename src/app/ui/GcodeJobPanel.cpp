@@ -15,6 +15,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QListWidget>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QTreeWidget>
@@ -55,6 +56,11 @@ GcodeJobPanel::GcodeJobPanel(ProjectModel *model, QWidget *parent)
     up_->setToolTip(QStringLiteral("Ejecutar antes"));
     down_ = new QPushButton(icons::icon(QStringLiteral("down")), QString());
     down_->setToolTip(QStringLiteral("Ejecutar después"));
+    reload_ = new QPushButton(QStringLiteral("Recargar"));
+    reload_->setObjectName(QStringLiteral("recargarGcode"));
+    reload_->setToolTip(QStringLiteral("Sustituye el programa elegido por una versión nueva del archivo (por defecto, la misma "
+                                       "ruta) y conserva la colocación, las secciones, los fiduciales, las mediciones y lo "
+                                       "hecho que no cambió."));
     remove_ = new QPushButton(icons::icon(QStringLiteral("x")), QStringLiteral("Quitar"));
     remove_->setObjectName(QStringLiteral("quitarGcode"));
     clear_ = new QPushButton(icons::icon(QStringLiteral("trash"), QColor(192, 57, 43)), QString());
@@ -63,6 +69,7 @@ GcodeJobPanel::GcodeJobPanel(ProjectModel *model, QWidget *parent)
     buttons->addWidget(open_, 2);
     buttons->addWidget(up_);
     buttons->addWidget(down_);
+    buttons->addWidget(reload_, 1);
     buttons->addWidget(remove_, 1);
     buttons->addWidget(clear_);
     v->addLayout(buttons);
@@ -178,6 +185,18 @@ GcodeJobPanel::GcodeJobPanel(ProjectModel *model, QWidget *parent)
 
     connect(open_, &QPushButton::clicked, this, &GcodeJobPanel::openRequested);
     connect(remove_, &QPushButton::clicked, this, [this] { model_->removeGcodeProgram(selectedFile()); });
+    connect(reload_, &QPushButton::clicked, this, [this] { emit reloadRequested(selectedFile()); });
+    files_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(files_, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+        auto *it = files_->itemAt(pos);
+        if (!it)
+            return;
+        const int i = files_->indexOfTopLevelItem(it);
+        QMenu menu(this);
+        menu.addAction(QStringLiteral("Recargar G-code…"), this, [this, i] { emit reloadRequested(i); });
+        menu.addAction(QStringLiteral("Quitar"), this, [this, i] { model_->removeGcodeProgram(i); });
+        menu.exec(files_->viewport()->mapToGlobal(pos));
+    });
     connect(up_, &QPushButton::clicked, this, [this] {
         const int i = selectedFile();
         model_->moveGcodeProgram(i, i - 1);

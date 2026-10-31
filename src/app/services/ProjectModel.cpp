@@ -315,6 +315,19 @@ void ProjectModel::addGcodePrograms(const QList<GcodeSource> &files)
     emit gcodeChanged();
 }
 
+void ProjectModel::replaceGcodeProgram(int index, const GcodeSource &src, const calib::SectionPlan *plan)
+{
+    if (index < 0 || index >= gcode_.size())
+        return;
+    gcode_[index] = src;
+    if (plan)
+        calib_.sections = *plan;
+    setModified(true);
+    if (plan)
+        emit sectionsChanged();
+    emit gcodeChanged();
+}
+
 void ProjectModel::removeGcodeProgram(int index)
 {
     if (index < 0 || index >= gcode_.size())

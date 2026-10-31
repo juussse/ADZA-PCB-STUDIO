@@ -143,6 +143,10 @@ public:
     const QList<GcodeSource> &gcodePrograms() const { return gcode_; }
     void addGcodePrograms(const QList<GcodeSource> &files);
     void removeGcodeProgram(int index);
+    /// «Recargar G-code»: sustituye el texto (y el origen) del programa `index` sin tocar nada más.
+    /// Con `plan`, también el plan de secciones (lo hecho emparejado con el nuevo programa), en el
+    /// mismo cambio (un solo paso de deshacer).
+    void replaceGcodeProgram(int index, const GcodeSource &src, const calib::SectionPlan *plan = nullptr);
     void moveGcodeProgram(int from, int to);
     void clearGcodePrograms();
     /// Colocación de los programas sobre el material (desplazar, girar, espejar, escalar).
