@@ -413,6 +413,9 @@ struct SectionPlan {
     Section lastFitPrevious;
     std::string firstEdgesDate;
     bool fiducialsDrilled = false;
+    /// Se taladraron sin medir los bordes (1a), con la colocación nominal: la esquina inferior
+    /// izquierda de la placa en X0 Y0 y sin giro. Quedan donde cayeron respecto a la placa real.
+    bool fiducialsDrilledNominal = false;
 };
 
 enum class AlignMethod { None, Fiducials, Edges };

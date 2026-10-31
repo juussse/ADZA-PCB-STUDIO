@@ -239,6 +239,8 @@ private:
     bool projectJob_ = false;
     // Corte por secciones: programas cargados y de qué trayectoria es cada línea
     int sectionJob_ = -1;
+    std::vector<geo::Point> drillCenters_;   ///< taladrado de los fiduciales cargado (trabajo)
+    bool drillNominal_ = false;              ///< …con la colocación nominal (sin 1a)
     std::vector<calib::SectionProgram> sectionPrograms_;
     std::vector<std::vector<int>> sectionLineMaps_;   ///< línea del archivo enviado → línea del programa de la sección
     std::string sectionKey_;

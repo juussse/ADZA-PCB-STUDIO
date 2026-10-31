@@ -517,6 +517,12 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         auto *bDrill = new QPushButton(QStringLiteral("1b. Cargar el taladrado de los fiduciales"));
         bDrill->setObjectName(QStringLiteral("taladrarFiduciales"));
         connect(bDrill, &QPushButton::clicked, this, &CalibrationPage::drillFiducialsRequested);
+        drillNominal_ = new QCheckBox(QStringLiteral("Taladrar sin medir bordes (suponer esquina en X0 Y0 y sin giro)"));
+        drillNominal_->setObjectName(QStringLiteral("taladrarSinBordes"));
+        drillNominal_->setToolTip(QStringLiteral(
+            "Sin «1a»: los fiduciales se taladran suponiendo la esquina inferior izquierda de la placa en X0 Y0 y sin giro. "
+            "Quedan donde caigan respecto a la placa real (las secciones se alinean igual midiéndolos), pero después hay "
+            "que medir también los fiduciales de la sección 1, sin mover la placa."));
         // Herramienta del taladrado: broca (Ø del fiducial) o fresa en hélice
         auto *fd = new QFormLayout;
         drillTool_ = new QComboBox;
@@ -542,6 +548,7 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         for (QDoubleSpinBox *b : {drillDia_, drillPitch_, drillFeed_})
             connect(b, &QDoubleSpinBox::valueChanged, this, &CalibrationPage::updateDrillInfo);
         v->addWidget(bEdges);
+        v->addWidget(drillNominal_);
         v->addWidget(bDrill);
         auto *row = new QHBoxLayout;
         row->addWidget(new QLabel(QStringLiteral("2. Sección:")));
@@ -3124,8 +3131,11 @@ void CalibrationPage::refreshSectionsTab()
     secInfo_->setText(QStringLiteral("Primera colocación: bordes %1; fiduciales %2.")
                           .arg(plan.firstEdges.measured ? QStringLiteral("<b>medidos</b> (giro %1°)").arg(num(plan.firstEdges.angleDeg, 3))
                                                         : QStringLiteral("<span style='color:#b9770e'>sin medir</span>"),
-                               plan.fiducialsDrilled ? QStringLiteral("<b>taladrados</b>")
-                                                     : QStringLiteral("<span style='color:#b9770e'>sin taladrar</span>")));
+                               !plan.fiducialsDrilled ? QStringLiteral("<span style='color:#b9770e'>sin taladrar</span>")
+                               : plan.fiducialsDrilledNominal
+                                   ? QStringLiteral("<b>taladrados sin medir bordes</b> (colocación nominal: mida los "
+                                                    "fiduciales de cada sección, también de la 1, antes de cortarla)")
+                                   : QStringLiteral("<b>taladrados</b>")));
     const int k = sectionChoice();
     if (k < 0 || k >= static_cast<int>(plan.sections.size())) {
         secFit_->clear();
@@ -3154,6 +3164,48 @@ void CalibrationPage::refreshSectionsTab()
                      + elsewhere);
 }
 
+bool CalibrationPage::drillWithoutEdges() const
+{
+    return drillNominal_ && drillNominal_->isChecked();
+}
+
+void CalibrationPage::setDrillWithoutEdges(bool on)
+{
+    if (drillNominal_)
+        drillNominal_->setChecked(on);
+}
+
+void CalibrationPage::fiducialsDrilled(const std::vector<geo::Point> &workCenters, bool nominal)
+{
+    if (nominal && sim_) {
+        // Máquina simulada: los agujeros quedan donde los hizo la herramienta (la placa no estaba
+        // exactamente en X0 Y0 ni recta)
+        simDrilled_.clear();
+        auto w = sim_->cnc().world();
+        w.holes.clear();
+        const auto &plan = model_->sectionPlan();
+        for (const auto &c : workCenters) {
+            double u, v;
+            sim_->cnc().machineToBoard(c.x + sim_->cnc().wcoX(), c.y + sim_->cnc().wcoY(), u, v);
+            simDrilled_.push_back(geo::Point(u, v));
+            w.holes.push_back({u, v, plan.fiducialDiameter});
+        }
+        sim_->setWorld(w);
+    } else if (!nominal) {
+        simDrilled_.clear();
+    }
+    if (!nominal)
+        return;
+    // A continuación: los fiduciales de la sección 1, sin mover la placa
+    setSectionChoice(0);
+    if (sectionsTab_ >= 0 && methods_)
+        methods_->setCurrentIndex(sectionsTab_);
+    result_->setText(QStringLiteral("Fiduciales taladrados sin medir los bordes. <b>Sin mover la placa</b>, mida ahora los "
+                                    "fiduciales de la sección 1: acerque la sonda a uno, elíjalo y pulse «medir desde aquí» "
+                                    "(o use la medición automática). Sin eso, la sección 1 se cortaría con la colocación "
+                                    "nominal."));
+}
+
 void CalibrationPage::placeSimulatedSection(int k)
 {
     if (!sim_)
@@ -3166,7 +3218,10 @@ void CalibrationPage::placeSimulatedSection(int k)
     w.thickness = m.thickness;
     w.copperOnTop = board::probesFor(m.type).continuity;
     w.holes.clear();
-    if (plan.fiducialsDrilled)
+    if (plan.fiducialsDrilled && simDrilled_.size() == plan.fiducials.size())
+        for (const auto &f : simDrilled_)   // donde cayeron (taladrados sin medir bordes)
+            w.holes.push_back({f.x, f.y, plan.fiducialDiameter});
+    else if (plan.fiducialsDrilled)
         for (const auto &f : plan.fiducials)
             w.holes.push_back({f.x, f.y, plan.fiducialDiameter});
     // El operador pone la esquina (de la placa o de la sección) cerca del cero de trabajo; nunca

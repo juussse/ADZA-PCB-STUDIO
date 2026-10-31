@@ -214,6 +214,13 @@ public:
 
     /// Herramienta del taladrado de los fiduciales (broca o fresa, con sus datos).
     calib::FiducialDrillOptions drillOptions() const;
+    /// «Taladrar sin medir bordes (suponer esquina en X0 Y0 y sin giro)» marcado.
+    bool drillWithoutEdges() const;
+    void setDrillWithoutEdges(bool on);
+    /// El taladrado de los fiduciales terminó (centros en trabajo). Si fue con la colocación
+    /// nominal, guía a medir los fiduciales de la sección 1 (y en la máquina simulada deja los
+    /// agujeros donde cayeron).
+    void fiducialsDrilled(const std::vector<geo::Point> &workCenters, bool nominal);
     /// Máquina simulada: coloca la placa como la pondría el operador para la sección `k` (−1 =
     /// primera colocación), algo girada y desplazada, con los fiduciales si ya están taladrados.
     void placeSimulatedSection(int k);
@@ -384,6 +391,8 @@ private:
     QComboBox *secFid_ = nullptr;          ///< fiducial sobre el que está la sonda (F1, F2, F3)
     QPushButton *useEdges_ = nullptr, *reuseFit_ = nullptr;
     QPushButton *assignFit_ = nullptr, *undoAssign_ = nullptr;
+    QCheckBox *drillNominal_ = nullptr;
+    std::vector<geo::Point> simDrilled_;   ///< simulación: dónde quedaron los agujeros (placa)
     std::optional<calib::SectionPlan> assignUndo_;   ///< el plan antes de la última asignación
     /// La sección `k` ya tiene una alineación: pregunta antes de sustituirla (true = seguir).
     bool confirmReplaceAlignment(int k);

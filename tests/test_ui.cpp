@@ -5112,3 +5112,164 @@ TEST_CASE("0.11.8: mapa de alturas: «Desactivar los que no están sobre el G-co
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }
+
+TEST_CASE("0.11.9: taladrar los fiduciales sin medir bordes (placa girada 0,3° y desplazada), medir la sección 1 y la 2 y cortar")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 450;
+    mat.height = 150;
+    mat.thickness = 18;
+    m->setMaterial(mat);
+    {
+        std::string g = "(T1 D=3.175 flat end mill)\nG21 G90 G94\nS12000 M3\nG0 Z5\n";
+        char b[160];
+        for (int j = 0; j < 2; ++j)
+            for (int i = 0; i < 6; ++i) {
+                const double x = 20 + i * 72, y = 20 + j * 66;
+                std::snprintf(b, sizeof b, "G0 X%.3f Y%.3f\nG1 Z-1 F300\nG1 X%.3f F900\nG1 Y%.3f\nG1 X%.3f\nG1 Y%.3f\nG0 Z5\n", x, y,
+                              x + 24, y + 24, x, y);
+                g += b;
+            }
+        g += "M5\nM30\n";
+        QFile f(tmp.path() + "/larga.nc");
+        REQUIRE(f.open(QIODevice::WriteOnly));
+        f.write(g.c_str());
+        f.close();
+        w.importGcode({f.fileName()});
+    }
+    w.sectionPanel()->setEnabledPlan(true);
+    {
+        auto p = m->sectionPlan();
+        p.sections.clear();
+        for (double x0 : {0.0, 170.0}) {
+            calib::Section s;
+            s.x0 = x0, s.y0 = -15, s.w = 280, s.h = 180;
+            p.sections.push_back(s);
+        }
+        p.fiducials = {{212.0, 65.0}, {284.0, 65.0}, {248.0, 130.0}};
+        m->setSectionPlan(p);
+    }
+    auto *cal = w.calibrationPage();
+    auto *cnc = w.cncPage();
+    w.showTab(MainWindow::TabCnc);
+    cal->selectProbe(1);
+    auto *speed = cnc->findChild<QComboBox *>("velocidadEnvio");
+    speed->setCurrentIndex(speed->findData(1000));
+    auto *sim = cal->simulatedMachine();
+    // El operador pone la placa con la esquina cerca de X0 Y0, girada 0,3° (no mide los bordes)
+    cal->placeSimulatedSection(-1);
+    {
+        auto world = sim->cnc().world();
+        world.angleDeg = 0.3;
+        sim->setWorld(world);
+    }
+    REQUIRE_FALSE(m->sectionPlan().firstEdges.measured);
+    // Sin 1a y sin la opción: bloqueado, y dice cómo
+    popup::lastMessages().clear();
+    CHECK_FALSE(cnc->loadFiducialDrillJob());
+    CHECK(popup::lastMessages().join("\n").contains("Taladrar sin medir bordes"));
+    auto *opt = cal->findChild<QCheckBox *>("taladrarSinBordes");
+    REQUIRE(opt);
+    opt->setChecked(true);
+    // Con la opción: confirmación clara (y aviso si un fiducial queda junto al borde)
+    {
+        auto p = m->sectionPlan();
+        p.fiducials[2] = geo::Point(248.0, 147.0);
+        m->setSectionPlan(p);
+        popup::lastMessages().clear();
+        REQUIRE(cnc->loadFiducialDrillJob());
+        CHECK(popup::lastMessages().join("\n").contains("F3 queda a"));
+        p.fiducials[2] = geo::Point(248.0, 130.0);
+        m->setSectionPlan(p);
+    }
+    popup::lastMessages().clear();
+    REQUIRE(cnc->loadFiducialDrillJob());
+    {
+        const QString all = popup::lastMessages().join("\n");
+        CHECK(all.contains("esquina inferior izquierda de la placa está en X0 Y0 y sin giro"));
+        CHECK(all.contains("medir los fiduciales de la sección 1"));
+        CHECK_FALSE(all.contains("F3 queda a"));
+        CHECK_FALSE(all.contains("fuera del recorrido"));
+    }
+    REQUIRE(cnc->startJob());
+    REQUIRE(QTest_wait([&] { return cnc->sender()->state() == JobSender::State::Finished; }, 30000));
+    CHECK(m->sectionPlan().fiducialsDrilled);
+    CHECK(m->sectionPlan().fiducialsDrilledNominal);
+    // Los agujeros quedaron donde cayeron: desplazados y girados respecto a los previstos
+    const auto holes = sim->cnc().world().holes;
+    REQUIRE(holes.size() == 3);
+    CHECK(std::hypot(holes[0].u - 212.0, holes[0].v - 65.0) > 0.3);
+    // Guía: sección 1 elegida y el aviso de medir sus fiduciales sin mover la placa
+    CHECK(cal->sectionChoice() == 0);
+    CHECK(cal->findChild<QLabel *>("resultadoCalibracion")->text().contains("Sin mover la placa"));
+    CHECK_FALSE(cal->findChild<QPushButton *>("usarBordes1a")->isEnabled());
+    // Cortar la sección 1 sin medir: pide confirmación expresa (por defecto no) y se bloquea
+    popup::lastMessages().clear();
+    CHECK_FALSE(cnc->loadSectionJob(0));
+    CHECK(popup::lastMessages().join("\n").contains("colocación nominal"));
+    CHECK(popup::lastMessages().join("\n").contains("Mida antes los fiduciales de la sección 1"));
+    // Sección 1: guiado, sin mover la placa (la sonda junto al agujero F1 real)
+    {
+        double x, y;
+        sim->cnc().boardToMachine(holes[0].u, holes[0].v, x, y);
+        sim->cnc().setMachinePosition(x + 0.3, y - 0.2, sim->cnc().mz());
+    }
+    REQUIRE(cal->startGuidedFiducials(0, 0));
+    REQUIRE(cal->confirmGuidedFiducial());
+    REQUIRE(cal->confirmGuidedFiducial());
+    REQUIRE(m->sectionPlan().sections[0].fit.ok);
+    CHECK(m->sectionPlan().sections[0].fit.maxResidual < 0.05);
+    std::vector<CutSeg> cut;
+    auto toBoard = [&](double x, double y, double &u, double &v) {
+        sim->cnc().machineToBoard(x + sim->cnc().wcoX(), y + sim->cnc().wcoY(), u, v);
+    };
+    auto finish = [&] {
+        REQUIRE(QTest_wait([&] { return cnc->sender()->state() == JobSender::State::Finished; }, 30000));
+        for (int f = 0; f < cnc->sender()->fileCount(); ++f) {
+            const auto c = cutSegments(cnc->sender()->file(f).text, 0, toBoard);
+            cut.insert(cut.end(), c.begin(), c.end());
+        }
+    };
+    REQUIRE(cnc->loadSectionJob(0));
+    REQUIRE(cnc->startJob());
+    finish();
+    // Sección 2: la placa se corre y se miden sus fiduciales (automático)
+    REQUIRE(cal->measureSectionFiducials(1));
+    CHECK(m->sectionPlan().sections[1].fit.maxResidual < 0.05);
+    REQUIRE(cnc->loadSectionJob(1));
+    REQUIRE(cnc->startJob());
+    finish();
+    // La unión de lo cortado es el programa, colocado donde quedaron los fiduciales en la placa
+    // (todo el trabajo se desplaza y gira igual que el error de X0 Y0 al taladrar)
+    std::vector<geo::Point> nominalF, realF;
+    for (size_t i = 0; i < 3; ++i) {
+        nominalF.push_back(m->sectionPlan().fiducials[i]);
+        realF.push_back(geo::Point(holes[i].u, holes[i].v));
+    }
+    const auto T = calib::fitRigid(nominalF, realF);
+    REQUIRE(T.ok);
+    CHECK(T.t.angleDeg() == doctest::Approx(-0.3).epsilon(0.05));
+    const auto job = w.standardJob();
+    const auto original = cutSegments(job->job.files[0].text, 0, [&](double x, double y, double &u, double &v) {
+        const auto q = T.t.apply(geo::Point(x, y));
+        u = q.x, v = q.y;
+    });
+    CHECK(covers(original, cut, 0.02));
+    CHECK(covers(cut, original, 0.02));
+    // Se guarda con el proyecto
+    const QString path = tmp.path() + "/nominal.adza";
+    REQUIRE(saveProject(path, *m, "x"));
+    auto loaded = loadProject(path);
+    REQUIRE(loaded.ok);
+    CHECK(loaded.calibration.sections.fiducialsDrilledNominal);
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}

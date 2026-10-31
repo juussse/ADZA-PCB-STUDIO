@@ -322,6 +322,7 @@ QJsonObject sectionsToJson(const calib::SectionPlan &p)
                             return QJsonObject{{"a", p.firstEdgeSelection.a}, {"b", p.firstEdgeSelection.b}, {"off", off}};
                         }()},
                        {"fiducialsDrilled", p.fiducialsDrilled},
+                       {"fiducialsDrilledNominal", p.fiducialsDrilledNominal},
                        {"firstWco", QJsonObject{{"x", p.firstWcoX}, {"y", p.firstWcoY}, {"known", p.firstWcoKnown}}},
                        {"lastFit", fitToJson(p.lastFit)},
                        {"lastFitSource", QString::fromStdString(p.lastFitSource)},
@@ -383,6 +384,7 @@ calib::SectionPlan sectionsFromJson(const QJsonObject &o, double boardW, double 
             p.firstEdgeSelection.off.push_back(v.toInt());
     }
     p.fiducialsDrilled = o.value("fiducialsDrilled").toBool(false);
+    p.fiducialsDrilledNominal = o.value("fiducialsDrilledNominal").toBool(false);
     {
         const QJsonObject fw = o.value("firstWco").toObject(), lw = o.value("lastWco").toObject();
         p.firstWcoX = fw.value("x").toDouble(), p.firstWcoY = fw.value("y").toDouble(), p.firstWcoKnown = fw.value("known").toBool();

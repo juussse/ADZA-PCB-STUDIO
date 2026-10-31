@@ -1371,11 +1371,27 @@ bool CncPage::loadSectionJob(int k)
         return false;
     }
     const auto &sec = plan.sections[static_cast<size_t>(k)];
-    if (!sec.fit.ok) {
-        popup::warning(this, QStringLiteral("Cortar la sección"),
-                       QStringLiteral("Mida antes los fiduciales de la sección %1 en esta colocación (Calibración → Secciones).")
-                           .arg(k + 1));
-        return false;
+    calib::RigidFit fit = sec.fit;
+    if (!fit.ok) {
+        // Taladrados sin medir bordes: la placa puede seguir donde se taladró (esquina en X0 Y0 y
+        // sin giro), pero eso no se ha medido. Solo con confirmación expresa (por defecto, no)
+        if (!plan.fiducialsDrilledNominal
+            || !popup::question(this, QStringLiteral("Cortar la sección %1").arg(k + 1),
+                                QStringLiteral("La sección %1 no tiene alineación medida. Los fiduciales se taladraron sin medir "
+                                               "los bordes.\n\n¿Cortarla con la colocación nominal (la placa sigue donde se "
+                                               "taladró: esquina en X0 Y0 y sin giro)? Lo seguro es medir antes sus "
+                                               "fiduciales (Calibración → Secciones).")
+                                    .arg(k + 1),
+                                false)) {
+            popup::warning(this, QStringLiteral("Cortar la sección"),
+                           QStringLiteral("Mida antes los fiduciales de la sección %1 en esta colocación (Calibración → Secciones).")
+                               .arg(k + 1));
+            return false;
+        }
+        fit.ok = true;
+        fit.t = calib::Rigid2D{};   // placa (x, y) = trabajo (x, y)
+        fit.maxResidual = 0;
+        appendConsole(QStringLiteral("** Sección %1 con la colocación nominal (sin medir: confirmado por el operador).").arg(k + 1));
     }
     const StandardJob job = buildStandardJob(*model_, machine);
     if (!job.job.ok()) {
@@ -1395,8 +1411,8 @@ bool CncPage::loadSectionJob(int k)
     }
     // Placa → trabajo de esta colocación (giro + desplazamiento medidos)
     gcode::Affine2D af;
-    const double c = std::cos(sec.fit.t.angleRad), s = std::sin(sec.fit.t.angleRad);
-    af.a = c, af.b = -s, af.c = s, af.d = c, af.e = sec.fit.t.tx, af.f = sec.fit.t.ty;
+    const double c = std::cos(fit.t.angleRad), s = std::sin(fit.t.angleRad);
+    af.a = c, af.b = -s, af.c = s, af.d = c, af.e = fit.t.tx, af.f = fit.t.ty;
     std::vector<cam::GcodeFile> files;
     std::vector<calib::SectionProgram> progs;
     std::vector<std::vector<int>> maps;
@@ -1505,8 +1521,8 @@ bool CncPage::loadSectionJob(int k)
     appendConsole(QStringLiteral("** Sección %1 cargada: %2 trozos, giro %3°, residuo %4 mm.")
                       .arg(k + 1)
                       .arg(ids.size())
-                      .arg(sec.fit.t.angleDeg(), 0, 'f', 3)
-                      .arg(sec.fit.maxResidual, 0, 'f', 3));
+                      .arg(fit.t.angleDeg(), 0, 'f', 3)
+                      .arg(fit.maxResidual, 0, 'f', 3));
     return true;
 }
 
@@ -1519,10 +1535,12 @@ bool CncPage::loadFiducialDrillJob()
                        QStringLiteral("Active el corte por secciones y coloque los tres fiduciales en Preparar."));
         return false;
     }
-    if (!plan.firstEdges.measured) {
+    const bool nominal = !plan.firstEdges.measured;
+    if (nominal && !calib_->drillWithoutEdges()) {
         popup::warning(this, QStringLiteral("Taladrar los fiduciales"),
                        QStringLiteral("Mida antes los bordes inferior e izquierdo (Calibración → Secciones): con ellos se "
-                                      "sabe dónde está la placa."));
+                                      "sabe dónde está la placa. O marque «Taladrar sin medir bordes (suponer esquina en X0 "
+                                      "Y0 y sin giro)»."));
         return false;
     }
     // Profundidad: la que necesita la bola de la sonda para tocar la pared (como mucho, atravesar)
@@ -1535,7 +1553,43 @@ bool CncPage::loadFiducialDrillJob()
     const double safe = std::max(2.0, machine.safeZ);
     std::vector<geo::Point> centers;
     for (const auto &f : plan.fiducials)
-        centers.push_back(plan.firstEdges.t.apply(f));   // placa → trabajo de la primera colocación
+        centers.push_back(nominal ? f : plan.firstEdges.t.apply(f));   // placa → trabajo de la primera colocación
+    // Fiduciales junto al borde de la placa o fuera del recorrido de la máquina
+    QStringList near;
+    for (size_t i = 0; i < plan.fiducials.size(); ++i) {
+        const auto &f = plan.fiducials[i];
+        const double edge = std::min({f.x, f.y, m.width - f.x, m.height - f.y}) - plan.fiducialDiameter / 2;
+        if (edge < 3.0)
+            near << QStringLiteral("F%1 queda a %2 mm del borde de la placa").arg(i + 1).arg(std::max(0.0, edge), 0, 'f', 1);
+    }
+    if (nominal) {
+        // Sin 1a no se sabe dónde está la placa: se comprueba el recorrido con el cero de trabajo actual
+        // (como en loadSectionJob: espacio de máquina positivo o negativo según dónde está ahora)
+        if (link_->isSimulated() || machine.homingAvailable) {
+            const QVector3D wco = link_->workOffset();
+            const QVector3D mpos = link_->workPosition() + wco;
+            const double ex0 = mpos.x() < -0.5 ? -machine.travelX : 0, ey0 = mpos.y() < -0.5 ? -machine.travelY : 0;
+            for (size_t i = 0; i < centers.size(); ++i) {
+                const double mx = centers[i].x + wco.x(), my = centers[i].y + wco.y();
+                if (mx < ex0 - 0.01 || mx > ex0 + machine.travelX + 0.01 || my < ey0 - 0.01 || my > ey0 + machine.travelY + 0.01)
+                    near << QStringLiteral("F%1 queda fuera del recorrido de la máquina").arg(i + 1);
+            }
+        } else {
+            near << QStringLiteral("sin búsqueda de origen no se puede comprobar que los fiduciales caben en el recorrido");
+        }
+        if (!popup::question(
+                this, QStringLiteral("Taladrar sin medir bordes"),
+                QStringLiteral("Se supone que la esquina inferior izquierda de la placa está en X0 Y0 y sin giro (no se "
+                               "midieron los bordes, 1a).\n\nLos fiduciales quedarán donde caigan respecto a la placa real: "
+                               "todo el trabajo queda desplazado o girado lo mismo que el error de X0 Y0. Después, sin mover "
+                               "la placa, hay que medir los fiduciales de la sección 1 antes de cortarla.%1\n\nEl taladrado "
+                               "usa el cero Z fijado con la herramienta. ¿Cargarlo?")
+                    .arg(near.isEmpty() ? QString() : QStringLiteral("\n\nAtención: ") + near.join(QStringLiteral("; ")) + QLatin1Char('.')),
+                true))
+            return false;
+    } else if (!near.isEmpty()) {
+        appendConsole(QStringLiteral("** Taladrado: %1.").arg(near.join(QStringLiteral("; "))));
+    }
     // Broca (una bajada) o fresa en hélice (Calibración → Secciones)
     const calib::FiducialDrillOptions opt = calib_->drillOptions();
     Diagnostics diags;
@@ -1560,7 +1614,11 @@ bool CncPage::loadFiducialDrillJob()
     projectJob_ = false;   // (como en loadSectionJob: «Enviar…» envía esto, no el trabajo del proyecto)
     loadFiles({f}, QStringLiteral("Taladrado de los fiduciales"));
     sectionJob_ = -2;
-    appendConsole(QStringLiteral("** Taladrado de los fiduciales cargado (profundidad %1 mm).").arg(depth, 0, 'f', 2));
+    drillCenters_ = centers;
+    drillNominal_ = nominal;
+    appendConsole(QStringLiteral("** Taladrado de los fiduciales cargado (profundidad %1 mm%2).")
+                      .arg(depth, 0, 'f', 2)
+                      .arg(nominal ? QStringLiteral(", colocación nominal: esquina en X0 Y0 y sin giro") : QString()));
     return true;
 }
 
@@ -1570,8 +1628,10 @@ void CncPage::markSectionProgress(int file, bool finished)
         if (finished) {
             auto plan = model_->sectionPlan();
             plan.fiducialsDrilled = true;
+            plan.fiducialsDrilledNominal = drillNominal_;
             model_->setSectionPlan(plan);
             appendConsole(QStringLiteral("** Fiduciales taladrados."));
+            calib_->fiducialsDrilled(drillCenters_, drillNominal_);
         }
         return;
     }
