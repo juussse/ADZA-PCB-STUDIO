@@ -401,6 +401,37 @@ void ProjectModel::setProgramTransform(int index, const gcode::JobTransform &t)
     emit jobTransformChanged();
 }
 
+calib::ProjectCalibration ProjectModel::persistentCalibration() const
+{
+    calib::ProjectCalibration c = calib_;
+    if (rehearsal_)
+        calib::applyShopState(c.sections, realShop_);
+    return c;
+}
+
+void ProjectModel::beginRehearsal(bool copyReal)
+{
+    if (rehearsal_)
+        return;
+    realShop_ = calib::extractShopState(calib_.sections);
+    rehearsal_ = true;
+    if (!copyReal)
+        calib::applyShopState(calib_.sections, calib::SectionShopState());
+    emit rehearsalChanged(true);
+    emit sectionsChanged();
+}
+
+void ProjectModel::endRehearsal()
+{
+    if (!rehearsal_)
+        return;
+    calib::applyShopState(calib_.sections, realShop_);
+    rehearsal_ = false;
+    realShop_ = calib::SectionShopState();
+    emit rehearsalChanged(false);
+    emit sectionsChanged();
+}
+
 QStringList ProjectModel::placementGroups() const
 {
     QStringList g;

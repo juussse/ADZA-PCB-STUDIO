@@ -218,6 +218,15 @@ public:
     bool drillWithoutEdges() const;
     /// «Incluir lo ya hecho (volver a cortar)» marcado.
     bool includeDone() const;
+    /// Antes de medir, taladrar o cortar: con la máquina simulada, empieza un ensayo (pregunta si
+    /// partir de lo real o de nada; lo del ensayo no se guarda); con la real, lo termina.
+    void ensureShopMode();
+    /// Pruebas: con false, la máquina simulada trabaja sobre lo real (como antes de la v0.12.2).
+    static void setRehearsalOnSimulator(bool on);
+    /// «Olvidar» en Dispositivo: lo cortado o las mediciones de la sección `k` (−1 = de todas), con
+    /// confirmación. Se deshace con Edición → Deshacer.
+    bool forgetCutHere(int k);
+    bool forgetMeasurementsHere(int k);
     /// Contacto en la pared de los fiduciales: centro de la bola tantos mm bajo la superficie.
     double wallContactDepth() const;
     /// Profundidad del taladrado de los fiduciales: la escrita o, en «automática», la necesaria.
@@ -401,6 +410,8 @@ private:
     QPushButton *assignFit_ = nullptr, *undoAssign_ = nullptr;
     QCheckBox *drillNominal_ = nullptr;
     QCheckBox *includeDone_ = nullptr;
+    QLabel *rehearsalInfo_ = nullptr;
+    void updateRehearsalInfo();
     QDoubleSpinBox *wallContact_ = nullptr;
     QDoubleSpinBox *drillDepth_ = nullptr;
     std::vector<geo::Point> simDrilled_;   ///< simulación: dónde quedaron los agujeros (placa)

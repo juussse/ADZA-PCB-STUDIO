@@ -217,6 +217,14 @@ public:
 
     // --- Calibración (Etapa F) --------------------------------------------
     const calib::ProjectCalibration &calibration() const { return calib_; }
+    /// Lo que se guarda en el proyecto: en un ensayo, lo real (no lo del ensayo).
+    calib::ProjectCalibration persistentCalibration() const;
+    /// Ensayo con la máquina simulada: lo cortado y medido en él (SectionShopState) se aparta de lo
+    /// real y nunca se guarda. Al empezar, se parte de lo real (`copyReal`) o de nada; al acabar,
+    /// vuelve lo real tal cual estaba.
+    bool rehearsal() const { return rehearsal_; }
+    void beginRehearsal(bool copyReal);
+    void endRehearsal();
     /// Fiduciales definidos (colocado). Las operaciones de fiduciales quedan desactualizadas.
     void setFiducials(const board::FiducialSet &f);
     /// Como setFiducials(), pero si cambian las posiciones se borran las
@@ -258,6 +266,8 @@ signals:
     void materialChanged();
     void gcodeChanged();
     void jobTransformChanged();
+    /// Empezó o acabó un ensayo con la máquina simulada.
+    void rehearsalChanged(bool on);
     void sectionsChanged();
     void modifiedChanged(bool modified);
     /// Proyecto nuevo o abierto (el historial de deshacer empieza de cero).
@@ -283,6 +293,8 @@ private:
     board::WorkMaterial material_;
     QList<GcodeSource> gcode_;
     gcode::JobTransform jobTransform_;
+    bool rehearsal_ = false;
+    calib::SectionShopState realShop_;   ///< lo real, apartado durante un ensayo
     bool modified_ = false;
     QString filePath_;
     quint64 revisionBase_ = 1'000'000;   ///< revisiones nuevas al restaurar (los cálculos en curso se descartan)

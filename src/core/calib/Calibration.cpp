@@ -486,6 +486,93 @@ NearCutsResult keepPointsNearCuts(const GridSpec &g, std::vector<char> &mask, co
     return r;
 }
 
+SectionShopState extractShopState(const SectionPlan &p)
+{
+    SectionShopState s;
+    s.done = p.done;
+    s.programKey = p.programKey;
+    for (const auto &sec : p.sections)
+        s.sections.push_back({sec.cut, sec.fiducials, sec.fit, sec.fitSource, sec.wcoX, sec.wcoY, sec.wcoKnown});
+    s.firstEdges = p.firstEdges, s.firstEdgesDate = p.firstEdgesDate;
+    s.firstWcoX = p.firstWcoX, s.firstWcoY = p.firstWcoY, s.firstWcoKnown = p.firstWcoKnown;
+    s.lastFit = p.lastFit, s.lastFitSource = p.lastFitSource;
+    s.lastWcoX = p.lastWcoX, s.lastWcoY = p.lastWcoY, s.lastWcoKnown = p.lastWcoKnown;
+    s.lastFitSection = p.lastFitSection, s.lastFiducials = p.lastFiducials, s.lastFitPrevious = p.lastFitPrevious;
+    s.fiducialsDrilled = p.fiducialsDrilled, s.fiducialsDrilledNominal = p.fiducialsDrilledNominal;
+    s.lastCutProgram = p.lastCutProgram, s.lastCutTool = p.lastCutTool;
+    return s;
+}
+
+void applyShopState(SectionPlan &p, const SectionShopState &s)
+{
+    p.done = s.done;
+    p.programKey = s.programKey;
+    for (size_t k = 0; k < p.sections.size(); ++k) {
+        auto &sec = p.sections[k];
+        const SectionShopState::PerSection d = k < s.sections.size() ? s.sections[k] : SectionShopState::PerSection{};
+        sec.cut = d.cut, sec.fiducials = d.fiducials, sec.fit = d.fit, sec.fitSource = d.fitSource;
+        sec.wcoX = d.wcoX, sec.wcoY = d.wcoY, sec.wcoKnown = d.wcoKnown;
+    }
+    p.firstEdges = s.firstEdges, p.firstEdgesDate = s.firstEdgesDate;
+    p.firstWcoX = s.firstWcoX, p.firstWcoY = s.firstWcoY, p.firstWcoKnown = s.firstWcoKnown;
+    p.lastFit = s.lastFit, p.lastFitSource = s.lastFitSource;
+    p.lastWcoX = s.lastWcoX, p.lastWcoY = s.lastWcoY, p.lastWcoKnown = s.lastWcoKnown;
+    p.lastFitSection = s.lastFitSection < static_cast<int>(p.sections.size()) ? s.lastFitSection : -1;
+    p.lastFiducials = s.lastFiducials, p.lastFitPrevious = s.lastFitPrevious;
+    p.fiducialsDrilled = s.fiducialsDrilled, p.fiducialsDrilledNominal = s.fiducialsDrilledNominal;
+    p.lastCutProgram = s.lastCutProgram, p.lastCutTool = s.lastCutTool;
+}
+
+void forgetCut(SectionPlan &p, int section)
+{
+    if (section < 0) {
+        p.done.clear();
+        p.programKey.clear();
+        p.lastCutProgram = -1, p.lastCutTool = 0;
+        for (auto &s : p.sections)
+            s.cut = false;
+        return;
+    }
+    if (section >= static_cast<int>(p.sections.size()))
+        return;
+    p.sections[static_cast<size_t>(section)].cut = false;   // (lo hecho de sus trozos lo quita quien conoce el reparto)
+}
+
+void forgetMeasurements(SectionPlan &p, int section)
+{
+    auto clear = [](Section &s) {
+        s.fiducials.clear();
+        s.fit = RigidFit{};
+        s.fitSource.clear();
+        s.wcoX = s.wcoY = 0;
+        s.wcoKnown = false;
+    };
+    if (section >= 0) {
+        if (section < static_cast<int>(p.sections.size()))
+            clear(p.sections[static_cast<size_t>(section)]);
+        if (p.lastFitSection == section) {
+            p.lastFit = RigidFit{};
+            p.lastFitSource.clear();
+            p.lastFitSection = -1;
+            p.lastFiducials.clear();
+            p.lastWcoKnown = false;
+        }
+        return;
+    }
+    for (auto &s : p.sections)
+        clear(s);
+    p.firstEdges = EdgeResult();
+    p.firstEdgesDate.clear();
+    p.firstWcoKnown = false;
+    p.lastFit = RigidFit{};
+    p.lastFitSource.clear();
+    p.lastFitSection = -1;
+    p.lastFiducials.clear();
+    p.lastFitPrevious = Section();
+    p.lastWcoKnown = false;
+    p.fiducialsDrilled = p.fiducialsDrilledNominal = false;
+}
+
 bool HeightGrid::inMeasured(double x, double y) const
 {
     double qx, qy, qz;

@@ -1689,6 +1689,9 @@ int main(int argc, char **argv)
     // La máquina simulada responde al instante (el factor «Simulación: ×N» de Dispositivo
     // haría durar las calibraciones lo que en la máquina): las pruebas, a la velocidad máxima
     SimulatedMachineLink::setForceInstant(true);
+    // Las pruebas de antes de la v0.12.2 miden y cortan con la simulada sobre lo real (el ensayo
+    // separado se prueba en la suya)
+    CalibrationPage::setRehearsalOnSimulator(false);
     doctest::Context ctx(argc, argv);
     return ctx.run();
 }
@@ -6139,6 +6142,96 @@ TEST_CASE("0.12.1: grupos en Preparar (campos, Mayús + arrastrar, lo hecho del 
     REQUIRE(w.cncPage()->loadFiducialDrillJob());
     CHECK(QString::fromStdString(w.cncPage()->sender()->file(0).text).contains("Z-4.5"));
     CHECK(m->sectionPlan().drillDepth == doctest::Approx(4.5));
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("0.12.2: ensayo con la máquina simulada separado de lo real (no se guarda) y «Olvidar» en Dispositivo")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    CalibrationPage::setRehearsalOnSimulator(true);
+    MainWindow w;
+    setupTwoSections(w, tmp);
+    auto *m = w.model();
+    auto *cal = w.calibrationPage();
+    auto *cnc = w.cncPage();
+    // Lo real: la sección 1 alineada (medida antes en la máquina real)
+    {
+        auto p = m->sectionPlan();
+        p.sections[0].fit.ok = true;
+        p.sections[0].fit.t.tx = 1.5;
+        p.sections[0].fitSource = "real";
+        m->setSectionPlan(p);
+    }
+    const QString realPath = tmp.path() + "/real.adza";
+    REQUIRE(saveProject(realPath, *m, "x"));
+    CHECK_FALSE(m->rehearsal());
+    auto *info = cal->findChild<QLabel *>("estadoEnsayo");
+    REQUIRE(info);
+    CHECK(info->isHidden());
+    // Primera medición con la simulada: pregunta (por defecto, partir de lo real) y empieza el ensayo
+    popup::lastMessages().clear();
+    REQUIRE(cal->measureSectionFiducials(1));
+    CHECK(popup::lastMessages().join("\n").contains("Va a trabajar con la máquina simulada"));
+    CHECK(m->rehearsal());
+    CHECK_FALSE(info->isHidden());
+    CHECK(m->sectionPlan().sections[0].fitSource == "real");        // copiado de lo real
+    CHECK(m->sectionPlan().sections[1].fitSource == "fiduciales");  // medido en el ensayo
+    // Cortar en el ensayo
+    auto *speed = cnc->findChild<QComboBox *>("velocidadEnvio");
+    speed->setCurrentIndex(speed->findData(1000));
+    REQUIRE(cnc->loadSectionJob(1));
+    REQUIRE(cnc->startJob());
+    REQUIRE(QTest_wait([&] { return cnc->sender()->state() == JobSender::State::Finished && !cnc->sender()->busy(); }, 60000));
+    CHECK(m->sectionPlan().sections[1].cut);
+    // Guardar durante el ensayo: se guarda lo real, nada del ensayo
+    const QString path = tmp.path() + "/durante.adza";
+    REQUIRE(saveProject(path, *m, "x"));
+    {
+        auto r = loadProject(path);
+        REQUIRE(r.ok);
+        const auto &s = r.calibration.sections;
+        CHECK_FALSE(s.sections[1].cut);
+        CHECK_FALSE(s.sections[1].fit.ok);
+        CHECK(s.done.empty());
+        CHECK(s.sections[0].fitSource == "real");
+        CHECK(s.lastFitSource.empty());
+    }
+    // Al acabar el ensayo (máquina real): vuelve lo real tal cual
+    m->endRehearsal();
+    CHECK_FALSE(m->rehearsal());
+    CHECK(info->isHidden());
+    CHECK_FALSE(m->sectionPlan().sections[1].cut);
+    CHECK_FALSE(m->sectionPlan().sections[1].fit.ok);
+    CHECK(m->sectionPlan().sections[0].fitSource == "real");
+    // Un ensayo vacío: no ve lo real, y al acabar vuelve
+    m->beginRehearsal(false);
+    CHECK_FALSE(m->sectionPlan().sections[0].fit.ok);
+    m->endRehearsal();
+    CHECK(m->sectionPlan().sections[0].fit.ok);
+    // «Olvidar» en Dispositivo (con deshacer)
+    CalibrationPage::setRehearsalOnSimulator(false);
+    {
+        auto p = m->sectionPlan();
+        p.sections[1].cut = true;
+        p.fiducialsDrilled = true;
+        m->setSectionPlan(p);
+    }
+    REQUIRE(cal->findChild<QToolButton *>("menuOlvidar"));
+    w.history()->commit();
+    REQUIRE(cal->forgetCutHere(-1));
+    CHECK_FALSE(m->sectionPlan().sections[1].cut);
+    w.history()->commit();
+    REQUIRE(cal->forgetMeasurementsHere(0));
+    CHECK_FALSE(m->sectionPlan().sections[0].fit.ok);
+    CHECK(m->sectionPlan().fiducialsDrilled);   // de una sección: la marca de taladrados se queda
+    w.history()->commit();
+    w.findChild<QAction *>("deshacer")->trigger();
+    CHECK(m->sectionPlan().sections[0].fitSource == "real");
+    REQUIRE(cal->forgetMeasurementsHere(-1));
+    CHECK_FALSE(m->sectionPlan().sections[0].fit.ok);
+    CHECK_FALSE(m->sectionPlan().fiducialsDrilled);
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }

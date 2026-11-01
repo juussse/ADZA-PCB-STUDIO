@@ -712,7 +712,7 @@ bool saveProject(const QString &path, const ProjectModel &model, const QString &
         {"placement", placementToJson(model.placement())},
         {"operations", ops},
         {"sequence", QJsonObject{{"autoPauses", model.sequenceSettings().autoPauses}}},
-        {"calibration", calibrationToJson(model.calibration())},
+        {"calibration", calibrationToJson(model.persistentCalibration())},   // nunca lo de un ensayo
         {"layers", layers},
     };
     const QByteArray json = QJsonDocument(root).toJson(QJsonDocument::Indented);

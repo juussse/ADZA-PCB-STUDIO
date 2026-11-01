@@ -188,6 +188,8 @@ MainWindow::MainWindow(QWidget *parent)
     connect(sectionPanel_, &SectionPanel::placeFiducialsRequested, viewer_, &PcbViewer::setPlacingFiducials);
     connect(viewer_, &PcbViewer::placingFinished, sectionPanel_, &SectionPanel::placingFinished);
     connect(model_, &ProjectModel::sectionsChanged, this, &MainWindow::refreshSections);
+    // Al empezar o acabar un ensayo: deshacer no debe mezclar lo del ensayo con lo real
+    connect(model_, &ProjectModel::rehearsalChanged, this, [this] { history_->clear(); });
     transformPanel_ = new DesignTransformPanel(model_);
 
     pages_ = new QStackedWidget;

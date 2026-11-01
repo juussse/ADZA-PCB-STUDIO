@@ -434,6 +434,43 @@ struct SectionPlan {
     double lastCutTool = 0;
 };
 
+/// Lo del plan de secciones que depende de la máquina con que se hizo: lo cortado y lo medido. En
+/// un ensayo con la máquina simulada se guarda aparte y no se mezcla con lo real.
+struct SectionShopState {
+    struct PerSection {
+        bool cut = false;
+        std::vector<FiducialMeasurement> fiducials;
+        RigidFit fit;
+        std::string fitSource;
+        double wcoX = 0, wcoY = 0;
+        bool wcoKnown = false;
+    };
+    std::vector<char> done;
+    std::string programKey;
+    std::vector<PerSection> sections;
+    EdgeResult firstEdges;
+    std::string firstEdgesDate;
+    double firstWcoX = 0, firstWcoY = 0;
+    bool firstWcoKnown = false;
+    RigidFit lastFit;
+    std::string lastFitSource;
+    double lastWcoX = 0, lastWcoY = 0;
+    bool lastWcoKnown = false;
+    int lastFitSection = -1;
+    std::vector<FiducialMeasurement> lastFiducials;
+    Section lastFitPrevious;
+    bool fiducialsDrilled = false, fiducialsDrilledNominal = false;
+    int lastCutProgram = -1;
+    double lastCutTool = 0;
+};
+SectionShopState extractShopState(const SectionPlan &p);
+/// Pone `s` en el plan (las secciones que haya; las que no estén en `s`, sin nada hecho ni medido).
+void applyShopState(SectionPlan &p, const SectionShopState &s);
+/// Olvidar lo cortado (`section` < 0: de todas) o las mediciones (alineaciones; con todas, también
+/// 1a, la última medición y «taladrados»).
+void forgetCut(SectionPlan &p, int section);
+void forgetMeasurements(SectionPlan &p, int section);
+
 enum class AlignMethod { None, Fiducials, Edges };
 
 /// Qué correcciones se aplican al G-code (se eligen en la pestaña CNC).

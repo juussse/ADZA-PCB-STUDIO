@@ -1364,6 +1364,7 @@ bool CncPage::loadProjectJob()
 
 bool CncPage::loadSectionJob(int k)
 {
+    calib_->ensureShopMode();
     const auto machine = machineFn_();
     const auto &plan = model_->sectionPlan();
     if (!model_->isStandardMode() || !plan.enabled || k < 0 || k >= static_cast<int>(plan.sections.size())) {
@@ -1596,6 +1597,7 @@ bool CncPage::loadSectionJob(int k)
 
 bool CncPage::loadFiducialDrillJob()
 {
+    calib_->ensureShopMode();
     const auto machine = machineFn_();
     auto plan = model_->sectionPlan();
     if (!model_->isStandardMode() || !plan.enabled || plan.fiducials.size() != 3) {

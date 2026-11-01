@@ -17,6 +17,8 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QMenu>
+#include <QToolButton>
 #include <QComboBox>
 #include <QDateTime>
 #include <QDialog>
@@ -567,6 +569,11 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         v->addWidget(bEdges);
         v->addWidget(drillNominal_);
         v->addWidget(bDrill);
+        rehearsalInfo_ = note(QString());
+        rehearsalInfo_->setObjectName(QStringLiteral("estadoEnsayo"));
+        rehearsalInfo_->hide();
+        v->addWidget(rehearsalInfo_);
+        connect(model_, &ProjectModel::rehearsalChanged, this, [this] { updateRehearsalInfo(); });
         auto *row = new QHBoxLayout;
         row->addWidget(new QLabel(QStringLiteral("2. Sección:")));
         secChoice_ = new QComboBox;
@@ -679,6 +686,19 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         connect(undoAssign_, &QPushButton::clicked, this, [this] { undoAssignMeasurement(); });
         v->addWidget(assignFit_);
         v->addWidget(undoAssign_);
+        // Olvidar lo cortado o las mediciones (de esta sección o de todas)
+        auto *forget = new QToolButton;
+        forget->setObjectName(QStringLiteral("menuOlvidar"));
+        forget->setText(QStringLiteral("Olvidar ▾"));
+        forget->setPopupMode(QToolButton::InstantPopup);
+        auto *fm = new QMenu(forget);
+        fm->addAction(QStringLiteral("Lo cortado de esta sección…"), this, [this] { forgetCutHere(sectionChoice()); });
+        fm->addAction(QStringLiteral("Lo cortado de todas las secciones…"), this, [this] { forgetCutHere(-1); });
+        fm->addSeparator();
+        fm->addAction(QStringLiteral("Las mediciones de esta sección…"), this, [this] { forgetMeasurementsHere(sectionChoice()); });
+        fm->addAction(QStringLiteral("Todas las mediciones (también 1a y «taladrados»)…"), this, [this] { forgetMeasurementsHere(-1); });
+        forget->setMenu(fm);
+        v->addWidget(forget);
         includeDone_ = new QCheckBox(QStringLiteral("Incluir lo ya hecho (volver a cortar)"));
         includeDone_->setObjectName(QStringLiteral("incluirHecho"));
         includeDone_->setToolTip(QStringLiteral("Carga también los trozos que constan como cortados (p. ej. para repasar)."));
@@ -2874,6 +2894,8 @@ void CalibrationPage::setLink(MachineLink *link)
         return;
     link_ = link;
     sim_ = qobject_cast<SimulatedMachineLink *>(link);
+    if (!link->isSimulated() && model_->rehearsal())
+        ensureShopMode();   // la máquina real: se descarta el ensayo
     refreshMachineInfo();
     resetSimulatedBoard();
     emit overlayChanged();
@@ -3239,6 +3261,100 @@ QStringList CalibrationPage::drillDepthWarnings() const
     return w;
 }
 
+namespace {
+bool g_rehearsalOnSimulator = true;
+}
+
+void CalibrationPage::setRehearsalOnSimulator(bool on)
+{
+    g_rehearsalOnSimulator = on;
+}
+
+void CalibrationPage::ensureShopMode()
+{
+    if (!link_)
+        return;
+    const bool simulated = link_->isSimulated();
+    if (simulated && g_rehearsalOnSimulator && !model_->rehearsal()) {
+        const bool copy = popup::question(
+            this, QStringLiteral("Ensayo con la máquina simulada"),
+            QStringLiteral("Va a trabajar con la máquina simulada. Lo que haga en el ensayo (cortes, mediciones, taladrado) no se "
+                           "guarda en el proyecto ni se mezcla con lo real; al conectar la máquina real se descarta.\n\n¿Partir de "
+                           "lo cortado y medido hasta ahora? («No» = empezar el ensayo vacío)"),
+            true);
+        model_->beginRehearsal(copy);
+        result_->setText(copy ? QStringLiteral("Ensayo con la máquina simulada, partiendo de lo real. No se guarda.")
+                              : QStringLiteral("Ensayo con la máquina simulada, vacío. No se guarda."));
+    } else if (!simulated && model_->rehearsal()) {
+        model_->endRehearsal();
+        result_->setText(QStringLiteral("Máquina real: se descarta el ensayo con la simulada y vuelve lo real."));
+    }
+    updateRehearsalInfo();
+}
+
+void CalibrationPage::updateRehearsalInfo()
+{
+    if (!rehearsalInfo_)
+        return;
+    rehearsalInfo_->setVisible(model_->rehearsal());
+    rehearsalInfo_->setText(QStringLiteral("<span style='color:#b9770e'><b>Ensayo con la máquina simulada</b>: lo cortado y medido "
+                                           "aquí no se guarda ni se mezcla con lo real.</span>"));
+}
+
+bool CalibrationPage::forgetCutHere(int k)
+{
+    auto plan = model_->sectionPlan();
+    if (k >= static_cast<int>(plan.sections.size()))
+        return false;
+    if (!popup::question(this, QStringLiteral("Olvidar lo cortado"),
+                         k < 0 ? QStringLiteral("Se vuelve a dar por hacer todo, en todas las secciones. ¿Seguir? (Edición → Deshacer lo "
+                                                "recupera)")
+                               : QStringLiteral("Se vuelve a dar por hacer lo de la sección %1. ¿Seguir? (Edición → Deshacer lo "
+                                                "recupera)")
+                                     .arg(k + 1),
+                         true))
+        return false;
+    if (k < 0) {
+        calib::forgetCut(plan, -1);
+    } else {
+        calib::forgetCut(plan, k);
+        // Lo hecho es por trozo: los de esta sección
+        machine_ = machineFn_();
+        const StandardJob job = buildStandardJob(*model_, machine_);
+        const SectionsView v = sectionsView(*model_, job, machine_, k, true);
+        if (v.doneValid && plan.done.size() == v.assignment.pieces.size())
+            for (size_t i = 0; i < v.assignment.pieces.size(); ++i)
+                if (v.assignment.pieces[i].section == k)
+                    plan.done[i] = 0;
+    }
+    model_->setSectionPlan(plan);
+    result_->setText(k < 0 ? QStringLiteral("Lo cortado, olvidado: todo vuelve a estar por hacer.")
+                           : QStringLiteral("Lo cortado de la sección %1, olvidado.").arg(k + 1));
+    return true;
+}
+
+bool CalibrationPage::forgetMeasurementsHere(int k)
+{
+    auto plan = model_->sectionPlan();
+    if (k >= static_cast<int>(plan.sections.size()))
+        return false;
+    if (!popup::question(this, QStringLiteral("Olvidar mediciones"),
+                         k < 0 ? QStringLiteral("Se olvidan las alineaciones de todas las secciones, la última medición, los bordes "
+                                                "(1a) y la marca de «fiduciales taladrados». ¿Seguir? (Edición → Deshacer lo "
+                                                "recupera)")
+                               : QStringLiteral("Se olvida la alineación de la sección %1 (sus fiduciales medidos). ¿Seguir? "
+                                                "(Edición → Deshacer lo recupera)")
+                                     .arg(k + 1),
+                         true))
+        return false;
+    calib::forgetMeasurements(plan, k);
+    assignUndo_.reset();
+    model_->setSectionPlan(plan);
+    result_->setText(k < 0 ? QStringLiteral("Mediciones olvidadas: hay que volver a medir.")
+                           : QStringLiteral("Alineación de la sección %1 olvidada.").arg(k + 1));
+    return true;
+}
+
 bool CalibrationPage::includeDone() const
 {
     return includeDone_ && includeDone_->isChecked();
@@ -3352,6 +3468,7 @@ bool CalibrationPage::measureFirstEdges()
         popup::warning(this, QStringLiteral("Bordes inferior e izquierdo"), why);
         return false;
     }
+    ensureShopMode();
     if (!confirmStart(QStringLiteral("Bordes inferior e izquierdo"), true))
         return false;
     if (!mountProbe(*probe()))
@@ -3430,6 +3547,7 @@ bool CalibrationPage::measureSectionFiducials(int k, int fromFiducial)
                             QStringLiteral("Los fiduciales no constan como taladrados. ¿Están ya hechos en la placa?"), false))
         return false;
     setSectionChoice(k);   // la que se mide queda elegida (su ajuste se ve debajo)
+    ensureShopMode();
     if (!confirmReplaceAlignment(k))
         return false;
     if (!confirmStart(QStringLiteral("Fiduciales de la sección %1").arg(k + 1), true))
@@ -3541,6 +3659,7 @@ bool CalibrationPage::startGuidedFiducials(int k, int first)
                             QStringLiteral("Los fiduciales no constan como taladrados. ¿Están ya hechos en la placa?"), false))
         return false;
     setSectionChoice(k);
+    ensureShopMode();
     if (!confirmReplaceAlignment(k))
         return false;
     if (!confirmStart(QStringLiteral("Fiduciales de la sección %1 (guiado)").arg(k + 1), true))
