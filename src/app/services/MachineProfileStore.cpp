@@ -53,6 +53,9 @@ QJsonObject toJson(const MachineProfile &p)
             {"tipDiameter", s.tipDiameter},
             {"plateThickness", s.plateThickness},
             {"zOffset", s.zOffset},
+            {"offsetX", s.offsetX},
+            {"offsetY", s.offsetY},
+            {"offsetDate", QString::fromStdString(s.offsetDate)},
             {"seekFeed", s.seekFeed},
             {"latchFeed", s.latchFeed},
             {"maxTravel", s.maxTravel},
@@ -115,6 +118,9 @@ MachineProfile profileFromJson(const QJsonObject &o, QString *error)
         c.tipDiameter = num(s, "tipDiameter", c.tipDiameter);
         c.plateThickness = num(s, "plateThickness", c.plateThickness);
         c.zOffset = num(s, "zOffset", c.zOffset);
+        c.offsetX = num(s, "offsetX", 0.0);
+        c.offsetY = num(s, "offsetY", 0.0);
+        c.offsetDate = s.value("offsetDate").toString().toStdString();
         c.seekFeed = num(s, "seekFeed", c.seekFeed);
         c.latchFeed = num(s, "latchFeed", c.latchFeed);
         c.maxTravel = num(s, "maxTravel", c.maxTravel);

@@ -40,6 +40,11 @@ struct ProbeConfig {
     /// Desfase en Z entre el punto de disparo y la referencia de la
     /// herramienta (3D: longitud relativa de la sonda frente a la fresa). mm.
     double zOffset = 0.0;
+    /// Desfase en XY de la punta respecto al eje del husillo (mm): la bola está en husillo + (X, Y).
+    /// Lo medido con la sonda se corrige sumándolo. Se calibra midiendo los fiduciales recién
+    /// taladrados (Calibración → Secciones).
+    double offsetX = 0.0, offsetY = 0.0;
+    std::string offsetDate;   ///< cuándo se calibró (vacío = nunca)
 
     double seekFeed = 100.0;     ///< avance de búsqueda (mm/min)
     double latchFeed = 20.0;     ///< avance lento de la segunda aproximación (mm/min)

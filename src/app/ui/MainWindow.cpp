@@ -224,6 +224,16 @@ MainWindow::MainWindow(QWidget *parent)
                                   });
     pages_->addWidget(simPage_);
     cncPage_ = new CncPage(model_, [this] { return machine_; });
+    // El desfase de la sonda (calibrado en Dispositivo) se guarda en el perfil de máquina
+    if (auto *cal = calibrationPage())
+        cal->setMachineSaver([this](const machine::MachineProfile &p) {
+            QString err;
+            const QString name = QString::fromStdString(p.name);
+            if (store_->save(p, &err, name))
+                machine_ = p;
+            else
+                messages_->addMessage(Severity::Error, QStringLiteral("Perfil de máquina"), err);
+        });
     pages_->addWidget(cncPage_);
     // «Ajustes de GRBL → Copiar al perfil»: se guarda el perfil activo con los valores de la máquina
     connect(cncPage_, &CncPage::profileUpdateRequested, this, [this](const machine::MachineProfile &p) {

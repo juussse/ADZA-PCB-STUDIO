@@ -20,6 +20,7 @@
 #include <QPointF>
 #include <QPolygonF>
 #include <QStringList>
+#include <QVector3D>
 #include <QWidget>
 
 #include <functional>
@@ -238,6 +239,19 @@ public:
     /// nominal, guía a medir los fiduciales de la sección 1 (y en la máquina simulada deja los
     /// agujeros donde cayeron).
     void fiducialsDrilled(const std::vector<geo::Point> &workCenters, bool nominal);
+    /// Desfase XY de la sonda 3D activa respecto al husillo (lo de su perfil).
+    QPointF probeOffset() const;
+    /// Quién guarda el perfil de máquina cuando se calibra el desfase de la sonda.
+    void setMachineSaver(std::function<void(const machine::MachineProfile &)> f) { machineSaver_ = std::move(f); }
+    /// Guarda el desfase en el perfil de la sonda activa (vacío `date` = olvidarlo).
+    bool saveProbeOffset(double dx, double dy, const QString &date);
+    /// Repetibilidad: mide `n` veces el fiducial `f` de la sección `k` desde donde está la sonda;
+    /// devuelve la desviación máxima del centro respecto a la media y la típica (mm).
+    bool probeRepeatability(int k, int f, int n, double &maxDev, double &stdDev);
+    /// La calibración pendiente del desfase deja de valer (otro corte cargado, búsqueda de origen…).
+    void invalidatePendingProbeCalibration();
+    /// Pruebas: respuesta automática a «¿La placa NO se ha movido?» (−1 = la de por defecto, no).
+    static void setProbeCalibrationAutoAnswer(int answer);
     /// Máquina simulada: coloca la placa como la pondría el operador para la sección `k` (−1 =
     /// primera colocación), algo girada y desplazada, con los fiduciales si ya están taladrados.
     void placeSimulatedSection(int k);
@@ -414,6 +428,13 @@ private:
     void updateRehearsalInfo();
     QDoubleSpinBox *wallContact_ = nullptr;
     QDoubleSpinBox *drillDepth_ = nullptr;
+    std::function<void(const machine::MachineProfile &)> machineSaver_;
+    /// Tras taladrar los fiduciales: dónde los hizo el husillo (máquina), para calibrar el desfase
+    /// de la sonda con la primera medición (sin mover la placa).
+    std::vector<geo::Point> pendingProbeCal_;
+    QVector3D pendingProbeWco_;
+    QLabel *probeOffsetInfo_ = nullptr;
+    void updateProbeOffsetInfo();
     std::vector<geo::Point> simDrilled_;   ///< simulación: dónde quedaron los agujeros (placa)
     std::optional<calib::SectionPlan> assignUndo_;   ///< el plan antes de la última asignación
     /// La sección `k` ya tiene una alineación: pregunta antes de sustituirla (true = seguir).

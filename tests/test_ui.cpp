@@ -6235,3 +6235,118 @@ TEST_CASE("0.12.2: ensayo con la máquina simulada separado de lo real (no se gu
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }
+
+TEST_CASE("0.12.3: desfase sonda↔fresa: se calibra solo con los fiduciales recién taladrados y se aplica; repetibilidad")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    setupTwoSections(w, tmp);
+    auto *m = w.model();
+    {
+        auto p = m->sectionPlan();
+        p.fiducialsDrilled = false;
+        m->setSectionPlan(p);
+    }
+    auto *cal = w.calibrationPage();
+    auto *cnc = w.cncPage();
+    auto *sim = cal->simulatedMachine();
+    auto *speed = cnc->findChild<QComboBox *>("velocidadEnvio");
+    speed->setCurrentIndex(speed->findData(1000));
+    CHECK(cal->probeOffset().isNull());
+    CHECK(cal->findChild<QLabel *>("desfaseSonda")->text().contains("sin calibrar"));
+    // La sonda está descentrada 0,8 mm en X y −0,3 en Y respecto a la fresa
+    sim->cnc().setProbeOffset(0.8, -0.3);
+    cal->placeSimulatedSection(-1);
+    cal->setDrillWithoutEdges(true);
+    REQUIRE(cnc->loadFiducialDrillJob());
+    REQUIRE(cnc->startJob());
+    REQUIRE(QTest_wait([&] { return cnc->sender()->state() == JobSender::State::Finished && !cnc->sender()->busy(); }, 60000));
+    const auto holes = sim->cnc().world().holes;
+    REQUIRE(holes.size() == 3);
+    auto holeWork = [&](int i) {
+        double x, y;
+        sim->cnc().boardToMachine(holes[static_cast<size_t>(i)].u, holes[static_cast<size_t>(i)].v, x, y);
+        return QPointF(x - sim->cnc().wcoX(), y - sim->cnc().wcoY());
+    };
+    // Sin mover la placa: la sonda sobre F1 (el husillo, desplazado lo que está la bola)
+    {
+        double x, y;
+        sim->cnc().boardToMachine(holes[0].u, holes[0].v, x, y);
+        sim->cnc().setMachinePosition(x - 0.8 + 0.2, y + 0.3 - 0.1, sim->cnc().mz());
+    }
+    popup::lastMessages().clear();
+    CalibrationPage::setProbeCalibrationAutoAnswer(1);   // el operador responde que la placa NO se movió
+    REQUIRE(cal->startGuidedFiducials(0, 0));
+    REQUIRE(cal->confirmGuidedFiducial());
+    REQUIRE(cal->confirmGuidedFiducial());
+    CalibrationPage::setProbeCalibrationAutoAnswer(-1);
+    CHECK(popup::lastMessages().join("\n").contains("¿La placa NO se ha movido desde que taladraste los fiduciales?"));
+    CHECK(popup::lastMessages().join("\n").contains("Desfase medido: X 0.8"));
+    // Calibrado y guardado en el perfil
+    CHECK(cal->probeOffset().x() == doctest::Approx(0.8).epsilon(0.02));
+    CHECK(cal->probeOffset().y() == doctest::Approx(-0.3).epsilon(0.05));
+    CHECK(cal->findChild<QLabel *>("desfaseSonda")->text().contains("calibrado"));
+    // La alineación ya va corregida: lleva cada fiducial de la placa a donde está de verdad el agujero
+    const auto &s0 = m->sectionPlan().sections[0];
+    REQUIRE(s0.fit.ok);
+    CHECK(s0.fit.maxResidual < 0.05);
+    for (int i = 0; i < 3; ++i) {
+        const auto pr = s0.fit.t.apply(m->sectionPlan().fiducials[static_cast<size_t>(i)]);
+        const QPointF h = holeWork(i);
+        // (los fiduciales taladrados sin medir bordes caen donde cayeron: el ajuste los lleva a ellos)
+        CHECK(std::hypot(s0.fiducials[static_cast<size_t>(i)].x - h.x(), s0.fiducials[static_cast<size_t>(i)].y - h.y()) < 0.02);
+        (void)pr;
+    }
+    // Una segunda medición (otra sección) ya no vuelve a calibrar: se aplica lo guardado
+    popup::lastMessages().clear();
+    REQUIRE(cal->measureSectionFiducials(1));
+    CHECK_FALSE(popup::lastMessages().join("\n").contains("Desfase medido"));
+    for (int i = 0; i < 3; ++i) {
+        const auto &f = m->sectionPlan().sections[1].fiducials[static_cast<size_t>(i)];
+        const QPointF h = holeWork(i);
+        CHECK(std::hypot(f.x - h.x(), f.y - h.y()) < 0.03);
+    }
+    // Repetibilidad: 5 medidas del F1 sin mover nada
+    {
+        double x, y;
+        sim->cnc().boardToMachine(holes[0].u, holes[0].v, x, y);
+        sim->cnc().setMachinePosition(x - 0.8, y + 0.3, sim->cnc().mz());
+    }
+    double maxDev = 1, stdDev = 1;
+    REQUIRE(cal->probeRepeatability(1, 0, 5, maxDev, stdDev));
+    CHECK(maxDev < 0.01);
+    CHECK(cal->findChild<QLabel *>("resultadoCalibracion")->text().contains("Repetibilidad"));
+    // Olvidar el desfase
+    REQUIRE(cal->saveProbeOffset(0, 0, QString()));
+    CHECK(cal->probeOffset().isNull());
+    // Sin confirmar (por defecto «No»): no se calibra
+    auto guided = [&] {
+        double x, y;
+        sim->cnc().boardToMachine(holes[0].u, holes[0].v, x, y);
+        sim->cnc().setMachinePosition(x - 0.8, y + 0.3, sim->cnc().mz());
+        REQUIRE(cal->startGuidedFiducials(1, 0));
+        REQUIRE(cal->confirmGuidedFiducial());
+        REQUIRE(cal->confirmGuidedFiducial());
+    };
+    std::vector<geo::Point> drilled;
+    for (int i = 0; i < 3; ++i)
+        drilled.push_back(geo::Point(holeWork(i).x(), holeWork(i).y()));
+    cal->fiducialsDrilled(drilled, false);
+    popup::lastMessages().clear();
+    guided();
+    CHECK(popup::lastMessages().join("\n").contains("Desfase medido"));
+    CHECK(cal->probeOffset().isNull());
+    // Con el cero XY cambiado entre taladrar y medir: ni se pregunta
+    cal->fiducialsDrilled(drilled, false);
+    sim->cnc().setWorkOffset(sim->cnc().wcoX() + 2, sim->cnc().wcoY(), sim->cnc().wcoZ());
+    popup::lastMessages().clear();
+    CalibrationPage::setProbeCalibrationAutoAnswer(1);
+    guided();
+    CalibrationPage::setProbeCalibrationAutoAnswer(-1);
+    CHECK_FALSE(popup::lastMessages().join("\n").contains("Desfase medido"));
+    CHECK(cal->probeOffset().isNull());
+    sim->cnc().setProbeOffset(0, 0);
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}

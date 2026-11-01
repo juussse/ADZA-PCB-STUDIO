@@ -73,6 +73,9 @@ public:
     VirtualProbe probeKind() const { return probe_; }
     double ballRadius() const { return radius_; }
     void setContactPlate(double t) { plate_ = t; }
+    /// Sonda 3D descentrada: el centro de la bola está en husillo + (dx, dy) (como una real con
+    /// el palpador algo doblado o mal centrado en la pinza). 0 = centrada.
+    void setProbeOffset(double dx, double dy) { pox_ = dx, poy_ = dy; }
     /// Husillo (o láser) encendido con la herramienta de corte: los movimientos
     /// atraviesan el material (se corta; no se simula el arranque).
     bool spindleOn() const { return spindle_; }
@@ -118,6 +121,7 @@ private:
     double mx_ = 0, my_ = 0, mz_ = -40;
     double wx_ = 0, wy_ = 0, wz_ = -50;
     double extra_ = 0, radius_ = 0, plate_ = 0;
+    double pox_ = 0, poy_ = 0;   ///< desfase XY de la sonda 3D
     VirtualProbe probe_ = VirtualProbe::Tool;
     bool relative_ = false, alarm_ = false;
     bool spindle_ = false;   ///< husillo en marcha: la herramienta corta (sin choques)

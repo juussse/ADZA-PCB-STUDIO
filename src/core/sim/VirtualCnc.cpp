@@ -84,7 +84,8 @@ bool VirtualCnc::boardAt(double x, double y) const
 double VirtualCnc::clearance(double x, double y, double z, bool forProbe) const
 {
     const double r = radius_;
-    const double cx = x, cy = y, cz = z - extra_ + r;   // centro de la bola (o la punta si r = 0)
+    const bool ball = probe_ == VirtualProbe::Ball3D;
+    const double cx = x + (ball ? pox_ : 0.0), cy = y + (ball ? poy_ : 0.0), cz = z - extra_ + r;   // centro de la bola (o la punta si r = 0)
     const double copper = copperZ(cx, cy);
     const double spoil = copper - world_.thickness;    // base de sacrificio bajo la placa
     const bool continuity = probe_ != VirtualProbe::Ball3D;

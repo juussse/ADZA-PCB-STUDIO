@@ -697,8 +697,26 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         fm->addSeparator();
         fm->addAction(QStringLiteral("Las mediciones de esta sección…"), this, [this] { forgetMeasurementsHere(sectionChoice()); });
         fm->addAction(QStringLiteral("Todas las mediciones (también 1a y «taladrados»)…"), this, [this] { forgetMeasurementsHere(-1); });
+        fm->addSeparator();
+        fm->addAction(QStringLiteral("El desfase sonda↔fresa…"), this, [this] {
+            if (popup::question(this, QStringLiteral("Olvidar el desfase"),
+                                QStringLiteral("La sonda se dará por centrada en el husillo (desfase 0). ¿Seguir?"), true))
+                saveProbeOffset(0, 0, QString());
+        });
         forget->setMenu(fm);
         v->addWidget(forget);
+        probeOffsetInfo_ = note(QString());
+        probeOffsetInfo_->setObjectName(QStringLiteral("desfaseSonda"));
+        v->addWidget(probeOffsetInfo_);
+        auto *bRep = new QPushButton(QStringLiteral("Repetibilidad de la sonda (5 medidas del fiducial elegido)"));
+        bRep->setObjectName(QStringLiteral("repetibilidadSonda"));
+        bRep->setToolTip(QStringLiteral("Con la sonda sobre un fiducial: lo mide 5 veces sin mover nada y dice cuánto varía el "
+                                        "centro (debería ser menos de 0,01 mm)."));
+        connect(bRep, &QPushButton::clicked, this, [this] {
+            double a, b;
+            probeRepeatability(sectionChoice(), secFid_->currentIndex(), 5, a, b);
+        });
+        v->addWidget(bRep);
         includeDone_ = new QCheckBox(QStringLiteral("Incluir lo ya hecho (volver a cortar)"));
         includeDone_->setObjectName(QStringLiteral("incluirHecho"));
         includeDone_->setToolTip(QStringLiteral("Carga también los trozos que constan como cortados (p. ej. para repasar)."));
@@ -3170,6 +3188,7 @@ void CalibrationPage::refreshSectionsTab()
         flTo_->setSpecialValueText(QStringLiteral("alcance (%1)").arg(num(s.height, 0)));
     }
     updating_ = wasUpdating;
+    updateProbeOffsetInfo();
     if (assignFit_) {
         const int k = sectionChoice();
         const bool can = canAssignLastMeasurement(k);
@@ -3263,6 +3282,17 @@ QStringList CalibrationPage::drillDepthWarnings() const
 
 namespace {
 bool g_rehearsalOnSimulator = true;
+int g_probeCalAutoAnswer = -1;   // pruebas: respuesta automática a «¿La placa NO se ha movido?»
+}
+
+void CalibrationPage::setProbeCalibrationAutoAnswer(int answer)
+{
+    g_probeCalAutoAnswer = answer;
+}
+
+void CalibrationPage::invalidatePendingProbeCalibration()
+{
+    pendingProbeCal_.clear();
 }
 
 void CalibrationPage::setRehearsalOnSimulator(bool on)
@@ -3376,8 +3406,60 @@ void CalibrationPage::setDrillWithoutEdges(bool on)
         drillNominal_->setChecked(on);
 }
 
+QPointF CalibrationPage::probeOffset() const
+{
+    const auto *p = probe();
+    return p && p->type == machine::ProbeType::Mechanical3D ? QPointF(p->offsetX, p->offsetY) : QPointF();
+}
+
+bool CalibrationPage::saveProbeOffset(double dx, double dy, const QString &date)
+{
+    const auto *p = probe();
+    if (!p || p->type != machine::ProbeType::Mechanical3D)
+        return false;
+    machine::MachineProfile m = machineFn_();
+    for (auto &pc : m.probes)
+        if (pc.name == p->name) {
+            pc.offsetX = dx, pc.offsetY = dy;
+            pc.offsetDate = date.toStdString();
+        }
+    if (machineSaver_)
+        machineSaver_(m);
+    machine_ = machineFn_();
+    if (!machineSaver_)
+        machine_ = m;   // (sin quien guarde: al menos en esta página)
+    updateProbeOffsetInfo();
+    return true;
+}
+
+void CalibrationPage::updateProbeOffsetInfo()
+{
+    if (!probeOffsetInfo_)
+        return;
+    const auto *p = probe();
+    if (!p || p->type != machine::ProbeType::Mechanical3D) {
+        probeOffsetInfo_->clear();
+        return;
+    }
+    probeOffsetInfo_->setText(
+        p->offsetDate.empty()
+            ? QStringLiteral("Desfase sonda↔fresa: <b>sin calibrar</b> (se calibra solo al medir los fiduciales recién "
+                             "taladrados, sin mover la placa).")
+            : QStringLiteral("Desfase sonda↔fresa: X <b>%1</b> · Y <b>%2</b> mm (calibrado %3; se aplica a 1a y a los "
+                             "fiduciales).")
+                  .arg(num(p->offsetX, 3), num(p->offsetY, 3), QString::fromStdString(p->offsetDate)));
+}
+
 void CalibrationPage::fiducialsDrilled(const std::vector<geo::Point> &workCenters, bool nominal)
 {
+    // El husillo los hizo aquí (máquina): la primera medición (sin mover la placa) calibra el desfase
+    pendingProbeCal_.clear();
+    if (link_) {
+        const QVector3D wco = link_->workOffset();
+        pendingProbeWco_ = wco;
+        for (const auto &c : workCenters)
+            pendingProbeCal_.push_back(geo::Point(c.x + wco.x(), c.y + wco.y()));
+    }
     if (nominal && sim_) {
         // Máquina simulada: los agujeros quedan donde los hizo la herramienta (la placa no estaba
         // exactamente en X0 Y0 ni recta)
@@ -3407,10 +3489,55 @@ void CalibrationPage::fiducialsDrilled(const std::vector<geo::Point> &workCenter
                                     "nominal."));
 }
 
+bool CalibrationPage::probeRepeatability(int k, int f, int n, double &maxDev, double &stdDev)
+{
+    machine_ = machineFn_();
+    const auto &plan = model_->sectionPlan();
+    if (k < 0 || k >= static_cast<int>(plan.sections.size()) || f < 0 || f >= static_cast<int>(plan.fiducials.size()) || n < 2)
+        return false;
+    if (!confirmStart(QStringLiteral("Repetibilidad de la sonda"), true) || !mountProbe(*probe()))
+        return false;
+    std::vector<geo::Point> c;
+    calib::RoutineResult all;
+    for (int i = 0; i < n; ++i) {
+        const QVector3D here = link_->workPosition();
+        calib::FiducialMeasurement m;
+        if (!measureOneSectionFiducial(k, static_cast<size_t>(f), here.x(), here.y(), m, all)) {
+            report(all, QStringLiteral("Repetibilidad de la sonda"));
+            return false;
+        }
+        c.push_back(geo::Point(m.x, m.y));
+        // De vuelta al centro medido para la siguiente
+        const QPointF o = probeOffset();
+        send("G90 G0 X" + gcode::formatNumber(m.x - o.x(), 4) + " Y" + gcode::formatNumber(m.y - o.y(), 4));
+    }
+    double mx = 0, my = 0;
+    for (const auto &p : c)
+        mx += p.x, my += p.y;
+    mx /= n, my /= n;
+    maxDev = 0;
+    double s2 = 0;
+    for (const auto &p : c) {
+        const double d = std::hypot(p.x - mx, p.y - my);
+        maxDev = std::max(maxDev, d);
+        s2 += d * d;
+    }
+    stdDev = std::sqrt(s2 / n);
+    result_->setText(QStringLiteral("Repetibilidad del fiducial F%1 (%2 medidas): desviación máxima %3 mm, típica %4 mm%5")
+                         .arg(f + 1)
+                         .arg(n)
+                         .arg(num(maxDev, 4), num(stdDev, 4))
+                         .arg(maxDev > 0.02 ? QStringLiteral(" <span style='color:#b9770e'>(más de 0,02: revise la sonda y su "
+                                                             "sujeción)</span>")
+                                            : QString()));
+    return true;
+}
+
 void CalibrationPage::placeSimulatedSection(int k)
 {
     if (!sim_)
         return;
+    pendingProbeCal_.clear();   // la placa se coloca de nuevo: ya no está donde se taladró
     const auto &m = model_->material();
     const auto &plan = model_->sectionPlan();
     sim::VirtualWorld w = sim_->cnc().world();
@@ -3485,6 +3612,15 @@ bool CalibrationPage::measureFirstEdges()
     if (run.ok) {
         plan = model_->sectionPlan();
         plan.firstEdges = run.edges;
+        if (const QPointF o = probeOffset(); !o.isNull()) {
+            auto &e = plan.firstEdges;
+            e.t.tx += o.x(), e.t.ty += o.y();
+            for (auto *v : {&e.top, &e.right, &e.bottom, &e.left})
+                for (auto &q : *v)
+                    q = geo::Point(q.x + o.x(), q.y + o.y());
+            e.corner = geo::Point(e.corner.x + o.x(), e.corner.y + o.y());
+            e.center = geo::Point(e.center.x + o.x(), e.center.y + o.y());
+        }
         plan.firstEdgesDate = now().toStdString();
         const QVector3D wco = link_->workOffset();
         plan.firstWcoX = wco.x(), plan.firstWcoY = wco.y(), plan.firstWcoKnown = link_->isConnected();
@@ -3609,7 +3745,8 @@ bool CalibrationPage::measureSectionFiducials(int k, int fromFiducial)
             report(all, QStringLiteral("Fiduciales de la sección %1").arg(k + 1));
             return false;
         }
-        meas[i] = calib::FiducialMeasurement{true, run.cx, run.cy, true, run.diameter};
+        const QPointF o = probeOffset();   // la bola está en husillo + o
+        meas[i] = calib::FiducialMeasurement{true, run.cx + o.x(), run.cy + o.y(), true, run.diameter};
     }
     return finishSectionFit(k, meas, all);
 }
@@ -3638,7 +3775,8 @@ bool CalibrationPage::measureOneSectionFiducial(int k, size_t f, double x, doubl
     all.diagnostics.insert(all.diagnostics.end(), run.diagnostics.begin(), run.diagnostics.end());
     if (!run.ok)
         return false;
-    m = calib::FiducialMeasurement{true, run.cx, run.cy, true, run.diameter};
+    const QPointF o = probeOffset();   // la bola está en husillo + o
+    m = calib::FiducialMeasurement{true, run.cx + o.x(), run.cy + o.y(), true, run.diameter};
     return true;
 }
 
@@ -3800,8 +3938,58 @@ void CalibrationPage::updateDrillInfo()
     drillInfo_->setText(rows.join(QStringLiteral("<br>")));
 }
 
-bool CalibrationPage::finishSectionFit(int k, const std::vector<calib::FiducialMeasurement> &meas, calib::RoutineResult &all)
+bool CalibrationPage::finishSectionFit(int k, const std::vector<calib::FiducialMeasurement> &measIn, calib::RoutineResult &all)
 {
+    std::vector<calib::FiducialMeasurement> meas = measIn;
+    // Primera medición tras taladrar (la placa no se movió): el desfase de la sonda es lo que va de
+    // donde taladró el husillo a donde la sonda ve el agujero
+    if (pendingProbeCal_.size() == meas.size() && link_
+        && std::hypot(link_->workOffset().x() - pendingProbeWco_.x(), link_->workOffset().y() - pendingProbeWco_.y()) > 0.01) {
+        pendingProbeCal_.clear();   // se cambió el cero XY entre taladrar y medir: no se calibra
+        all.diagnostics.push_back({Severity::Info, 0, "No se calibra el desfase de la sonda: cambió el cero de trabajo XY desde el taladrado"});
+    }
+    if (pendingProbeCal_.size() == meas.size() && link_) {
+        const std::vector<geo::Point> drilled = pendingProbeCal_;
+        pendingProbeCal_.clear();
+        const QPointF o0 = probeOffset();
+        const QVector3D wco = link_->workOffset();
+        std::vector<geo::Point> d;
+        double mx = 0, my = 0;
+        for (size_t i = 0; i < meas.size(); ++i) {
+            const double rx = meas[i].x - o0.x() + wco.x(), ry = meas[i].y - o0.y() + wco.y();   // sin corregir, máquina
+            d.push_back(geo::Point(drilled[i].x - rx, drilled[i].y - ry));
+            mx += d.back().x, my += d.back().y;
+        }
+        mx /= static_cast<double>(d.size()), my /= static_cast<double>(d.size());
+        double spread = 0;
+        for (const auto &q : d)
+            spread = std::max(spread, std::hypot(q.x - mx, q.y - my));
+        // (una sonda bien montada se desvía décimas; más de 2 mm o tres fiduciales que no coinciden
+        // = la placa se movió desde el taladrado)
+        if (spread <= 0.1 && std::hypot(mx, my) <= 2.0) {
+            // La aplicación no puede saber si la placa se movió: lo confirma el operador (por defecto, no)
+            if (popup::question(this, QStringLiteral("Desfase sonda↔fresa"),
+                                QStringLiteral("Desfase medido: X %1 / Y %2 mm (la sonda ve los fiduciales recién taladrados "
+                                               "desplazados eso respecto a donde los hizo la fresa; dispersión %3 mm).\n\n"
+                                               "¿La placa NO se ha movido desde que taladraste los fiduciales?\n\nSí = guardar ese "
+                                               "desfase en el perfil de la sonda y aplicarlo a las mediciones (1a y fiduciales). "
+                                               "No = no calibrar.")
+                                    .arg(num(mx, 3), num(my, 3), num(spread, 3)),
+                                false, g_probeCalAutoAnswer)) {
+                saveProbeOffset(mx, my, now());
+                for (auto &m : meas)
+                    m.x += mx - o0.x(), m.y += my - o0.y();
+                all.diagnostics.push_back({Severity::Info, 0,
+                                           "Desfase sonda↔fresa calibrado: X " + num(mx, 3).toStdString() + ", Y "
+                                               + num(my, 3).toStdString() + " mm"});
+            }
+        } else {
+            all.diagnostics.push_back({Severity::Warning, 0,
+                                       "No se calibra el desfase de la sonda: no coincide con un desfase de la sonda (dispersión "
+                                           + num(spread, 3).toStdString()
+                                           + " mm). ¿Se movió la placa desde el taladrado o se desvió la broca?"});
+        }
+    }
     auto plan = model_->sectionPlan();
     std::vector<geo::Point> real;
     for (const auto &m : meas)

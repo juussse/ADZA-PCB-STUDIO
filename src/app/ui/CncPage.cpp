@@ -1329,6 +1329,7 @@ void CncPage::loadFiles(const std::vector<cam::GcodeFile> &files, const QString 
 
 bool CncPage::loadProjectJob()
 {
+    calib_->invalidatePendingProbeCalibration();
     const auto machine = machineFn_();
     cam::PostResult r = buildGcode(*model_, machine, defaultProgramName(*model_));
     if (!r.ok()) {
@@ -1365,6 +1366,7 @@ bool CncPage::loadProjectJob()
 bool CncPage::loadSectionJob(int k)
 {
     calib_->ensureShopMode();
+    calib_->invalidatePendingProbeCalibration();   // otro corte: la placa ya no es la del taladrado
     const auto machine = machineFn_();
     const auto &plan = model_->sectionPlan();
     if (!model_->isStandardMode() || !plan.enabled || k < 0 || k >= static_cast<int>(plan.sections.size())) {
@@ -2411,6 +2413,7 @@ void CncPage::toggleSpindle()
 
 void CncPage::homeMachine()
 {
+    calib_->invalidatePendingProbeCalibration();   // la búsqueda de origen cambia las coordenadas de máquina
     if (sender_->busy() || !link_)
         return;
     if (!link_->isSimulated() && grbl_ && grbl_->settings().count(22) && grbl_->settings().at(22) < 0.5) {
