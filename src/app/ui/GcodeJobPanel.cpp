@@ -16,6 +16,8 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QMenu>
+#include <QLineEdit>
+#include <QInputDialog>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QTreeWidget>
@@ -76,7 +78,8 @@ GcodeJobPanel::GcodeJobPanel(ProjectModel *model, QWidget *parent)
 
     files_ = new QTreeWidget;
     files_->setObjectName(QStringLiteral("listaGcode"));
-    files_->setHeaderLabels({QStringLiteral("Archivo"), QStringLiteral("Líneas"), QStringLiteral("Tiempo"), QStringLiteral("Estado")});
+    files_->setHeaderLabels({QStringLiteral("Archivo"), QStringLiteral("Líneas"), QStringLiteral("Tiempo"), QStringLiteral("Estado"),
+                             QStringLiteral("Grupo")});
     files_->setRootIsDecorated(false);
     files_->setMinimumHeight(72);
     files_->setMaximumHeight(110);
@@ -165,6 +168,10 @@ GcodeJobPanel::GcodeJobPanel(ProjectModel *model, QWidget *parent)
     applyAll_->setToolTip(QStringLiteral("Marcado: lo que cambie en los campos se aplica a todos los programas (los desplazamientos "
                                          "se suman a los de cada uno; giro, espejo, escala y punto de giro, iguales para todos)."));
     pf->addRow(placeTarget_);
+    onlyProgram_ = new QCheckBox(QStringLiteral("Mover solo este programa (dentro de su grupo)"));
+    onlyProgram_->setObjectName(QStringLiteral("colocacionSoloPrograma"));
+    onlyProgram_->setToolTip(QStringLiteral("Sin marcar, los campos mueven el grupo entero (todos sus programas juntos)."));
+    pf->addRow(onlyProgram_);
     pf->addRow(applyAll_);
     auto *placeNote = new QLabel(QStringLiteral("<span style='color:gray'>En el visor, Mayús + arrastrar mueve un programa. Z no cambia. La colocación se aplica al simular y "
                                                 "al enviar.</span>"));
@@ -206,6 +213,33 @@ GcodeJobPanel::GcodeJobPanel(ProjectModel *model, QWidget *parent)
         const int i = files_->indexOfTopLevelItem(it);
         QMenu menu(this);
         menu.addAction(QStringLiteral("Recargar G-code…"), this, [this, i] { emit reloadRequested(i); });
+        // Grupos de colocación
+        auto *mg = menu.addMenu(QStringLiteral("Grupo de colocación"));
+        mg->setObjectName(QStringLiteral("menuGrupo"));
+        const QString cur = model_->gcodePrograms()[i].group;
+        mg->addAction(QStringLiteral("Nuevo grupo con este programa…"), this, [this, i] {
+            bool ok = false;
+            const QString name = QInputDialog::getText(this, QStringLiteral("Nuevo grupo"), QStringLiteral("Nombre del grupo:"),
+                                                       QLineEdit::Normal,
+                                                       QStringLiteral("Grupo %1").arg(model_->placementGroups().size() + 1), &ok)
+                                     .trimmed();
+            if (ok && !name.isEmpty())
+                model_->setProgramGroup(i, name);
+        });
+        for (const QString &g : model_->placementGroups())
+            if (g != cur)
+                mg->addAction(QStringLiteral("Añadir al grupo «%1»").arg(g), this, [this, i, g] { model_->setProgramGroup(i, g); });
+        if (!cur.isEmpty()) {
+            mg->addAction(QStringLiteral("Sacar del grupo «%1»").arg(cur), this, [this, i] { model_->setProgramGroup(i, QString()); });
+            mg->addAction(QStringLiteral("Renombrar el grupo «%1»…").arg(cur), this, [this, cur] {
+                bool ok = false;
+                const QString name = QInputDialog::getText(this, QStringLiteral("Renombrar el grupo"), QStringLiteral("Nombre:"),
+                                                           QLineEdit::Normal, cur, &ok)
+                                         .trimmed();
+                if (ok && !name.isEmpty())
+                    model_->renamePlacementGroup(cur, name);
+            });
+        }
         menu.addAction(QStringLiteral("Quitar"), this, [this, i] { model_->removeGcodeProgram(i); });
         menu.exec(files_->viewport()->mapToGlobal(pos));
     });
@@ -243,6 +277,21 @@ GcodeJobPanel::GcodeJobPanel(ProjectModel *model, QWidget *parent)
     connect(rotLeft_, &QPushButton::clicked, this, [turn] { turn(90); });
     connect(rotRight_, &QPushButton::clicked, this, [turn] { turn(-90); });
     auto targetBounds = [this](double &x0, double &y0, double &x1, double &y1) {
+        if (editingGroup()) {
+            // La caja de todo el grupo
+            const QString g = model_->gcodePrograms()[placementTarget()].group;
+            bool any = false;
+            for (int i = 0; i < model_->gcodePrograms().size(); ++i) {
+                double a, b, c, d;
+                if (model_->gcodePrograms()[i].group != g || !programBounds(i, a, b, c, d))
+                    continue;
+                if (!any)
+                    x0 = a, y0 = b, x1 = c, y1 = d;
+                x0 = std::min(x0, a), y0 = std::min(y0, b), x1 = std::max(x1, c), y1 = std::max(y1, d);
+                any = true;
+            }
+            return any;
+        }
         return applyAll_->isChecked() || model_->gcodePrograms().size() < 2 ? placedBounds(x0, y0, x1, y1)
                                                                           : programBounds(placementTarget(), x0, y0, x1, y1);
     };
@@ -257,12 +306,19 @@ GcodeJobPanel::GcodeJobPanel(ProjectModel *model, QWidget *parent)
             shiftTargets(-x0, -y0);
     });
     connect(resetPlace_, &QPushButton::clicked, this, [this] {
+        if (editingGroup()) {
+            auto g = groupTransforms();
+            g[model_->gcodePrograms()[placementTarget()].group] = gcode::JobTransform{};
+            commitPlacement(ownTransforms(), g);
+            return;
+        }
         QList<gcode::JobTransform> ts;
         for (int i = 0; i < model_->gcodePrograms().size(); ++i)
             ts << (applyAll_->isChecked() || i == placementTarget() ? gcode::JobTransform{} : model_->programTransform(i));
         commitTransforms(ts);
     });
     connect(applyAll_, &QCheckBox::toggled, this, &GcodeJobPanel::populateTransform);
+    connect(onlyProgram_, &QCheckBox::toggled, this, &GcodeJobPanel::populateTransform);
     connect(model_, &ProjectModel::gcodeChanged, this, &GcodeJobPanel::populateTransform);
     connect(model_, &ProjectModel::jobTransformChanged, this, &GcodeJobPanel::populateTransform);
     populateTransform();
@@ -283,14 +339,49 @@ int GcodeJobPanel::placementTarget() const
 
 void GcodeJobPanel::commitTransforms(const QList<gcode::JobTransform> &t)
 {
+    commitPlacement(t, groupTransforms());
+}
+
+void GcodeJobPanel::commitPlacement(const QList<gcode::JobTransform> &own, const QHash<QString, gcode::JobTransform> &groups)
+{
     if (applier_)
-        applier_(t);
+        applier_(own, groups);
     else
-        model_->setProgramTransforms(t);
+        model_->setPlacement(own, groups);
+}
+
+QList<gcode::JobTransform> GcodeJobPanel::ownTransforms() const
+{
+    QList<gcode::JobTransform> t;
+    for (int i = 0; i < model_->gcodePrograms().size(); ++i)
+        t << model_->programTransform(i);
+    return t;
+}
+
+QHash<QString, gcode::JobTransform> GcodeJobPanel::groupTransforms() const
+{
+    QHash<QString, gcode::JobTransform> g;
+    for (const QString &n : model_->placementGroups())
+        g.insert(n, model_->groupTransform(n));
+    return g;
+}
+
+bool GcodeJobPanel::editingGroup() const
+{
+    const auto &progs = model_->gcodePrograms();
+    const int t = placementTarget();
+    return t >= 0 && t < progs.size() && !progs[t].group.isEmpty() && !onlyProgram_->isChecked();
 }
 
 void GcodeJobPanel::shiftTargets(double ddx, double ddy)
 {
+    if (editingGroup()) {
+        auto g = groupTransforms();
+        const QString name = model_->gcodePrograms()[placementTarget()].group;
+        g[name].dx += ddx, g[name].dy += ddy;
+        commitPlacement(ownTransforms(), g);
+        return;
+    }
     QList<gcode::JobTransform> ts;
     for (int i = 0; i < model_->gcodePrograms().size(); ++i) {
         auto t = model_->programTransform(i);
@@ -311,10 +402,20 @@ void GcodeJobPanel::populateTransform()
 {
     loading_ = true;
     const auto &progs = model_->gcodePrograms();
-    const auto &t = model_->programTransform(placementTarget());
-    applyAll_->setVisible(progs.size() > 1);
+    const bool grp = editingGroup();
+    const QString gname = placementTarget() < progs.size() ? progs[placementTarget()].group : QString();
+    const gcode::JobTransform t = grp ? model_->groupTransform(gname) : model_->programTransform(placementTarget());
+    onlyProgram_->setVisible(!gname.isEmpty());
+    applyAll_->setVisible(progs.size() > 1 && !grp);
     placeTarget_->setVisible(progs.size() > 1);
-    if (progs.size() > 1)
+    if (grp) {
+        int members = 0;
+        for (const auto &g : progs)
+            members += g.group == gname;
+        placeTarget_->setText(QStringLiteral("Colocación del <b>grupo «%1»</b> (%2 programas que se mueven juntos).")
+                                  .arg(gname.toHtmlEscaped())
+                                  .arg(members));
+    } else if (progs.size() > 1)
         placeTarget_->setText(applyAll_->isChecked()
                                   ? QStringLiteral("Colocación de <b>todos los programas</b> (se muestra la de «%1»).")
                                         .arg(progs[placementTarget()].name.toHtmlEscaped())
@@ -343,6 +444,12 @@ void GcodeJobPanel::applyTransform()
     t.mirrorY = mirrorY_->isChecked();
     t.pivot = static_cast<gcode::JobTransform::Pivot>(pivot_->currentData().toInt());
     const int target = placementTarget();
+    if (editingGroup()) {
+        auto g = groupTransforms();
+        g[model_->gcodePrograms()[target].group] = t;
+        commitPlacement(ownTransforms(), g);
+        return;
+    }
     const auto cur = model_->programTransform(target);
     QList<gcode::JobTransform> ts;
     for (int i = 0; i < model_->gcodePrograms().size(); ++i) {
@@ -411,6 +518,9 @@ void GcodeJobPanel::refreshList()
                              : w ? QStringLiteral("%1 aviso(s)").arg(w) : QStringLiteral("Correcto"));
             it->setForeground(3, e ? severityColor(Severity::Error) : w ? severityColor(Severity::Warning) : QColor(30, 132, 73));
         }
+        it->setText(4, srcs[i].group.isEmpty() ? QStringLiteral("—") : srcs[i].group);
+        it->setToolTip(4, QStringLiteral("Grupo de colocación: los programas de un grupo se mueven juntos. Clic derecho para "
+                                         "cambiarlo."));
         files_->addTopLevelItem(it);
     }
     const bool any = !srcs.isEmpty();

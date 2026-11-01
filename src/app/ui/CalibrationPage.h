@@ -220,6 +220,10 @@ public:
     bool includeDone() const;
     /// Contacto en la pared de los fiduciales: centro de la bola tantos mm bajo la superficie.
     double wallContactDepth() const;
+    /// Profundidad del taladrado de los fiduciales: la escrita o, en «automática», la necesaria.
+    double fiducialDrillDepthMm() const;
+    /// Avisos de esa profundidad (la bola no tocaría la pared; atraviesa la placa).
+    QStringList drillDepthWarnings() const;
     void setDrillWithoutEdges(bool on);
     /// El taladrado de los fiduciales terminó (centros en trabajo). Si fue con la colocación
     /// nominal, guía a medir los fiduciales de la sección 1 (y en la máquina simulada deja los
@@ -398,6 +402,7 @@ private:
     QCheckBox *drillNominal_ = nullptr;
     QCheckBox *includeDone_ = nullptr;
     QDoubleSpinBox *wallContact_ = nullptr;
+    QDoubleSpinBox *drillDepth_ = nullptr;
     std::vector<geo::Point> simDrilled_;   ///< simulación: dónde quedaron los agujeros (placa)
     std::optional<calib::SectionPlan> assignUndo_;   ///< el plan antes de la última asignación
     /// La sección `k` ya tiene una alineación: pregunta antes de sustituirla (true = seguir).

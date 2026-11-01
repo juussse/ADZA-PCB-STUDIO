@@ -536,6 +536,23 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         drillPitch_->setToolTip(QStringLiteral("Cuánto baja la fresa en cada vuelta de la hélice (0,5 mm va bien en madera)."));
         drillFeed_ = spin(10, 5000, 300, 0, QStringLiteral(" mm/min"));
         drillFeed_->setObjectName(QStringLiteral("avanceHelice"));
+        drillDepth_ = spin(0, 30, 0, 2);
+        drillDepth_->setObjectName(QStringLiteral("profundidadFiduciales"));
+        drillDepth_->setSpecialValueText(QStringLiteral("automática"));
+        drillDepth_->setToolTip(QStringLiteral(
+            "Profundidad del taladrado de los fiduciales. «automática» = lo que necesita la bola para tocar la pared («tocar la "
+            "pared a» + su radio + 1 mm). Se avisa si queda menos de lo necesario o si atraviesa la placa."));
+        connect(drillDepth_, &QDoubleSpinBox::valueChanged, this, [this](double v) {
+            if (updating_)
+                return;
+            auto p = model_->sectionPlan();
+            if (std::fabs(p.drillDepth - v) < 1e-9)
+                return;
+            p.drillDepth = v;
+            model_->setSectionPlan(p);
+            updateDrillInfo();
+        });
+        fd->addRow(QStringLiteral("Profundidad:"), drillDepth_);
         fd->addRow(QStringLiteral("Herramienta:"), drillTool_);
         fd->addRow(QStringLiteral("Ø de la fresa:"), drillDia_);
         fd->addRow(QStringLiteral("Paso por vuelta:"), drillPitch_);
@@ -3117,6 +3134,8 @@ void CalibrationPage::refreshSectionsTab()
     secChoice_->setCurrentIndex(std::min(keep, secChoice_->count() - 1));
     if (wallContact_)
         wallContact_->setValue(plan.wallContact);
+    if (drillDepth_)
+        drillDepth_->setValue(plan.drillDepth);
     if (fbFrom_) {
         fbFrom_->setValue(plan.firstBottom.from);
         fbTo_->setValue(plan.firstBottom.to);
@@ -3187,6 +3206,37 @@ void CalibrationPage::refreshSectionsTab()
                          .arg(QString::fromStdString(s.fitSource.empty() ? std::string("fiduciales") : s.fitSource))
                          .arg(num(calib::sectionEdgeError(s, plan.fiducials, std::max(calib::kFiducialSigma, s.fit.rms)), 3))
                      + elsewhere);
+}
+
+double CalibrationPage::fiducialDrillDepthMm() const
+{
+    const auto m = machineFn_();
+    const machine::ProbeConfig *p3 = nullptr;
+    for (const auto &pc : m.probes)
+        if (pc.type == machine::ProbeType::Mechanical3D)
+            p3 = &pc;
+    const double r = p3 ? p3->tipDiameter / 2 : 1.0;
+    const double manual = drillDepth_ ? drillDepth_->value() : model_->sectionPlan().drillDepth;
+    return manual > 0 ? manual : calib::fiducialDrillDepth(model_->material().thickness, r, wallContactDepth());
+}
+
+QStringList CalibrationPage::drillDepthWarnings() const
+{
+    QStringList w;
+    const auto m = machineFn_();
+    const machine::ProbeConfig *p3 = nullptr;
+    for (const auto &pc : m.probes)
+        if (pc.type == machine::ProbeType::Mechanical3D)
+            p3 = &pc;
+    const double r = p3 ? p3->tipDiameter / 2 : 1.0, d = fiducialDrillDepthMm(), T = model_->material().thickness;
+    const double need = wallContactDepth() + r + 0.5;
+    if (d + 1e-9 < need)
+        w << QStringLiteral("Con %1 mm de profundidad la bola de la sonda no llega a tocar la pared a %2 mm bajo la superficie: "
+                            "hacen falta al menos %3 mm (o reduzca «tocar la pared a»).")
+                 .arg(num(d, 2), num(wallContactDepth(), 1), num(need, 2));
+    if (d > T + 0.3 + 1e-9)
+        w << QStringLiteral("La profundidad (%1 mm) atraviesa la placa (%2 mm) y entra en la base más de 0,3 mm.").arg(num(d, 2), num(T, 1));
+    return w;
 }
 
 bool CalibrationPage::includeDone() const
@@ -3609,7 +3659,7 @@ void CalibrationPage::updateDrillInfo()
     for (const auto &pc : m.probes)
         if (pc.type == machine::ProbeType::Mechanical3D)
             p3 = &pc;
-    const double depth = calib::fiducialDrillDepth(model_->material().thickness, p3 ? p3->tipDiameter / 2 : 1.0, wallContactDepth());
+    const double depth = fiducialDrillDepthMm();
     std::vector<geo::Point> centers = plan.fiducials.empty() ? std::vector<geo::Point>{geo::Point(0.0, 0.0)} : plan.fiducials;
     Diagnostics d;
     const std::string g = calib::fiducialDrillProgram(centers, plan.fiducialDiameter, depth, std::max(2.0, m.safeZ), drillOptions(), d);
@@ -3626,6 +3676,8 @@ void CalibrationPage::updateDrillInfo()
         rows << QStringLiteral("<span style='color:%1'>%2</span>")
                     .arg(x.severity == Severity::Error ? QStringLiteral("#c0392b") : QStringLiteral("#b9770e"),
                          QString::fromStdString(x.message).toHtmlEscaped());
+    for (const QString &w : drillDepthWarnings())
+        rows << QStringLiteral("<span style='color:#b9770e'>%1</span>").arg(w.toHtmlEscaped());
     drillInfo_->setText(rows.join(QStringLiteral("<br>")));
 }
 

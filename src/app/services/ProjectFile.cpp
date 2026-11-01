@@ -324,6 +324,7 @@ QJsonObject sectionsToJson(const calib::SectionPlan &p)
                        {"fiducialsDrilled", p.fiducialsDrilled},
                        {"fiducialsDrilledNominal", p.fiducialsDrilledNominal},
                        {"wallContact", p.wallContact},
+                       {"drillDepth", p.drillDepth},
                        {"programOrder", p.programOrder == calib::SectionPlan::ProgramOrder::ImportOrder ? QStringLiteral("importacion")
                                                                                                        : QStringLiteral("ultimaHerramienta")},
                        {"noMixPrograms", [&] {
@@ -396,6 +397,7 @@ calib::SectionPlan sectionsFromJson(const QJsonObject &o, double boardW, double 
     p.fiducialsDrilled = o.value("fiducialsDrilled").toBool(false);
     p.fiducialsDrilledNominal = o.value("fiducialsDrilledNominal").toBool(false);
     p.wallContact = std::clamp(o.value("wallContact").toDouble(1.2), 0.8, 5.0);
+    p.drillDepth = std::max(0.0, o.value("drillDepth").toDouble(0));
     p.programOrder = o.value("programOrder").toString() == QLatin1String("importacion") ? calib::SectionPlan::ProgramOrder::ImportOrder
                                                                                         : calib::SectionPlan::ProgramOrder::ContinueLastTool;
     for (const auto &v : o.value("noMixPrograms").toArray())
@@ -693,7 +695,9 @@ bool saveProject(const QString &path, const ProjectModel &model, const QString &
         const QString entry = QStringLiteral("gcode/") + safeEntryName(i, g.name);
         entries.append({entry, g.text});
         gcode.append(QJsonObject{{"name", g.name}, {"originalPath", g.origin}, {"source", entry},
-                                 {"transform", jobTransformToJson(g.transform)}});
+                                 {"transform", jobTransformToJson(g.transform)},
+                                 {"group", g.group},
+                                 {"groupTransform", jobTransformToJson(g.groupTransform)}});
     }
     const QJsonObject root{
         {"format", kFormatTag},
@@ -801,6 +805,9 @@ ProjectLoadResult loadProject(const QString &path)
         g.hasOwnTransform = o.contains("transform");
         if (g.hasOwnTransform)
             g.transform = jobTransformFromJson(o.value("transform").toObject());
+        g.group = o.value("group").toString();
+        if (!g.group.isEmpty())
+            g.groupTransform = jobTransformFromJson(o.value("groupTransform").toObject());
         r.gcode.append(g);
     }
     r.jobTransform = jobTransformFromJson(root.value("jobTransform").toObject());

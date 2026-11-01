@@ -85,6 +85,8 @@ public:
     /// Colocación de cada programa (Preparar): con el corte por secciones, lo hecho se empareja por
     /// geometría, así que solo queda por hacer lo del programa que se movió.
     void applyProgramTransforms(const QList<gcode::JobTransform> &t);
+    /// Igual, con la colocación de cada grupo.
+    void applyPlacement(const QList<gcode::JobTransform> &own, const QHash<QString, gcode::JobTransform> &groups);
     /// Elige el archivo: si el de origen cambió en disco, lo ofrece; si no, un diálogo (por
     /// defecto, la misma ruta). `index` < 0: el elegido en la lista (o el único).
     void reloadGcodeInteractive(int index = -1);

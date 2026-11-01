@@ -401,6 +401,70 @@ void ProjectModel::setProgramTransform(int index, const gcode::JobTransform &t)
     emit jobTransformChanged();
 }
 
+QStringList ProjectModel::placementGroups() const
+{
+    QStringList g;
+    for (const auto &s : gcode_)
+        if (!s.group.isEmpty() && !g.contains(s.group))
+            g << s.group;
+    return g;
+}
+
+gcode::JobTransform ProjectModel::groupTransform(const QString &group) const
+{
+    for (const auto &s : gcode_)
+        if (!group.isEmpty() && s.group == group)
+            return s.groupTransform;
+    return {};
+}
+
+void ProjectModel::setProgramGroup(int index, const QString &group)
+{
+    if (index < 0 || index >= gcode_.size() || gcode_[index].group == group)
+        return;
+    const gcode::JobTransform t = groupTransform(group);
+    gcode_[index].group = group;
+    gcode_[index].groupTransform = group.isEmpty() ? gcode::JobTransform{} : t;
+    setModified(true);
+    emit gcodeChanged();
+    emit jobTransformChanged();
+}
+
+void ProjectModel::renamePlacementGroup(const QString &from, const QString &to)
+{
+    if (from.isEmpty() || to.isEmpty() || from == to)
+        return;
+    bool any = false;
+    for (auto &s : gcode_)
+        if (s.group == from)
+            s.group = to, any = true;
+    if (!any)
+        return;
+    setModified(true);
+    emit gcodeChanged();
+}
+
+void ProjectModel::setPlacement(const QList<gcode::JobTransform> &own, const QHash<QString, gcode::JobTransform> &groups,
+                                const calib::SectionPlan *plan)
+{
+    bool changed = false;
+    for (int i = 0; i < gcode_.size(); ++i) {
+        auto &g = gcode_[i];
+        if (i < own.size() && !(g.transform == own[i]))
+            g.transform = own[i], changed = true;
+        if (!g.group.isEmpty() && groups.contains(g.group) && !(g.groupTransform == groups.value(g.group)))
+            g.groupTransform = groups.value(g.group), changed = true;
+    }
+    if (!changed)
+        return;
+    if (plan)
+        calib_.sections = *plan;
+    setModified(true);
+    if (plan)
+        emit sectionsChanged();
+    emit jobTransformChanged();
+}
+
 void ProjectModel::setProgramTransforms(const QList<gcode::JobTransform> &t, const calib::SectionPlan *plan)
 {
     bool changed = false;

@@ -6,6 +6,7 @@
 #include "gcode/Transform.h"
 
 #include <QGroupBox>
+#include <QHash>
 #include <QList>
 
 #include <functional>
@@ -37,7 +38,7 @@ public:
     void selectProgram(int index);
     /// Quién aplica las colocaciones nuevas (una por programa); sin él, el modelo directamente. La
     /// ventana principal empareja así lo hecho del corte por secciones.
-    using Applier = std::function<void(const QList<gcode::JobTransform> &)>;
+    using Applier = std::function<void(const QList<gcode::JobTransform> &, const QHash<QString, gcode::JobTransform> &)>;
     void setApplier(Applier a) { applier_ = std::move(a); }
 
 signals:
@@ -71,6 +72,12 @@ private:
     Applier applier_;
     /// Aplica las colocaciones (todas, una por programa).
     void commitTransforms(const QList<gcode::JobTransform> &t);
+    void commitPlacement(const QList<gcode::JobTransform> &own, const QHash<QString, gcode::JobTransform> &groups);
+    QList<gcode::JobTransform> ownTransforms() const;
+    QHash<QString, gcode::JobTransform> groupTransforms() const;
+    /// Los campos editan el grupo del programa elegido (no su colocación propia).
+    bool editingGroup() const;
+    QCheckBox *onlyProgram_ = nullptr;
     /// Desplaza los programas afectados (el elegido o, con «Aplicar a todos», todos).
     void shiftTargets(double ddx, double ddy);
     /// Caja de lo que corta el programa `index` ya colocado.

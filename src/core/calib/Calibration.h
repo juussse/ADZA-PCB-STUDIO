@@ -419,6 +419,9 @@ struct SectionPlan {
     /// Al medir los fiduciales, el centro de la bola baja tantos mm bajo la superficie para tocar la
     /// pared (y el taladrado es de esto + el radio de la bola + 1 mm).
     double wallContact = 1.2;
+    /// Profundidad del taladrado de los fiduciales (mm); 0 = automática (wallContact + radio de la
+    /// bola + 1 mm).
+    double drillDepth = 0;
     /// Orden de los programas dentro de cada sección: seguir con la última herramienta (la sección
     /// empieza con el programa y la herramienta con que acabó la última cortada) o el de importación.
     enum class ProgramOrder { ContinueLastTool, ImportOrder };

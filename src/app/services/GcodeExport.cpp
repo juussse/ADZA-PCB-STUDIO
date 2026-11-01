@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "GcodeExport.h"
 
+#include <QHash>
+
 #include "calib/DoubleSide.h"
 
 #include "calib/GcodeCorrector.h"
@@ -185,13 +187,62 @@ StandardJob buildStandardJob(const ProjectModel &model, const machine::MachinePr
     }
     if (!s.pivots.empty())
         s.pivotX = s.pivots.front().x, s.pivotY = s.pivots.front().y;
+    // Grupos de colocación: la del grupo encima de la de cada programa (se mueven como un sólido)
+    {
+        auto ownBox = [&](int i) {
+            geo::BBox b;
+            const auto &ob = boxes[static_cast<size_t>(i)];
+            if (!ob.valid) {
+                double a0, b0, a1, b1;
+                if (!gcode::feedBounds(gcode::parseProgram(rewrites[static_cast<size_t>(i)].text, {}), a0, b0, a1, b1))
+                    return b;
+                const gcode::Affine2D &A = affines[static_cast<size_t>(i)];
+                for (double x : {a0, a1})
+                    for (double y : {b0, b1}) {
+                        double ox, oy;
+                        A.apply(x, y, ox, oy);
+                        b.extend(geo::Point(ox, oy));
+                    }
+                return b;
+            }
+            const gcode::Affine2D &A = affines[static_cast<size_t>(i)];
+            for (double x : {ob.minX, ob.maxX})
+                for (double y : {ob.minY, ob.maxY}) {
+                    double ox, oy;
+                    A.apply(x, y, ox, oy);
+                    b.extend(geo::Point(ox, oy));
+                }
+            return b;
+        };
+        QHash<QString, geo::BBox> groupBoxes;
+        for (int i = 0; i < n; ++i)
+            if (!files[i].group.isEmpty() && !files[i].groupTransform.identity()
+                && files[i].groupTransform.pivot != gcode::JobTransform::Pivot::ProgramOrigin)
+                groupBoxes[files[i].group].extend(ownBox(i));
+        for (int i = 0; i < n; ++i) {
+            const auto &gt = files[i].groupTransform;
+            if (files[i].group.isEmpty() || gt.identity())
+                continue;
+            geo::Point pv(0.0, 0.0);
+            const geo::BBox gb = groupBoxes.value(files[i].group);
+            if (gt.pivot != gcode::JobTransform::Pivot::ProgramOrigin && gb.valid)
+                pv = geo::Point((gb.minX + gb.maxX) / 2, (gb.minY + gb.maxY) / 2);
+            const gcode::Affine2D G = gcode::makeAffine(gt, pv.x, pv.y), A = affines[static_cast<size_t>(i)];
+            gcode::Affine2D c;   // G ∘ A
+            c.a = G.a * A.a + G.b * A.c, c.b = G.a * A.b + G.b * A.d;
+            c.c = G.c * A.a + G.d * A.c, c.d = G.c * A.b + G.d * A.d;
+            c.e = G.a * A.e + G.b * A.f + G.e, c.f = G.c * A.e + G.d * A.f + G.f;
+            affines[static_cast<size_t>(i)] = c;
+            s.transformed = true;
+        }
+    }
     for (int i = 0; i < n; ++i) {
         const auto &src = files[i];
         const std::string name = src.name.toStdString();
         gcode::ToolChangeRewrite &rw = rewrites[static_cast<size_t>(i)];
         Diagnostics d = rw.diagnostics;
         std::vector<int> lineMap;   // vacío: mismas líneas que el original
-        if (!src.transform.identity()) {
+        if (!src.transform.identity() || (!src.group.isEmpty() && !src.groupTransform.identity())) {
             gcode::TransformResult tr = gcode::transformProgram(rw.text, affines[static_cast<size_t>(i)]);
             rw.text = std::move(tr.text);
             d.insert(d.end(), tr.diagnostics.begin(), tr.diagnostics.end());

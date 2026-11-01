@@ -158,17 +158,25 @@ MainWindow::MainWindow(QWidget *parent)
     gcodePanel_ = new GcodeJobPanel(model_);
     connect(gcodePanel_, &GcodeJobPanel::openRequested, this, &MainWindow::chooseGcodeFiles);
     connect(gcodePanel_, &GcodeJobPanel::reloadRequested, this, [this](int i) { reloadGcodeInteractive(i); });
-    gcodePanel_->setApplier([this](const QList<gcode::JobTransform> &t) { applyProgramTransforms(t); });
+    gcodePanel_->setApplier([this](const QList<gcode::JobTransform> &t, const QHash<QString, gcode::JobTransform> &g) {
+        applyPlacement(t, g);
+    });
     // Arrastrar un programa en el visor (Mayús + arrastrar): su desplazamiento
     connect(viewer_, &PcbViewer::programDragged, this, [this](int i, double dx, double dy) {
         QList<gcode::JobTransform> ts;
+        QHash<QString, gcode::JobTransform> gs;
+        for (const QString &g : model_->placementGroups())
+            gs.insert(g, model_->groupTransform(g));
+        const QString grp = i >= 0 && i < model_->gcodePrograms().size() ? model_->gcodePrograms()[i].group : QString();
         for (int k = 0; k < model_->gcodePrograms().size(); ++k) {
             auto t = model_->programTransform(k);
-            if (k == i)
+            if (k == i && grp.isEmpty())
                 t.dx += dx, t.dy += dy;
             ts << t;
         }
-        applyProgramTransforms(ts);
+        if (!grp.isEmpty())
+            gs[grp].dx += dx, gs[grp].dy += dy;   // en un grupo: se mueve el grupo entero
+        applyPlacement(ts, gs);
         gcodePanel_->selectProgram(i);
     });
     sectionPanel_ = new SectionPanel(model_, [this] { return machine_; });
@@ -1061,19 +1069,27 @@ void MainWindow::importGcode(const QStringList &paths)
 
 void MainWindow::applyProgramTransforms(const QList<gcode::JobTransform> &ts)
 {
+    QHash<QString, gcode::JobTransform> gs;
+    for (const QString &g : model_->placementGroups())
+        gs.insert(g, model_->groupTransform(g));
+    applyPlacement(ts, gs);
+}
+
+void MainWindow::applyPlacement(const QList<gcode::JobTransform> &ts, const QHash<QString, gcode::JobTransform> &gs)
+{
     const auto &p = model_->sectionPlan();
     if (!model_->isStandardMode() || !p.enabled || p.done.empty()) {
-        model_->setProgramTransforms(ts);
+        model_->setPlacement(ts, gs);
         return;
     }
     ProjectModel tmp;
     tmp.setWorkMode(model_->workMode());
     tmp.restore(model_->snapshot());
-    tmp.setProgramTransforms(ts);
+    tmp.setPlacement(ts, gs);
     const StandardJob oldJob = buildStandardJob(*model_, machine_), newJob = buildStandardJob(tmp, machine_);
     const SectionsView ov = app::sectionsView(*model_, oldJob, machine_, -1);
     if (!ov.doneValid) {
-        model_->setProgramTransforms(ts);
+        model_->setPlacement(ts, gs);
         return;
     }
     const SectionsView nv = app::sectionsView(tmp, newJob, machine_, -1);
@@ -1088,7 +1104,7 @@ void MainWindow::applyProgramTransforms(const QList<gcode::JobTransform> &ts)
         if (pending)
             np.sections[k].cut = false;
     }
-    model_->setProgramTransforms(ts, &np);
+    model_->setPlacement(ts, gs, &np);
     if (r.lostDone)
         statusBar()->showMessage(QStringLiteral("Se movió lo que ya estaba cortado: %1 trozo(s) hechos vuelven a estar por hacer (los "
                                                 "de los demás programas se conservan).")

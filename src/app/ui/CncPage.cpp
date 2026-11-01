@@ -1617,7 +1617,9 @@ bool CncPage::loadFiducialDrillJob()
     for (const auto &pc : machine.probes)
         if (pc.type == machine::ProbeType::Mechanical3D)
             p3 = &pc;
-    const double depth = calib::fiducialDrillDepth(m.thickness, p3 ? p3->tipDiameter / 2 : 1.0, calib_->wallContactDepth());
+    const double depth = calib_->fiducialDrillDepthMm();
+    for (const QString &w : calib_->drillDepthWarnings())
+        appendConsole(QStringLiteral("** Taladrado: %1").arg(w));
     const double safe = std::max(2.0, machine.safeZ);
     std::vector<geo::Point> centers;
     for (const auto &f : plan.fiducials)

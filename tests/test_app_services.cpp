@@ -1007,3 +1007,100 @@ TEST_CASE("0.11.12: colocación por programa: el trabajo, deshacer, el proyecto 
     CHECK(std::fabs(x0 - ex) < 1e-6);
     CHECK(std::min(y0, y1) == doctest::Approx(std::min(ey, ey + 20)).epsilon(1e-6));
 }
+
+TEST_CASE("0.12.1: grupos de colocación: se mueven juntos como un sólido; dos grupos independientes; espejo de grupo")
+{
+    ProjectModel m;
+    UndoHistory h(&m);
+    m.setWorkMode(board::WorkMode::Standard);
+    board::WorkMaterial mat;
+    mat.width = 400;
+    mat.height = 300;
+    mat.thickness = 18;
+    m.setMaterial(mat);
+    const auto machine = machine::genmitsu3020ProMaxV2();
+    auto src = [](const char *name, double x, double y, bool arc) {
+        GcodeSource g;
+        g.name = name;
+        std::string t = "G90 G21\nS9000 M3\nG0 X" + std::to_string(x) + " Y" + std::to_string(y) + "\nG0 Z5\nG1 Z-1 F300\n";
+        t += arc ? "G2 X" + std::to_string(x + 20) + " Y" + std::to_string(y) + " I10 J0 F800\n" : "G1 X" + std::to_string(x + 20) + " F800\n";
+        t += "G0 Z5\nM30\n";
+        g.text = QByteArray::fromStdString(t);
+        return g;
+    };
+    // Fresado, perforaciones y contorno (en un grupo) y otro fresado (el espejado, en otro)
+    m.addGcodePrograms({src("fresado.nc", 50, 50, true), src("perforaciones.nc", 80, 90, false), src("contorno.nc", 40, 40, false),
+                        src("fresado2.nc", 200, 50, true)});
+    for (int i = 0; i < 3; ++i)
+        m.setProgramGroup(i, "Original");
+    m.setProgramGroup(3, "Espejado");
+    CHECK(m.placementGroups() == QStringList{"Original", "Espejado"});
+    h.commit();
+    auto start = [&](const StandardJob &j, int i) {
+        for (const auto &mv : j.programs[static_cast<size_t>(i)]->moves)
+            if (mv.kind != gcode::MoveKind::Rapid && std::min(mv.from.z, mv.to.z) < 0 && std::hypot(mv.to.x - mv.from.x, mv.to.y - mv.from.y) > 1e-6)
+                return geo::Point(mv.from.x, mv.from.y);
+        return geo::Point(0.0, 0.0);
+    };
+    const auto before = buildStandardJob(m, machine);
+    // Girar 90° el grupo «Original» alrededor de su centro y desplazarlo: los tres con la misma matriz
+    gcode::JobTransform g;
+    g.rotationDeg = 90, g.dx = 15, g.dy = -5, g.pivot = gcode::JobTransform::Pivot::GroupCenter;
+    QHash<QString, gcode::JobTransform> gs{{"Original", g}, {"Espejado", gcode::JobTransform{}}};
+    m.setPlacement({{}, {}, {}, {}}, gs);
+    h.commit();
+    const auto after = buildStandardJob(m, machine);
+    // Centro del grupo: caja de lo que cortan los tres (X 40…100, Y 40…90; el arco baja a Y 40)
+    double cx = 0, cy = 0;
+    {
+        geo::BBox b;
+        for (int i = 0; i < 3; ++i) {
+            double a0, b0, a1, b1;
+            REQUIRE(gcode::feedBounds(*before.programs[static_cast<size_t>(i)], a0, b0, a1, b1));
+            b.extend(geo::Point(a0, b0));
+            b.extend(geo::Point(a1, b1));
+        }
+        cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
+    }
+    const auto G = gcode::makeAffine(g, cx, cy);
+    for (int i = 0; i < 3; ++i) {
+        const auto p0 = start(before, i), p1 = start(after, i);
+        double ex, ey;
+        G.apply(p0.x, p0.y, ex, ey);
+        CHECK(p1.x == doctest::Approx(ex).epsilon(1e-6));
+        CHECK(p1.y == doctest::Approx(ey).epsilon(1e-6));
+    }
+    // El otro grupo no se mueve
+    CHECK(start(after, 3).x == doctest::Approx(start(before, 3).x));
+    // Espejo del grupo «Espejado»: su arco G2 pasa a G3
+    gs["Espejado"].mirrorX = true;
+    gs["Espejado"].pivot = gcode::JobTransform::Pivot::CutCenter;
+    m.setPlacement({{}, {}, {}, {}}, gs);
+    {
+        const auto j = buildStandardJob(m, machine);
+        CHECK(j.job.files[3].text.find("G3") != std::string::npos);
+        CHECK(j.job.files[3].text.find("G2 ") == std::string::npos);
+        CHECK(j.job.files[0].text.find("G2") != std::string::npos);   // el del otro grupo, sin espejo
+    }
+    h.commit();
+    // Deshacer: el espejo se va
+    h.undo();
+    CHECK_FALSE(m.groupTransform("Espejado").mirrorX);
+    CHECK(m.groupTransform("Original") == g);
+    // Sacar del grupo: vuelve a su colocación propia
+    m.setProgramGroup(1, QString());
+    CHECK(m.gcodePrograms()[1].group.isEmpty());
+    CHECK(start(buildStandardJob(m, machine), 1).x == doctest::Approx(start(before, 1).x));
+    // Renombrar y guardar
+    m.renamePlacementGroup("Original", "Pieza A");
+    CHECK(m.placementGroups().contains("Pieza A"));
+    QTemporaryDir tmp;
+    const QString path = tmp.path() + "/grupos.adza";
+    REQUIRE(saveProject(path, m, "x"));
+    const auto r = loadProject(path);
+    REQUIRE(r.ok);
+    CHECK(r.gcode[0].group == "Pieza A");
+    CHECK(r.gcode[0].groupTransform == g);
+    CHECK(r.gcode[1].group.isEmpty());
+    CHECK(r.gcode[3].group == "Espejado");
+}

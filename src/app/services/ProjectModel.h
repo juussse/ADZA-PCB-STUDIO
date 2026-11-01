@@ -14,6 +14,7 @@
 #include "calib/Calibration.h"
 
 #include <QColor>
+#include <QHash>
 #include <QList>
 #include <QObject>
 #include <QTransform>
@@ -77,6 +78,11 @@ struct GcodeSource {
     QString origin;                 ///< ruta original (informativa)
     QByteArray text;
     gcode::JobTransform transform;  ///< su colocación en el material (cada programa la suya)
+    /// Grupo de colocación (vacío = ninguno): los programas de un grupo se mueven juntos como un
+    /// sólido. La colocación del grupo se aplica encima de la de cada uno; todos los del grupo
+    /// guardan la misma.
+    QString group;
+    gcode::JobTransform groupTransform;
     bool hasOwnTransform = true;    ///< (al leer un proyecto: false = de antes de la v0.11.12)
 };
 
@@ -162,6 +168,15 @@ public:
     /// Todas a la vez (una por programa) y, con `plan`, el plan de secciones (lo hecho emparejado
     /// con la nueva colocación) en el mismo cambio.
     void setProgramTransforms(const QList<gcode::JobTransform> &t, const calib::SectionPlan *plan = nullptr);
+    /// Grupos de colocación (en el orden de su primer programa) y la colocación de cada uno.
+    QStringList placementGroups() const;
+    gcode::JobTransform groupTransform(const QString &group) const;
+    /// Mete el programa en un grupo (con la colocación del grupo si ya existe) o lo saca (vacío).
+    void setProgramGroup(int index, const QString &group);
+    void renamePlacementGroup(const QString &from, const QString &to);
+    /// Colocación de cada programa y de cada grupo a la vez (y, con `plan`, el plan de secciones).
+    void setPlacement(const QList<gcode::JobTransform> &own, const QHash<QString, gcode::JobTransform> &groups,
+                      const calib::SectionPlan *plan = nullptr);
 
     // --- Transformaciones del diseño (no son operaciones) -----------------
     const board::DesignPlacement &placement() const { return placement_; }

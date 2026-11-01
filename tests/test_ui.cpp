@@ -5991,3 +5991,154 @@ TEST_CASE("0.12.0: secciones: taladros antes que el fresado, sin pausa con la mi
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }
+
+TEST_CASE("0.12.1: grupos en Preparar (campos, Mayús + arrastrar, lo hecho del otro grupo) y profundidad de los fiduciales")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 450;
+    mat.height = 150;
+    mat.thickness = 18;
+    m->setMaterial(mat);
+    auto write = [&](const QString &name, double x0, double y) {
+        std::string g = "(T1 D=3.175 flat end mill)\nG21 G90 G94\nS12000 M3\nG0 Z5\n";
+        char b[200];
+        for (int i = 0; i < 3; ++i) {
+            const double x = x0 + i * 40;
+            std::snprintf(b, sizeof b, "G0 X%.3f Y%.3f\nG1 Z-1 F300\nG1 X%.3f F900\nG0 Z5\n", x, y, x + 20);
+            g += b;
+        }
+        g += "M5\nM30\n";
+        QFile f(tmp.path() + "/" + name);
+        REQUIRE(f.open(QIODevice::WriteOnly));
+        f.write(g.c_str());
+        f.close();
+        return f.fileName();
+    };
+    w.importGcode({write("fresado.nc", 20, 30), write("perforaciones.nc", 20, 60), write("fresado_espejo.nc", 260, 30)});
+    m->setProgramGroup(0, "Original");
+    m->setProgramGroup(1, "Original");
+    m->setProgramGroup(2, "Espejado");
+    w.sectionPanel()->setEnabledPlan(true);
+    {
+        auto p = m->sectionPlan();
+        p.sections.clear();
+        for (double x0 : {0.0, 170.0}) {
+            calib::Section s;
+            s.x0 = x0, s.y0 = -15, s.w = 280, s.h = 180;
+            p.sections.push_back(s);
+        }
+        p.fiducials = {{212.0, 110.0}, {284.0, 110.0}, {248.0, 135.0}};
+        m->setSectionPlan(p);
+    }
+    QTest_wait([&] { return w.sectionsView() != nullptr; });
+    const size_t pieces = w.sectionsView()->assignment.pieces.size();
+    REQUIRE(pieces == 9);
+    {
+        auto p = m->sectionPlan();
+        p.done.assign(pieces, 1);
+        p.programKey = w.sectionsView()->programKey;
+        m->setSectionPlan(p);
+    }
+    auto doneOf = [&](int program) {
+        QTest_wait([&] { return w.sectionsView() != nullptr; });
+        const auto &v = *w.sectionsView();
+        if (!v.doneValid)
+            return -1;
+        int n = 0;
+        for (size_t i = 0; i < v.assignment.pieces.size(); ++i)
+            n += v.assignment.pieces[i].program == program && m->sectionPlan().done.size() > i && m->sectionPlan().done[i];
+        return n;
+    };
+    auto *panel = w.findChild<GcodeJobPanel *>();
+    auto *list = panel->findChild<QTreeWidget *>("listaGcode");
+    auto *dx = panel->findChild<QDoubleSpinBox *>("desplazarX");
+    auto *only = panel->findChild<QCheckBox *>("colocacionSoloPrograma");
+    REQUIRE(only);
+    CHECK(list->topLevelItem(0)->text(4) == "Original");
+    CHECK(list->topLevelItem(2)->text(4) == "Espejado");
+    // Elegido un programa del grupo: los campos mueven el grupo entero
+    list->setCurrentItem(list->topLevelItem(1));
+    CHECK(panel->findChild<QLabel *>("colocacionDe")->text().contains("grupo «Original»"));
+    CHECK_FALSE(only->isHidden());
+    w.history()->commit();
+    dx->setValue(7);
+    CHECK(m->groupTransform("Original").dx == doctest::Approx(7));
+    CHECK(m->programTransform(0).identity());
+    CHECK(m->programTransform(1).identity());
+    {
+        const auto job = w.standardJob();
+        double x0, y0, x1, y1;
+        REQUIRE(gcode::feedBounds(*job->programs[0], x0, y0, x1, y1));
+        CHECK(x0 == doctest::Approx(27));
+        REQUIRE(gcode::feedBounds(*job->programs[1], x0, y0, x1, y1));
+        CHECK(x0 == doctest::Approx(27));
+        REQUIRE(gcode::feedBounds(*job->programs[2], x0, y0, x1, y1));
+        CHECK(x0 == doctest::Approx(260));
+    }
+    // Lo hecho del grupo movido queda por hacer; el del otro grupo se conserva
+    CHECK(doneOf(0) == 0);
+    CHECK(doneOf(1) == 0);
+    CHECK(doneOf(2) == 3);
+    // «Mover solo este programa»: solo el suyo
+    only->setChecked(true);
+    dx->setValue(2);
+    CHECK(m->programTransform(1).dx == doctest::Approx(2));
+    CHECK(m->programTransform(0).identity());
+    only->setChecked(false);
+    // Mayús + arrastrar uno del grupo mueve el grupo entero
+    {
+        w.history()->commit();
+        w.showTab(MainWindow::TabPrepare);
+        auto *v = w.viewer();
+        const QTransform t = v->worldToScreen();
+        const QPointF from = t.map(QPointF(37, 30)), to = t.map(QPointF(47, 30));
+        const double g0 = m->groupTransform("Original").dx;
+        QMouseEvent press(QEvent::MouseButtonPress, from, v->mapToGlobal(from), Qt::LeftButton, Qt::LeftButton, Qt::ShiftModifier);
+        QApplication::sendEvent(v, &press);
+        for (int k = 1; k <= 4; ++k) {
+            const QPointF q = from + (to - from) * (k / 4.0);
+            QMouseEvent move(QEvent::MouseMove, q, v->mapToGlobal(q), Qt::NoButton, Qt::LeftButton, Qt::ShiftModifier);
+            QApplication::sendEvent(v, &move);
+        }
+        QMouseEvent release(QEvent::MouseButtonRelease, to, v->mapToGlobal(to), Qt::LeftButton, Qt::NoButton, Qt::ShiftModifier);
+        QApplication::sendEvent(v, &release);
+        CHECK(m->groupTransform("Original").dx == doctest::Approx(g0 + 10).epsilon(0.01));
+        CHECK(m->programTransform(0).identity());
+        CHECK(m->groupTransform("Espejado").identity());
+    }
+    // Profundidad de los fiduciales: automática (3,2), a mano, y avisos
+    auto *cal = w.calibrationPage();
+    w.showTab(MainWindow::TabCnc);
+    cal->selectProbe(1);
+    auto *depth = cal->findChild<QDoubleSpinBox *>("profundidadFiduciales");
+    REQUIRE(depth);
+    CHECK(depth->value() == 0);
+    CHECK(depth->specialValueText() == "automática");
+    CHECK(cal->fiducialDrillDepthMm() == doctest::Approx(3.2));
+    depth->setValue(2.0);
+    CHECK(cal->fiducialDrillDepthMm() == doctest::Approx(2.0));
+    CHECK(cal->findChild<QLabel *>("infoTaladrado")->text().contains("no llega a tocar la pared"));
+    depth->setValue(25);
+    CHECK(cal->findChild<QLabel *>("infoTaladrado")->text().contains("atraviesa la placa"));
+    depth->setValue(4.5);
+    CHECK_FALSE(cal->findChild<QLabel *>("infoTaladrado")->text().contains("no llega"));
+    {
+        auto p = m->sectionPlan();
+        const std::vector<geo::Point> none, bottom{{20.0, 0.0}, {200.0, 0.0}}, left{{0.0, 10.0}, {0.0, 120.0}};
+        p.firstEdges = calib::solveEdges(none, none, bottom, left, 450, 150);
+        m->setSectionPlan(p);
+    }
+    REQUIRE(w.cncPage()->loadFiducialDrillJob());
+    CHECK(QString::fromStdString(w.cncPage()->sender()->file(0).text).contains("Z-4.5"));
+    CHECK(m->sectionPlan().drillDepth == doctest::Approx(4.5));
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
