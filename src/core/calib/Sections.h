@@ -110,6 +110,23 @@ std::string sectionsKey(const std::string &programsKey, const SectionPlan &plan)
 /// la esquina X0 Y0). Errores = no se puede cortar así.
 Diagnostics checkSectionPlan(const SectionPlan &plan, double boardW, double boardH, double travelX, double travelY);
 
+/// Precisión de la alineación con estos fiduciales. El ajuste es rígido (giro + desplazamiento):
+/// dos fiduciales separados bastan y pueden estar alineados (p. ej. en la franja donde se cruzan
+/// dos secciones). El giro se mide con un error ≈ σ / d (d = separación máxima entre fiduciales,
+/// σ ≈ 0,02 mm la de cada medición) y lleva a un error en el extremo de la sección ≈ (distancia
+/// del extremo al centro de los fiduciales) × σ / d.
+constexpr double kFiducialSigma = 0.02;
+/// Separación máxima entre dos fiduciales (mm).
+double fiducialSeparation(const std::vector<geo::Point> &fiducials);
+/// Error estimado (mm) en el punto de la sección `s` más lejano del centro de los fiduciales.
+double sectionEdgeError(const Section &s, const std::vector<geo::Point> &fiducials, double sigma = kFiducialSigma);
+/// El mayor de todas las secciones.
+double planEdgeError(const SectionPlan &plan, double sigma = kFiducialSigma);
+
+/// «Sugerir» fiduciales: si todas las secciones se cruzan en una franja estrecha (lado corto < 60
+/// mm), tres a lo largo de ella, lo más separados posible (alineados: no importa); si no, false.
+bool suggestFiducialsInOverlap(const SectionPlan &plan, double boardW, double boardH, std::vector<geo::Point> &out);
+
 /// Colocación prevista de una sección antes de medirla: la placa movida para que la esquina
 /// inferior izquierda de la sección quede en X0 Y0 de trabajo.
 Rigid2D nominalPlacement(const Section &s);

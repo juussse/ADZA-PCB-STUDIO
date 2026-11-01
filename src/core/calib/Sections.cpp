@@ -396,15 +396,25 @@ Diagnostics checkSectionPlan(const SectionPlan &plan, double boardW, double boar
             if (f.x - fr < 2 || f.y - fr < 2 || f.x + fr > boardW - 2 || f.y + fr > boardH - 2)
                 err("El fiducial " + std::to_string(i + 1) + " está fuera de la placa o a menos de 2 mm del borde");
         }
-        const auto &a = plan.fiducials[0], &b = plan.fiducials[1], &c = plan.fiducials[2];
-        const double area2 = std::fabs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
-        const double longest = std::max({std::hypot(b.x - a.x, b.y - a.y), std::hypot(c.x - b.x, c.y - b.y),
-                                         std::hypot(a.x - c.x, a.y - c.y)});
-        if (longest < 1e-9 || area2 / longest < 20)
-            err("Los fiduciales están casi alineados (o demasiado juntos): el giro no quedaría bien determinado. "
-                "Sepárelos al menos 20 mm de la recta que une los otros dos");
-        else if (longest < 60)
-            warn("Los fiduciales están a menos de 60 mm entre sí: el giro medido será poco preciso");
+        // El ajuste es rígido: alineados valen; lo que cuenta es la separación
+        const double d = fiducialSeparation(plan.fiducials);
+        bool coincide = false;
+        for (size_t i = 0; i < 3; ++i)
+            for (size_t j = i + 1; j < 3; ++j)
+                coincide = coincide
+                           || std::hypot(plan.fiducials[i].x - plan.fiducials[j].x, plan.fiducials[i].y - plan.fiducials[j].y)
+                                  < plan.fiducialDiameter + 1;
+        if (d < 10)
+            err("Los fiduciales están a menos de 10 mm entre sí (separación máxima " + fmt(d, 1)
+                + " mm): el giro no quedaría determinado. Sepárelos (pueden estar en línea)");
+        else if (coincide)
+            err("Dos fiduciales se tocan o coinciden: sepárelos");
+        else if (!plan.sections.empty()) {
+            const double e = planEdgeError(plan);
+            if (e > 0.1)
+                warn("Con los fiduciales a " + fmt(d, 0) + " mm como mucho, el error estimado en el extremo de la sección es ≈ "
+                     + fmt(e, 2) + " mm (más de 0,1): sepárelos más");
+        }
     }
     if (plan.overlap > 0 && (plan.sectionW + 2 * plan.overlap > travelX + 1e-9 || plan.sectionH + 2 * plan.overlap > travelY + 1e-9))
         warn("Con el traslape (" + fmt(plan.overlap, 2) + " mm), donde una trayectoria se parte la herramienta repasa "
@@ -437,6 +447,62 @@ Diagnostics checkSectionPlan(const SectionPlan &plan, double boardW, double boar
                 + " mm");
     }
     return d;
+}
+
+double fiducialSeparation(const std::vector<geo::Point> &f)
+{
+    double d = 0;
+    for (size_t i = 0; i < f.size(); ++i)
+        for (size_t j = i + 1; j < f.size(); ++j)
+            d = std::max(d, std::hypot(f[i].x - f[j].x, f[i].y - f[j].y));
+    return d;
+}
+
+double sectionEdgeError(const Section &s, const std::vector<geo::Point> &f, double sigma)
+{
+    const double d = fiducialSeparation(f);
+    if (f.empty() || d < 1e-9)
+        return 1e9;
+    double cx = 0, cy = 0;
+    for (const auto &p : f)
+        cx += p.x, cy += p.y;
+    cx /= static_cast<double>(f.size()), cy /= static_cast<double>(f.size());
+    double r = 0;
+    for (double x : {s.x0, s.x0 + s.w})
+        for (double y : {s.y0, s.y0 + s.h})
+            r = std::max(r, std::hypot(x - cx, y - cy));
+    return r * sigma / d;
+}
+
+double planEdgeError(const SectionPlan &plan, double sigma)
+{
+    double e = 0;
+    for (const auto &s : plan.sections)
+        e = std::max(e, sectionEdgeError(s, plan.fiducials, sigma));
+    return e;
+}
+
+bool suggestFiducialsInOverlap(const SectionPlan &plan, double boardW, double boardH, std::vector<geo::Point> &out)
+{
+    if (plan.sections.size() < 2)
+        return false;
+    // Lo común a todas las secciones, dentro de la placa y con margen para el agujero
+    const double m = plan.fiducialDiameter / 2 + 3;
+    double x0 = m, y0 = m, x1 = boardW - m, y1 = boardH - m;
+    for (const auto &s : plan.sections)
+        x0 = std::max(x0, s.x0 + m), y0 = std::max(y0, s.y0 + m), x1 = std::min(x1, s.x0 + s.w - m), y1 = std::min(y1, s.y0 + s.h - m);
+    if (x1 < x0 || y1 < y0 || std::min(x1 - x0, y1 - y0) >= 60 - 2 * m)
+        return false;
+    // A lo largo del lado largo: los extremos y el centro
+    out.clear();
+    if (x1 - x0 >= y1 - y0) {
+        const double y = (y0 + y1) / 2;
+        out = {geo::Point(x0, y), geo::Point((x0 + x1) / 2, y), geo::Point(x1, y)};
+    } else {
+        const double x = (x0 + x1) / 2;
+        out = {geo::Point(x, y0), geo::Point(x, (y0 + y1) / 2), geo::Point(x, y1)};
+    }
+    return fiducialSeparation(out) >= 10;
 }
 
 Rigid2D nominalPlacement(const Section &s)

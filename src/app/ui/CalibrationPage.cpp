@@ -3153,7 +3153,7 @@ void CalibrationPage::refreshSectionsTab()
         return;
     }
     secFit_->setText(QStringLiteral("Sección %1 (alineación: <b>%8</b>): giro <b>%2°</b>, desplazamiento X %3, Y %4 mm; "
-                                    "residuo máximo %5%6 mm%7.")
+                                    "residuo máximo %5%6 mm%7; error estimado en el extremo de la sección ≈ %9 mm.")
                          .arg(k + 1)
                          .arg(num(s.fit.t.angleDeg(), 3), num(s.fit.t.tx), num(s.fit.t.ty))
                          .arg(s.fit.maxResidual > 0.05 ? QStringLiteral("<span style='color:#c0392b'><b>") : QString())
@@ -3161,6 +3161,7 @@ void CalibrationPage::refreshSectionsTab()
                          .arg(s.fit.maxResidual > 0.05 ? QStringLiteral("</b> (más de 0,05: revise la placa y la sonda)</span>")
                                                        : QString())
                          .arg(QString::fromStdString(s.fitSource.empty() ? std::string("fiduciales") : s.fitSource))
+                         .arg(num(calib::sectionEdgeError(s, plan.fiducials, std::max(calib::kFiducialSigma, s.fit.rms)), 3))
                      + elsewhere);
 }
 

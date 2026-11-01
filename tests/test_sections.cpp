@@ -174,6 +174,9 @@ TEST_CASE("0.11.0: trayectorias, reparto entre secciones sin traslape, fiduciale
         CHECK(hasErrors(calib::checkSectionPlan(two, 450, 280, 300, 200)));
         auto line = plan;
         line.fiducials = {{212, 131}, {250, 131}, {284, 132}};
+        // Desde la v0.11.13, en línea valen (el ajuste es rígido): solo cuenta la separación
+        CHECK_FALSE(hasErrors(calib::checkSectionPlan(line, 450, 280, 300, 200)));
+        line.fiducials = {{212, 131}, {216, 131}, {219, 132}};
         CHECK(hasErrors(calib::checkSectionPlan(line, 450, 280, 300, 200)));
     }
     // Programa de una sección: entra en cada trayectoria desde arriba con su avance
@@ -832,4 +835,69 @@ TEST_CASE("0.11.11: orden de los grupos (programa + herramienta): seguir con la 
         CHECK(nm[i].section == static_cast<int>(i));
         CHECK(nm[i + 3].program == 1);
     }
+}
+
+TEST_CASE("0.11.13: fiduciales alineados: el plan los acepta, el ajuste rígido los mide y la regla es la separación")
+{
+    calib::SectionPlan p;
+    p.enabled = true;
+    p.fiducialDiameter = 6;
+    calib::Section a, b;
+    a.x0 = 0, a.y0 = -5, a.w = 280, a.h = 200;
+    b.x0 = 260, b.y0 = -5, b.w = 280, b.h = 200;
+    p.sections = {a, b};
+    // Franja de cruce de 20 mm × 190 mm: «Sugerir» los pone a lo largo de ella
+    std::vector<geo::Point> s;
+    REQUIRE(calib::suggestFiducialsInOverlap(p, 540, 190, s));
+    REQUIRE(s.size() == 3);
+    CHECK(s[0].x == doctest::Approx(270));
+    CHECK(s[1].x == doctest::Approx(270));
+    CHECK(s[2].y - s[0].y > 150);
+    p.fiducials = {{270, 15}, {270, 95}, {270, 175}};   // exactamente en línea
+    auto errors = [](const Diagnostics &d) {
+        int n = 0;
+        for (const auto &x : d)
+            n += x.severity == Severity::Error;
+        return n;
+    };
+    auto has = [](const Diagnostics &d, const char *t) {
+        for (const auto &x : d)
+            if (x.message.find(t) != std::string::npos)
+                return true;
+        return false;
+    };
+    {
+        const auto d = calib::checkSectionPlan(p, 540, 190, 300, 200);
+        CHECK(errors(d) == 0);
+        CHECK_FALSE(has(d, "error estimado"));
+        CHECK(calib::fiducialSeparation(p.fiducials) == doctest::Approx(160));
+        CHECK(calib::planEdgeError(p) < 0.05);
+    }
+    // El ajuste rígido con puntos en línea: giro 0,4° y desplazamiento recuperados
+    calib::Rigid2D t;
+    t.angleRad = 0.4 * 3.14159265358979323846 / 180, t.tx = 3.2, t.ty = -1.7;
+    std::vector<geo::Point> real;
+    for (const auto &f : p.fiducials)
+        real.push_back(t.apply(f));
+    const auto fit = calib::fitRigid(p.fiducials, real);
+    REQUIRE(fit.ok);
+    CHECK(fit.t.angleDeg() == doctest::Approx(0.4).epsilon(1e-6));
+    CHECK(fit.maxResidual < 1e-9);
+    // La predicción del tercero con dos medidos (guiado)
+    std::vector<calib::FiducialMeasurement> meas(3);
+    meas[0] = {true, real[0].x, real[0].y, true, 6};
+    meas[1] = {true, real[1].x, real[1].y, true, 6};
+    const auto pr = calib::predictFiducial(p.fiducials, meas, 2);
+    CHECK(std::hypot(pr.x - real[2].x, pr.y - real[2].y) < 1e-6);
+    // Separación corta: aviso (no bloquea); menos de 10 mm o dos que coinciden: error
+    p.fiducials = {{270, 90}, {270, 100}, {270, 108}};
+    {
+        const auto d = calib::checkSectionPlan(p, 540, 190, 300, 200);
+        CHECK(errors(d) == 0);
+        CHECK(has(d, "error estimado en el extremo"));
+    }
+    p.fiducials = {{270, 95}, {270, 99}, {274, 97}};
+    CHECK(has(calib::checkSectionPlan(p, 540, 190, 300, 200), "menos de 10 mm"));
+    p.fiducials = {{270, 20}, {270, 22}, {270, 175}};
+    CHECK(has(calib::checkSectionPlan(p, 540, 190, 300, 200), "se tocan o coinciden"));
 }

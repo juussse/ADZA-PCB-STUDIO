@@ -139,6 +139,9 @@ SectionPanel::SectionPanel(ProjectModel *model, MachineFn machine, QWidget *pare
     summary_ = note();
     summary_->setObjectName(QStringLiteral("resumenSecciones"));
     bv->addWidget(summary_);
+    precision_ = note();
+    precision_->setObjectName(QStringLiteral("precisionFiduciales"));
+    bv->addWidget(precision_);
     notes_ = note();
     notes_->setObjectName(QStringLiteral("avisosSecciones"));
     bv->addWidget(notes_);
@@ -380,6 +383,12 @@ void SectionPanel::suggestFiducials()
 {
     auto p = model_->sectionPlan();
     const auto &m = model_->material();
+    // Las secciones se cruzan en una franja estrecha: a lo largo de ella, lo más separados posible
+    if (std::vector<geo::Point> strip; calib::suggestFiducialsInOverlap(p, m.width, m.height, strip)) {
+        p.fiducials = strip;
+        model_->setSectionPlan(p);
+        return;
+    }
     // Triángulo alrededor del centro: lo bastante abierto para el giro y lo bastante cerca del
     // centro para alcanzarlo desde cada sección
     const double cx = m.width / 2, cy = m.height / 2;
@@ -520,6 +529,16 @@ void SectionPanel::refresh()
     }
     noMix_->setVisible(progs.size() > 1);
     cutOrder_->setText(cutOrderText());
+    if (p.fiducials.size() == 3 && !p.sections.empty()) {
+        const double e = calib::planEdgeError(p);
+        precision_->setText(QStringLiteral("Fiduciales: separación máx. %1 mm · error estimado en el extremo ≈ %2 mm%3")
+                                .arg(num(calib::fiducialSeparation(p.fiducials), 0))
+                                .arg(e > 99 ? QStringLiteral("—") : num(e, 3))
+                                .arg(e > 0.1 ? QStringLiteral(" <span style='color:#b9770e'>(más de 0,1: sepárelos más)</span>")
+                                             : QString()));
+    } else {
+        precision_->clear();
+    }
     loading_ = false;
 }
 

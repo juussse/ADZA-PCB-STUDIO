@@ -5778,3 +5778,105 @@ TEST_CASE("0.11.12: colocación por programa en Preparar: mover uno no mueve el 
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }
+
+TEST_CASE("0.11.13: corte largo con los 3 fiduciales en línea en la franja de cruce de dos secciones (giro 0,4°)")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 540;
+    mat.height = 190;
+    mat.thickness = 18;
+    m->setMaterial(mat);
+    {
+        std::string g = "(T1 D=3.175 flat end mill)\nG21 G90 G94\nS12000 M3\nG0 Z5\n";
+        char b[200];
+        for (int j = 0; j < 2; ++j)
+            for (int i = 0; i < 7; ++i) {
+                const double x = 20 + i * 72 + (i >= 3 ? 50 : 0), y = 30 + j * 100;   // cada uno entero en una sección
+                std::snprintf(b, sizeof b, "G0 X%.3f Y%.3f\nG1 Z-1 F300\nG1 X%.3f F900\nG1 Y%.3f\nG1 X%.3f\nG1 Y%.3f\nG0 Z5\n", x, y,
+                              x + 24, y + 24, x, y);
+                g += b;
+            }
+        g += "M5\nM30\n";
+        QFile f(tmp.path() + "/larga.nc");
+        REQUIRE(f.open(QIODevice::WriteOnly));
+        f.write(g.c_str());
+        f.close();
+        w.importGcode({f.fileName()});
+    }
+    w.sectionPanel()->setEnabledPlan(true);
+    {
+        auto p = m->sectionPlan();
+        p.sections.clear();
+        for (double x0 : {0.0, 260.0}) {
+            calib::Section s;
+            s.x0 = x0, s.y0 = -5, s.w = 280, s.h = 200;
+            p.sections.push_back(s);
+        }
+        p.fiducialDiameter = 6;
+        p.fiducialsDrilled = true;
+        m->setSectionPlan(p);
+    }
+    // «Sugerir»: a lo largo de la franja de 20 mm donde se cruzan las dos secciones
+    w.sectionPanel()->findChild<QPushButton *>("sugerirFiduciales")->click();
+    const auto fids = m->sectionPlan().fiducials;
+    REQUIRE(fids.size() == 3);
+    for (const auto &f : fids)
+        CHECK(f.x == doctest::Approx(270));
+    CHECK(fids[2].y - fids[0].y > 150);
+    // El plan es válido (sin «casi alineados») y el panel dice la precisión
+    QTest_wait([&] { return w.sectionsView() != nullptr; });
+    REQUIRE(w.sectionsView());
+    for (const auto &d : w.sectionsView()->planDiagnostics)
+        CHECK_MESSAGE(d.severity != Severity::Error, d.message);
+    CHECK(w.sectionPanel()->findChild<QLabel *>("precisionFiduciales")->text().contains("error estimado en el extremo"));
+    auto *cal = w.calibrationPage();
+    auto *cnc = w.cncPage();
+    w.showTab(MainWindow::TabCnc);
+    cal->selectProbe(1);
+    auto *speed = cnc->findChild<QComboBox *>("velocidadEnvio");
+    speed->setCurrentIndex(speed->findData(1000));
+    auto *sim = cal->simulatedMachine();
+    std::vector<CutSeg> cut;
+    auto toBoard = [&](double x, double y, double &u, double &v) {
+        sim->cnc().machineToBoard(x + sim->cnc().wcoX(), y + sim->cnc().wcoY(), u, v);
+    };
+    for (int k = 0; k < 2; ++k) {
+        // La placa colocada para la sección, girada 0,4°; guiado desde F1
+        cal->placeSimulatedSection(k);
+        auto world = sim->cnc().world();
+        world.angleDeg = 0.4;
+        sim->setWorld(world);
+        double x, y;
+        sim->cnc().boardToMachine(fids[0].x, fids[0].y, x, y);
+        sim->cnc().setMachinePosition(x + 0.3, y - 0.2, sim->cnc().mz());
+        REQUIRE(cal->startGuidedFiducials(k, 0));
+        REQUIRE(cal->confirmGuidedFiducial());
+        REQUIRE(cal->confirmGuidedFiducial());
+        const auto &fit = m->sectionPlan().sections[static_cast<size_t>(k)].fit;
+        REQUIRE(fit.ok);
+        CHECK(fit.maxResidual < 0.05);
+        CHECK(fit.t.angleDeg() == doctest::Approx(0.4).epsilon(0.02));
+        CHECK(cal->findChild<QLabel *>("ajusteSeccion")->text().contains("error estimado en el extremo"));
+        REQUIRE(cnc->loadSectionJob(k));
+        REQUIRE(cnc->startJob());
+        REQUIRE(QTest_wait([&] { return cnc->sender()->state() == JobSender::State::Finished && !cnc->sender()->busy(); }, 60000));
+        for (int f = 0; f < cnc->sender()->fileCount(); ++f) {
+            const auto c = cutSegments(cnc->sender()->file(f).text, 0, toBoard);
+            cut.insert(cut.end(), c.begin(), c.end());
+        }
+    }
+    const auto job = w.standardJob();
+    const auto original = cutSegments(job->job.files[0].text, 0, [](double x, double y, double &u, double &v) { u = x, v = y; });
+    CHECK(covers(original, cut, 0.03));
+    CHECK(covers(cut, original, 0.03));
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}

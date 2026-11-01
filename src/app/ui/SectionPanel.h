@@ -73,6 +73,7 @@ private:
     QComboBox *order_ = nullptr;
     QListWidget *noMix_ = nullptr;
     QLabel *cutOrder_ = nullptr;
+    QLabel *precision_ = nullptr;   ///< separación de los fiduciales y error estimado en el extremo
     /// Orden previsto de lo que falta (sección · programa · herramienta).
     QString cutOrderText() const;
     QLabel *travel_, *summary_, *notes_;
