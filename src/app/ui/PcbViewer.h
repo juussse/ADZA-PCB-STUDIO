@@ -111,6 +111,8 @@ signals:
     /// los fiduciales con el cursor.
     void sectionClicked(int index);
     void placingFinished();
+    /// Modo estándar: se arrastró el programa `index` (Mayús + arrastrar) tanto en X e Y (mm).
+    void programDragged(int index, double dx, double dy);
 
 protected:
     void paintEvent(QPaintEvent *) override;
@@ -209,6 +211,11 @@ private:
     // Arrastrar una sección o un fiducial, colocar fiduciales con el cursor
     int placing_ = -1;              ///< siguiente fiducial que se coloca (−1 = no)
     int dragSection_ = -1, dragFiducial_ = -1;
+    int dragProgram_ = -1;          ///< programa G-code que se arrastra (Mayús + arrastrar)
+    QPointF dragProgDelta_;
+    /// Programa bajo el punto (mm): el de menor caja que lo contiene (−1 = ninguno).
+    int programAt(const QPointF &world) const;
+    void drawProgramDrag(QPainter &p);
     QPointF dragStart_, dragOrigin_;
     calib::SectionPlan dragPlan_;
     /// Trayectorias como polilíneas, por tipo (rápido, avance, fuera del material) y nivel de

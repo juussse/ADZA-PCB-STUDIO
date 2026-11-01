@@ -915,3 +915,95 @@ TEST_CASE("0.11.0: plan de secciones: en el proyecto, con deshacer")
     CHECK(q.firstEdges.measured);
     CHECK(q.firstEdges.angleDeg == doctest::Approx(p.firstEdges.angleDeg));
 }
+
+TEST_CASE("0.11.12: colocación por programa: el trabajo, deshacer, el proyecto y los proyectos antiguos")
+{
+    ProjectModel m;
+    UndoHistory h(&m);
+    m.setWorkMode(board::WorkMode::Standard);
+    board::WorkMaterial mat;
+    mat.width = 300;
+    mat.height = 200;
+    mat.thickness = 12;
+    m.setMaterial(mat);
+    const auto machine = machine::genmitsu3020ProMaxV2();
+    GcodeSource a, b;
+    a.name = "a.nc";
+    a.text = "G90 G21\nS9000 M3\nG0 X10 Y10\nG0 Z5\nG1 Z-1 F300\nG1 X50 F800\nG0 Z5\nM30\n";
+    b.name = "b.nc";
+    b.text = "G90 G21\nS9000 M3\nG0 X100 Y50\nG0 Z5\nG1 Z-1 F300\nG1 X120 F800\nG0 Z5\nM30\n";
+    m.addGcodePrograms({a, b});
+    h.commit();
+    auto bounds = [&](int i, double &x0, double &y0, double &x1, double &y1) {
+        const auto job = buildStandardJob(m, machine);
+        REQUIRE(job.programs.size() == 2);
+        return gcode::feedBounds(*job.programs[static_cast<size_t>(i)], x0, y0, x1, y1);
+    };
+    double x0, y0, x1, y1;
+    // Mover solo b: a no se mueve
+    gcode::JobTransform tb;
+    tb.dx = 30, tb.dy = -20;
+    m.setProgramTransform(1, tb);
+    h.commit();
+    REQUIRE(bounds(0, x0, y0, x1, y1));
+    CHECK(x0 == doctest::Approx(10));
+    CHECK(y0 == doctest::Approx(10));
+    REQUIRE(bounds(1, x0, y0, x1, y1));
+    CHECK(x0 == doctest::Approx(130));
+    CHECK(y0 == doctest::Approx(30));
+    CHECK(m.programTransform(0).identity());
+    // Girar a 90° en su sitio (su propio centro)
+    gcode::JobTransform ta;
+    ta.rotationDeg = 90;
+    ta.pivot = gcode::JobTransform::Pivot::CutCenter;
+    m.setProgramTransform(0, ta);
+    REQUIRE(bounds(0, x0, y0, x1, y1));
+    CHECK(x0 == doctest::Approx(30));   // la línea de 10 a 50 en Y = 10, girada sobre (30, 10)
+    CHECK(y0 == doctest::Approx(-10));
+    CHECK(y1 == doctest::Approx(30));
+    h.commit();
+    // Deshacer: vuelve a sin girar
+    h.undo();
+    CHECK(m.programTransform(0).identity());
+    CHECK(m.programTransform(1) == tb);
+    h.redo();
+    CHECK(m.programTransform(0) == ta);
+    // En el proyecto, la de cada uno
+    QTemporaryDir tmp;
+    const QString path = tmp.path() + "/colocaciones.adza";
+    REQUIRE(saveProject(path, m, "x"));
+    const auto r = loadProject(path);
+    REQUIRE(r.ok);
+    REQUIRE(r.gcode.size() == 2);
+    CHECK(r.gcode[0].transform == ta);
+    CHECK(r.gcode[1].transform == tb);
+    // Proyecto antiguo (una colocación común con «centro de lo que corta»): cada programa recibe
+    // la misma, alrededor del centro del conjunto, y se colocan exactamente como antes
+    QList<GcodeSource> old = {a, b};
+    for (auto &g : old)
+        g.hasOwnTransform = false;
+    gcode::JobTransform common;
+    common.rotationDeg = 90;
+    common.dx = 5;
+    common.pivot = gcode::JobTransform::Pivot::CutCenter;
+    applyLegacyTransform(old, common);
+    CHECK(old[0].transform.pivot == gcode::JobTransform::Pivot::GroupCenter);
+    CHECK(old[1].transform.dx == doctest::Approx(5));
+    ProjectModel m2;
+    m2.setWorkMode(board::WorkMode::Standard);
+    m2.setMaterial(mat);
+    const board::BoardSetup bs;
+    const board::DesignPlacement dp;
+    const SequenceSettings ss;
+    const calib::ProjectCalibration pc;
+    m2.reset(QList<LayerItem>(), bs, dp, QList<cam::OperationSpec>(), ss, pc, board::WorkMode::Standard, mat, old, common);
+    const auto job = buildStandardJob(m2, machine);
+    REQUIRE(job.programs.size() == 2);
+    // Antes: giro de 90° alrededor del centro de lo que cortan los dos (de X 10 a 120, Y 10 a 50 → (65, 30))
+    const auto aff = gcode::makeAffine(common, 65, 30);
+    double ex, ey;
+    aff.apply(100, 50, ex, ey);   // el inicio del corte de b
+    REQUIRE(gcode::feedBounds(*job.programs[1], x0, y0, x1, y1));
+    CHECK(std::fabs(x0 - ex) < 1e-6);
+    CHECK(std::min(y0, y1) == doctest::Approx(std::min(ey, ey + 20)).epsilon(1e-6));
+}

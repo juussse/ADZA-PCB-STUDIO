@@ -673,6 +673,7 @@ void PcbViewer::paintEvent(QPaintEvent *)
         if (!stdPrograms_.empty())
             paintStandardPrograms(p);
         drawSections(p);
+        drawProgramDrag(p);
         drawMeasurement(p);
         everPainted_ = true;
         return;
@@ -1317,9 +1318,67 @@ void PcbViewer::drawOverlay(QPainter &p)
 }
 
 // ---------------------------------------------------------------------------
+int PcbViewer::programAt(const QPointF &w) const
+{
+    int best = -1;
+    double bestArea = 1e300;
+    const double tol = 2.0 / std::max(1e-9, scale_);   // un par de píxeles de holgura
+    for (size_t i = 0; i < stdPrograms_.size(); ++i) {
+        const auto &p = stdPrograms_[i];
+        if (!p || !p->hasBounds)
+            continue;
+        if (w.x() < p->minX - tol || w.x() > p->maxX + tol || w.y() < p->minY - tol || w.y() > p->maxY + tol)
+            continue;
+        const double area = (p->maxX - p->minX + tol) * (p->maxY - p->minY + tol);
+        if (area < bestArea)
+            best = static_cast<int>(i), bestArea = area;
+    }
+    return best;
+}
+
+void PcbViewer::drawProgramDrag(QPainter &p)
+{
+    if (dragProgram_ < 0 || dragProgram_ >= static_cast<int>(stdPrograms_.size()) || !stdPrograms_[static_cast<size_t>(dragProgram_)])
+        return;
+    const auto &prog = *stdPrograms_[static_cast<size_t>(dragProgram_)];
+    const QTransform t = worldToScreen();
+    const QPointF d = dragProgDelta_;
+    // Lo que corta, desplazado (los tramos de avance; en programas muy grandes, uno de cada pocos)
+    QPainterPath path;
+    const size_t step = std::max<size_t>(1, prog.moves.size() / 20000);
+    for (size_t i = 0; i < prog.moves.size(); i += step) {
+        const auto &mv = prog.moves[i];
+        if (mv.kind == gcode::MoveKind::Rapid)
+            continue;
+        path.moveTo(t.map(QPointF(mv.from.x + d.x(), mv.from.y + d.y())));
+        path.lineTo(t.map(QPointF(mv.to.x + d.x(), mv.to.y + d.y())));
+    }
+    p.setPen(QPen(QColor(41, 128, 185), 1.4));
+    p.setBrush(Qt::NoBrush);
+    p.drawPath(path);
+    const QRectF box = t.mapRect(QRectF(QPointF(prog.minX + d.x(), prog.minY + d.y()), QPointF(prog.maxX + d.x(), prog.maxY + d.y())));
+    p.setPen(QPen(QColor(41, 128, 185), 1.2, Qt::DashLine));
+    p.drawRect(box);
+    p.drawText(box.topLeft() + QPointF(4, -6),
+               QStringLiteral("X %1  Y %2 mm").arg(d.x(), 0, 'f', 2).arg(d.y(), 0, 'f', 2));
+}
+
 void PcbViewer::mousePressEvent(QMouseEvent *e)
 {
     setFocus();
+    // Modo estándar: Mayús + arrastrar mueve un programa G-code (su colocación)
+    if (model_->isStandardMode() && e->button() == Qt::LeftButton && (e->modifiers() & Qt::ShiftModifier)
+        && tool_ == Tool::Pan && placing_ < 0) {
+        const QPointF w = toWorld(e->position());
+        if (const int pi = programAt(w); pi >= 0) {
+            dragProgram_ = pi;
+            dragStart_ = w;
+            dragProgDelta_ = QPointF();
+            setCursor(Qt::SizeAllCursor);
+            update();
+            return;
+        }
+    }
     // Corte por secciones: colocar o arrastrar fiduciales y mover secciones
     if (model_->isStandardMode() && model_->sectionPlan().enabled && e->button() == Qt::LeftButton && tool_ == Tool::Pan) {
         const QPointF w = toWorld(e->position());
@@ -1386,6 +1445,12 @@ void PcbViewer::mousePressEvent(QMouseEvent *e)
 
 void PcbViewer::mouseMoveEvent(QMouseEvent *e)
 {
+    if (dragProgram_ >= 0) {
+        dragProgDelta_ = toWorld(e->position()) - dragStart_;
+        emit cursorMoved(toWorld(e->position()));
+        update();
+        return;
+    }
     if (dragSection_ >= 0 || dragFiducial_ >= 0) {
         const QPointF d = toWorld(e->position()) - dragStart_;
         const auto &m = model_->material();
@@ -1419,6 +1484,16 @@ void PcbViewer::mouseMoveEvent(QMouseEvent *e)
 
 void PcbViewer::mouseReleaseEvent(QMouseEvent *e)
 {
+    if (dragProgram_ >= 0) {
+        const int pi = dragProgram_;
+        const QPointF d = dragProgDelta_;
+        dragProgram_ = -1;
+        setCursor(Qt::ArrowCursor);
+        update();
+        if (std::hypot(d.x(), d.y()) > 1e-3)
+            emit programDragged(pi, d.x(), d.y());
+        return;
+    }
     if (dragSection_ >= 0 || dragFiducial_ >= 0) {
         // Al soltar se guarda (y se recalcula qué trayectorias corta cada sección)
         const calib::SectionPlan plan = dragPlan_;

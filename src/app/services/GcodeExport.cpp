@@ -147,38 +147,47 @@ StandardJob buildStandardJob(const ProjectModel &model, const machine::MachinePr
     std::vector<gcode::ToolChangeRewrite> rewrites;
     for (const auto &src : files)
         rewrites.push_back(gcode::rewriteToolChanges(src.text.toStdString()));
-    // Colocación: se gira, espeja y escala alrededor del centro de lo que cortan los programas
-    const gcode::JobTransform &jt = model.jobTransform();
-    gcode::Affine2D affine;
-    if (!jt.identity() && jt.pivot == gcode::JobTransform::Pivot::ProgramOrigin) {
-        s.transformed = true;
-        s.pivotX = s.pivotY = 0;   // X0 Y0 del programa
-        affine = gcode::makeAffine(jt, 0, 0);
-    } else if (!jt.identity()) {
-        s.transformed = true;
-        bool any = false;
-        double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-        for (const auto &rw : rewrites) {
+    // Colocación de cada programa: se gira, espeja y escala alrededor de su X0 Y0, del centro de
+    // lo que corta o del centro de lo que cortan todos juntos
+    std::vector<geo::BBox> boxes(static_cast<size_t>(n));
+    geo::BBox group;
+    bool needBoxes = false;
+    for (const auto &src : files)
+        needBoxes = needBoxes || (!src.transform.identity() && src.transform.pivot != gcode::JobTransform::Pivot::ProgramOrigin);
+    if (needBoxes)
+        for (int i = 0; i < n; ++i) {
             double a, b, c, d;
-            if (gcode::feedBounds(gcode::parseProgram(rw.text, {}), a, b, c, d)) {
-                if (!any)
-                    x0 = a, y0 = b, x1 = c, y1 = d;
-                x0 = std::min(x0, a), y0 = std::min(y0, b), x1 = std::max(x1, c), y1 = std::max(y1, d);
-                any = true;
+            if (gcode::feedBounds(gcode::parseProgram(rewrites[static_cast<size_t>(i)].text, {}), a, b, c, d)) {
+                boxes[static_cast<size_t>(i)].extend(geo::Point(a, b));
+                boxes[static_cast<size_t>(i)].extend(geo::Point(c, d));
+                group.extend(geo::Point(a, b));
+                group.extend(geo::Point(c, d));
             }
         }
-        s.pivotX = (x0 + x1) / 2;
-        s.pivotY = (y0 + y1) / 2;
-        affine = gcode::makeAffine(jt, s.pivotX, s.pivotY);
+    std::vector<gcode::Affine2D> affines(static_cast<size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        const gcode::JobTransform &jt = files[i].transform;
+        geo::Point pv(0.0, 0.0);
+        if (jt.pivot == gcode::JobTransform::Pivot::CutCenter && boxes[static_cast<size_t>(i)].valid)
+            pv = geo::Point((boxes[static_cast<size_t>(i)].minX + boxes[static_cast<size_t>(i)].maxX) / 2, (boxes[static_cast<size_t>(i)].minY + boxes[static_cast<size_t>(i)].maxY) / 2);
+        else if (jt.pivot == gcode::JobTransform::Pivot::GroupCenter && group.valid)
+            pv = geo::Point((group.minX + group.maxX) / 2, (group.minY + group.maxY) / 2);
+        s.pivots.push_back(pv);
+        if (!jt.identity()) {
+            s.transformed = true;
+            affines[static_cast<size_t>(i)] = gcode::makeAffine(jt, pv.x, pv.y);
+        }
     }
+    if (!s.pivots.empty())
+        s.pivotX = s.pivots.front().x, s.pivotY = s.pivots.front().y;
     for (int i = 0; i < n; ++i) {
         const auto &src = files[i];
         const std::string name = src.name.toStdString();
         gcode::ToolChangeRewrite &rw = rewrites[static_cast<size_t>(i)];
         Diagnostics d = rw.diagnostics;
         std::vector<int> lineMap;   // vacío: mismas líneas que el original
-        if (s.transformed) {
-            gcode::TransformResult tr = gcode::transformProgram(rw.text, affine);
+        if (!src.transform.identity()) {
+            gcode::TransformResult tr = gcode::transformProgram(rw.text, affines[static_cast<size_t>(i)]);
             rw.text = std::move(tr.text);
             d.insert(d.end(), tr.diagnostics.begin(), tr.diagnostics.end());
             lineMap = std::move(tr.lineMap);

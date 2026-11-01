@@ -76,6 +76,8 @@ struct GcodeSource {
     QString name;                   ///< nombre del archivo (sin carpeta)
     QString origin;                 ///< ruta original (informativa)
     QByteArray text;
+    gcode::JobTransform transform;  ///< su colocación en el material (cada programa la suya)
+    bool hasOwnTransform = true;    ///< (al leer un proyecto: false = de antes de la v0.11.12)
 };
 
 struct ProjectSnapshot {
@@ -150,8 +152,16 @@ public:
     void moveGcodeProgram(int from, int to);
     void clearGcodePrograms();
     /// Colocación de los programas sobre el material (desplazar, girar, espejar, escalar).
-    const gcode::JobTransform &jobTransform() const { return jobTransform_; }
+    /// Colocación del primer programa (la de todos si no se movieron por separado).
+    const gcode::JobTransform &jobTransform() const;
+    /// La misma colocación para todos los programas.
     void setJobTransform(const gcode::JobTransform &t);
+    /// Colocación de cada programa.
+    const gcode::JobTransform &programTransform(int index) const;
+    void setProgramTransform(int index, const gcode::JobTransform &t);
+    /// Todas a la vez (una por programa) y, con `plan`, el plan de secciones (lo hecho emparejado
+    /// con la nueva colocación) en el mismo cambio.
+    void setProgramTransforms(const QList<gcode::JobTransform> &t, const calib::SectionPlan *plan = nullptr);
 
     // --- Transformaciones del diseño (no son operaciones) -----------------
     const board::DesignPlacement &placement() const { return placement_; }

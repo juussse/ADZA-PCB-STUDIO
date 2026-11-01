@@ -158,6 +158,19 @@ MainWindow::MainWindow(QWidget *parent)
     gcodePanel_ = new GcodeJobPanel(model_);
     connect(gcodePanel_, &GcodeJobPanel::openRequested, this, &MainWindow::chooseGcodeFiles);
     connect(gcodePanel_, &GcodeJobPanel::reloadRequested, this, [this](int i) { reloadGcodeInteractive(i); });
+    gcodePanel_->setApplier([this](const QList<gcode::JobTransform> &t) { applyProgramTransforms(t); });
+    // Arrastrar un programa en el visor (Mayús + arrastrar): su desplazamiento
+    connect(viewer_, &PcbViewer::programDragged, this, [this](int i, double dx, double dy) {
+        QList<gcode::JobTransform> ts;
+        for (int k = 0; k < model_->gcodePrograms().size(); ++k) {
+            auto t = model_->programTransform(k);
+            if (k == i)
+                t.dx += dx, t.dy += dy;
+            ts << t;
+        }
+        applyProgramTransforms(ts);
+        gcodePanel_->selectProgram(i);
+    });
     sectionPanel_ = new SectionPanel(model_, [this] { return machine_; });
     connect(sectionPanel_, &SectionPanel::selectedSectionChanged, this, [this](int i) {
         viewer_->setSelectedSection(i);
@@ -1046,6 +1059,43 @@ void MainWindow::importGcode(const QStringList &paths)
     emit importFinished();
 }
 
+void MainWindow::applyProgramTransforms(const QList<gcode::JobTransform> &ts)
+{
+    const auto &p = model_->sectionPlan();
+    if (!model_->isStandardMode() || !p.enabled || p.done.empty()) {
+        model_->setProgramTransforms(ts);
+        return;
+    }
+    ProjectModel tmp;
+    tmp.setWorkMode(model_->workMode());
+    tmp.restore(model_->snapshot());
+    tmp.setProgramTransforms(ts);
+    const StandardJob oldJob = buildStandardJob(*model_, machine_), newJob = buildStandardJob(tmp, machine_);
+    const SectionsView ov = app::sectionsView(*model_, oldJob, machine_, -1);
+    if (!ov.doneValid) {
+        model_->setProgramTransforms(ts);
+        return;
+    }
+    const SectionsView nv = app::sectionsView(tmp, newJob, machine_, -1);
+    const auto r = calib::remapDone(ov.assignment, ov.programs, p.done, nv.assignment, nv.programs);
+    calib::SectionPlan np = p;
+    np.done = r.done;
+    np.programKey = nv.programKey;
+    for (size_t k = 0; k < np.sections.size(); ++k) {
+        bool pending = false;
+        for (size_t i = 0; i < nv.assignment.pieces.size(); ++i)
+            pending = pending || (nv.assignment.pieces[i].section == static_cast<int>(k) && !np.done[i]);
+        if (pending)
+            np.sections[k].cut = false;
+    }
+    model_->setProgramTransforms(ts, &np);
+    if (r.lostDone)
+        statusBar()->showMessage(QStringLiteral("Se movió lo que ya estaba cortado: %1 trozo(s) hechos vuelven a estar por hacer (los "
+                                                "de los demás programas se conservan).")
+                                     .arg(r.lostDone),
+                                 8000);
+}
+
 void MainWindow::reloadGcodeInteractive(int index)
 {
     const auto &progs = model_->gcodePrograms();
@@ -1149,15 +1199,16 @@ bool MainWindow::reloadGcode(int index, const QString &path)
             warn << QStringLiteral("El mapa de alturas medido ya no cubre lo que corta el programa.");
     }
     // Pivote «Centro de lo que corta»
-    const auto &jt = model_->jobTransform();
-    if (!jt.identity() && jt.pivot == gcode::JobTransform::Pivot::CutCenter
-        && std::hypot(newJob.pivotX - oldJob.pivotX, newJob.pivotY - oldJob.pivotY) > 0.01)
+    const auto &jt = model_->programTransform(index);
+    const geo::Point po = static_cast<size_t>(index) < oldJob.pivots.size() ? oldJob.pivots[static_cast<size_t>(index)] : geo::Point(0.0, 0.0);
+    const geo::Point pn = static_cast<size_t>(index) < newJob.pivots.size() ? newJob.pivots[static_cast<size_t>(index)] : geo::Point(0.0, 0.0);
+    if (!jt.identity() && jt.pivot != gcode::JobTransform::Pivot::ProgramOrigin && std::hypot(pn.x - po.x, pn.y - po.y) > 0.01)
         warn << QStringLiteral("La colocación gira, espeja o escala alrededor del «Centro de lo que corta»: con el nuevo "
                                "archivo ese centro pasa de X %1, Y %2 a X %3, Y %4 (todo se coloca algo distinto).")
-                    .arg(oldJob.pivotX, 0, 'f', 2)
-                    .arg(oldJob.pivotY, 0, 'f', 2)
-                    .arg(newJob.pivotX, 0, 'f', 2)
-                    .arg(newJob.pivotY, 0, 'f', 2);
+                    .arg(po.x, 0, 'f', 2)
+                    .arg(po.y, 0, 'f', 2)
+                    .arg(pn.x, 0, 'f', 2)
+                    .arg(pn.y, 0, 'f', 2);
     // Unidades y herramientas
     {
         const QRegularExpression inch(QStringLiteral("\\bG0*20(?![0-9])"));

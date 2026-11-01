@@ -43,6 +43,9 @@ QJsonObject operationToJson(const cam::OperationSpec &s);
 cam::OperationSpec operationFromJson(const QJsonObject &o, QString *error = nullptr);
 QJsonObject materialToJson(const board::WorkMaterial &m);
 QJsonObject jobTransformToJson(const gcode::JobTransform &t);
+/// Proyectos de antes de la v0.11.12 (una colocación común): la da a cada programa que no tenga
+/// la suya, con el «centro de lo que corta» como el del conjunto (como se colocaban).
+void applyLegacyTransform(QList<GcodeSource> &gcode, const gcode::JobTransform &common);
 gcode::JobTransform jobTransformFromJson(const QJsonObject &o);
 board::WorkMaterial materialFromJson(const QJsonObject &o);
 QJsonObject calibrationToJson(const calib::ProjectCalibration &c);

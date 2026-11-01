@@ -125,9 +125,11 @@ GcodeJobPanel::GcodeJobPanel(ProjectModel *model, QWidget *parent)
     pivot_->setObjectName(QStringLiteral("pivoteColocacion"));
     pivot_->addItem(QStringLiteral("X0 Y0 del programa"), static_cast<int>(gcode::JobTransform::Pivot::ProgramOrigin));
     pivot_->addItem(QStringLiteral("Centro de lo que corta"), static_cast<int>(gcode::JobTransform::Pivot::CutCenter));
+    pivot_->addItem(QStringLiteral("Centro de todos los programas"), static_cast<int>(gcode::JobTransform::Pivot::GroupCenter));
     pivot_->setToolTip(QStringLiteral("Punto alrededor del que se gira, espeja y escala.\n"
                                       "X0 Y0 del programa: su esquina sigue en la del material si no se desplaza.\n"
-                                      "Centro de lo que corta: la pieza gira en su sitio."));
+                                      "Centro de lo que corta: el programa gira en su sitio.\n"
+                                      "Centro de todos los programas: el conjunto gira entero."));
     pf->addRow(QStringLiteral("Alrededor de:"), pivot_);
     mirrorX_ = new QCheckBox(QStringLiteral("Izquierda ↔ derecha"));
     mirrorX_->setObjectName(QStringLiteral("espejoX"));
@@ -154,7 +156,17 @@ GcodeJobPanel::GcodeJobPanel(ProjectModel *model, QWidget *parent)
     placeButtons->addWidget(toOrigin_);
     placeButtons->addWidget(resetPlace_);
     pf->addRow(placeButtons);
-    auto *placeNote = new QLabel(QStringLiteral("<span style='color:gray'>Z no cambia. La colocación se aplica al simular y "
+    // Cada programa tiene su colocación: los campos son los del elegido en la lista
+    placeTarget_ = new QLabel;
+    placeTarget_->setObjectName(QStringLiteral("colocacionDe"));
+    placeTarget_->setWordWrap(true);
+    applyAll_ = new QCheckBox(QStringLiteral("Aplicar a todos los programas (mover el conjunto)"));
+    applyAll_->setObjectName(QStringLiteral("colocacionTodos"));
+    applyAll_->setToolTip(QStringLiteral("Marcado: lo que cambie en los campos se aplica a todos los programas (los desplazamientos "
+                                         "se suman a los de cada uno; giro, espejo, escala y punto de giro, iguales para todos)."));
+    pf->addRow(placeTarget_);
+    pf->addRow(applyAll_);
+    auto *placeNote = new QLabel(QStringLiteral("<span style='color:gray'>En el visor, Mayús + arrastrar mueve un programa. Z no cambia. La colocación se aplica al simular y "
                                                 "al enviar.</span>"));
     placeNote->setWordWrap(true);
     pf->addRow(placeNote);
@@ -230,34 +242,84 @@ GcodeJobPanel::GcodeJobPanel(ProjectModel *model, QWidget *parent)
     };
     connect(rotLeft_, &QPushButton::clicked, this, [turn] { turn(90); });
     connect(rotRight_, &QPushButton::clicked, this, [turn] { turn(-90); });
-    connect(center_, &QPushButton::clicked, this, [this] {
+    auto targetBounds = [this](double &x0, double &y0, double &x1, double &y1) {
+        return applyAll_->isChecked() || model_->gcodePrograms().size() < 2 ? placedBounds(x0, y0, x1, y1)
+                                                                          : programBounds(placementTarget(), x0, y0, x1, y1);
+    };
+    connect(center_, &QPushButton::clicked, this, [this, targetBounds] {
         double x0, y0, x1, y1;
-        if (!placedBounds(x0, y0, x1, y1))
-            return;
-        auto t = model_->jobTransform();
-        t.dx += model_->material().width / 2 - (x0 + x1) / 2;
-        t.dy += model_->material().height / 2 - (y0 + y1) / 2;
-        model_->setJobTransform(t);
+        if (targetBounds(x0, y0, x1, y1))
+            shiftTargets(model_->material().width / 2 - (x0 + x1) / 2, model_->material().height / 2 - (y0 + y1) / 2);
     });
-    connect(toOrigin_, &QPushButton::clicked, this, [this] {
+    connect(toOrigin_, &QPushButton::clicked, this, [this, targetBounds] {
         double x0, y0, x1, y1;
-        if (!placedBounds(x0, y0, x1, y1))
-            return;
-        auto t = model_->jobTransform();
-        t.dx -= x0;
-        t.dy -= y0;
-        model_->setJobTransform(t);
+        if (targetBounds(x0, y0, x1, y1))
+            shiftTargets(-x0, -y0);
     });
-    connect(resetPlace_, &QPushButton::clicked, this, [this] { model_->setJobTransform({}); });
+    connect(resetPlace_, &QPushButton::clicked, this, [this] {
+        QList<gcode::JobTransform> ts;
+        for (int i = 0; i < model_->gcodePrograms().size(); ++i)
+            ts << (applyAll_->isChecked() || i == placementTarget() ? gcode::JobTransform{} : model_->programTransform(i));
+        commitTransforms(ts);
+    });
+    connect(applyAll_, &QCheckBox::toggled, this, &GcodeJobPanel::populateTransform);
+    connect(model_, &ProjectModel::gcodeChanged, this, &GcodeJobPanel::populateTransform);
     connect(model_, &ProjectModel::jobTransformChanged, this, &GcodeJobPanel::populateTransform);
     populateTransform();
     refreshList();
 }
 
+void GcodeJobPanel::selectProgram(int index)
+{
+    if (index >= 0 && index < files_->topLevelItemCount())
+        files_->setCurrentItem(files_->topLevelItem(index));
+}
+
+int GcodeJobPanel::placementTarget() const
+{
+    const int i = selectedFile();
+    return i >= 0 && i < model_->gcodePrograms().size() ? i : 0;
+}
+
+void GcodeJobPanel::commitTransforms(const QList<gcode::JobTransform> &t)
+{
+    if (applier_)
+        applier_(t);
+    else
+        model_->setProgramTransforms(t);
+}
+
+void GcodeJobPanel::shiftTargets(double ddx, double ddy)
+{
+    QList<gcode::JobTransform> ts;
+    for (int i = 0; i < model_->gcodePrograms().size(); ++i) {
+        auto t = model_->programTransform(i);
+        if (applyAll_->isChecked() || i == placementTarget())
+            t.dx += ddx, t.dy += ddy;
+        ts << t;
+    }
+    commitTransforms(ts);
+}
+
+bool GcodeJobPanel::programBounds(int index, double &x0, double &y0, double &x1, double &y1) const
+{
+    return job_ && index >= 0 && index < static_cast<int>(job_->programs.size()) && job_->programs[static_cast<size_t>(index)]
+           && gcode::feedBounds(*job_->programs[static_cast<size_t>(index)], x0, y0, x1, y1);
+}
+
 void GcodeJobPanel::populateTransform()
 {
     loading_ = true;
-    const auto &t = model_->jobTransform();
+    const auto &progs = model_->gcodePrograms();
+    const auto &t = model_->programTransform(placementTarget());
+    applyAll_->setVisible(progs.size() > 1);
+    placeTarget_->setVisible(progs.size() > 1);
+    if (progs.size() > 1)
+        placeTarget_->setText(applyAll_->isChecked()
+                                  ? QStringLiteral("Colocación de <b>todos los programas</b> (se muestra la de «%1»).")
+                                        .arg(progs[placementTarget()].name.toHtmlEscaped())
+                                  : QStringLiteral("Colocación de <b>«%1»</b> (cada programa tiene la suya: elíjalo en la lista).")
+                                        .arg(progs[placementTarget()].name.toHtmlEscaped()));
     dx_->setValue(t.dx);
     dy_->setValue(t.dy);
     rotation_->setValue(t.rotationDeg);
@@ -280,7 +342,24 @@ void GcodeJobPanel::applyTransform()
     t.mirrorX = mirrorX_->isChecked();
     t.mirrorY = mirrorY_->isChecked();
     t.pivot = static_cast<gcode::JobTransform::Pivot>(pivot_->currentData().toInt());
-    model_->setJobTransform(t);
+    const int target = placementTarget();
+    const auto cur = model_->programTransform(target);
+    QList<gcode::JobTransform> ts;
+    for (int i = 0; i < model_->gcodePrograms().size(); ++i) {
+        auto ti = model_->programTransform(i);
+        if (i == target) {
+            ti = t;
+        } else if (applyAll_->isChecked()) {
+            // El conjunto: los desplazamientos se suman; lo demás, igual para todos
+            ti.dx += t.dx - cur.dx, ti.dy += t.dy - cur.dy;
+            ti.rotationDeg = t.rotationDeg, ti.scale = t.scale, ti.mirrorX = t.mirrorX, ti.mirrorY = t.mirrorY, ti.pivot = t.pivot;
+        }
+        ts << ti;
+    }
+    if (ts.isEmpty())
+        model_->setJobTransform(t);
+    else
+        commitTransforms(ts);
 }
 
 bool GcodeJobPanel::placedBounds(double &x0, double &y0, double &x1, double &y1) const
@@ -358,6 +437,7 @@ void GcodeJobPanel::refreshList()
 
 void GcodeJobPanel::showFile(int index)
 {
+    populateTransform();   // los campos de colocación, los de este programa
     notes_->clear();
     if (!job_ || index < 0 || index >= static_cast<int>(job_->programs.size())) {
         summary_->clear();

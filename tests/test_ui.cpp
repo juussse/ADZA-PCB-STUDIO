@@ -5,6 +5,7 @@
 
 #include "services/MachineProfileStore.h"
 #include "ui/MachineProfileDialog.h"
+#include "ui/GcodeJobPanel.h"
 #include "ui/MainWindow.h"
 #include "ui/ToolLibraryDialog.h"
 #include "ui/OperationsPage.h"
@@ -5616,6 +5617,164 @@ TEST_CASE("0.11.11: corte por secciones con dos programas (broca y fresa) en 3 s
     REQUIRE(cnc->loadSectionJob(1));
     CHECK(cnc->sender()->fileCount() == 1);
     CHECK(cnc->sender()->file(0).name.find("taladros") != std::string::npos);
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("0.11.12: colocación por programa en Preparar: mover uno no mueve el otro ni invalida lo hecho del otro; Recargar la conserva")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 450;
+    mat.height = 150;
+    mat.thickness = 18;
+    m->setMaterial(mat);
+    auto write = [&](const QString &name, double y) {
+        std::string g = "(T1 D=3.175 flat end mill)\nG21 G90 G94\nS12000 M3\nG0 Z5\n";
+        char b[200];
+        for (int i = 0; i < 5; ++i) {
+            const double x = 20 + i * 80;
+            std::snprintf(b, sizeof b, "G0 X%.3f Y%.3f\nG1 Z-1 F300\nG1 X%.3f F900\nG0 Z5\n", x, y, x + 30);
+            g += b;
+        }
+        g += "M5\nM30\n";
+        QFile f(tmp.path() + "/" + name);
+        REQUIRE(f.open(QIODevice::WriteOnly));
+        f.write(g.c_str());
+        f.close();
+        return f.fileName();
+    };
+    const QString pa = write("a.nc", 20), pb = write("b.nc", 60);
+    w.importGcode({pa, pb});
+    w.sectionPanel()->setEnabledPlan(true);
+    {
+        auto p = m->sectionPlan();
+        p.sections.clear();
+        for (double x0 : {0.0, 170.0}) {
+            calib::Section s;
+            s.x0 = x0, s.y0 = -15, s.w = 280, s.h = 180;
+            p.sections.push_back(s);
+        }
+        p.fiducials = {{212.0, 95.0}, {284.0, 95.0}, {248.0, 130.0}};
+        m->setSectionPlan(p);
+    }
+    auto *panel = w.findChild<GcodeJobPanel *>();
+    REQUIRE(panel);
+    auto *list = panel->findChild<QTreeWidget *>("listaGcode");
+    auto *dx = panel->findChild<QDoubleSpinBox *>("desplazarX");
+    auto *dy = panel->findChild<QDoubleSpinBox *>("desplazarY");
+    auto *all = panel->findChild<QCheckBox *>("colocacionTodos");
+    REQUIRE(list);
+    REQUIRE(dx);
+    REQUIRE(all);
+    CHECK_FALSE(all->isHidden());
+    // Lo hecho: los 10 trozos (5 de cada programa)
+    QTest_wait([&] { return w.sectionsView() != nullptr; });
+    REQUIRE(w.sectionsView()->assignment.pieces.size() == 10);
+    {
+        auto p = m->sectionPlan();
+        p.done.assign(10, 1);
+        p.programKey = w.sectionsView()->programKey;
+        m->setSectionPlan(p);
+    }
+    auto doneOf = [&](int program) {
+        QTest_wait([&] { return w.sectionsView() != nullptr; });
+        const auto &v = *w.sectionsView();
+        if (!v.doneValid)
+            return -1;
+        int n = 0;
+        for (size_t i = 0; i < v.assignment.pieces.size(); ++i)
+            n += v.assignment.pieces[i].program == program && m->sectionPlan().done.size() > i && m->sectionPlan().done[i];
+        return n;
+    };
+    REQUIRE(doneOf(0) == 5);
+    REQUIRE(doneOf(1) == 5);
+    // b, elegido en la lista: se mueve 12 mm en X; a no se mueve
+    list->setCurrentItem(list->topLevelItem(1));
+    CHECK(panel->findChild<QLabel *>("colocacionDe")->text().contains("b.nc"));
+    w.history()->commit();
+    dx->setValue(12);
+    CHECK(m->programTransform(1).dx == doctest::Approx(12));
+    CHECK(m->programTransform(0).identity());
+    {
+        const auto job = w.standardJob();
+        double x0, y0, x1, y1;
+        REQUIRE(gcode::feedBounds(*job->programs[0], x0, y0, x1, y1));
+        CHECK(x0 == doctest::Approx(20));
+        REQUIRE(gcode::feedBounds(*job->programs[1], x0, y0, x1, y1));
+        CHECK(x0 == doctest::Approx(32));
+    }
+    // Lo hecho de a se conserva; lo de b (se movió) queda por hacer
+    CHECK(doneOf(0) == 5);
+    CHECK(doneOf(1) == 0);
+    // Las secciones lo cortan donde está: el corte de la sección 1 lleva b desplazado
+    {
+        auto p = m->sectionPlan();
+        p.sections[0].fit.ok = true;   // colocación nominal de la placa (giro 0, desplazamiento 0)
+        m->setSectionPlan(p);
+    }
+    REQUIRE(w.cncPage()->loadSectionJob(0));
+    bool sawB = false;
+    for (int f = 0; f < w.cncPage()->sender()->fileCount(); ++f)
+        sawB = sawB || QString::fromStdString(w.cncPage()->sender()->file(f).text).contains("X32");
+    CHECK(sawB);
+    // Deshacer: b vuelve y lo hecho de b también
+    w.history()->commit();
+    w.findChild<QAction *>("deshacer")->trigger();
+    CHECK(m->programTransform(1).identity());
+    CHECK(doneOf(1) == 5);
+    w.findChild<QAction *>("rehacer")->trigger();
+    CHECK(m->programTransform(1).dx == doctest::Approx(12));
+    // «Aplicar a todos»: el desplazamiento se suma a cada uno
+    all->setChecked(true);
+    dy->setValue(4);
+    CHECK(m->programTransform(0).dy == doctest::Approx(4));
+    CHECK(m->programTransform(1).dy == doctest::Approx(4));
+    CHECK(m->programTransform(1).dx == doctest::Approx(12));
+    CHECK(m->programTransform(0).dx == doctest::Approx(0));
+    all->setChecked(false);
+    // En el visor: Mayús + arrastrar el programa a (y = 20) lo mueve 10 mm a la derecha; b no se mueve
+    {
+        w.showTab(MainWindow::TabPrepare);
+        auto *v = w.viewer();
+        const QTransform t = v->worldToScreen();
+        const QPointF from = t.map(QPointF(35, 24)), to = t.map(QPointF(45, 24));
+        const double before0 = m->programTransform(0).dx, before1 = m->programTransform(1).dx;
+        w.history()->commit();
+        QMouseEvent press(QEvent::MouseButtonPress, from, v->mapToGlobal(from), Qt::LeftButton, Qt::LeftButton, Qt::ShiftModifier);
+        QApplication::sendEvent(v, &press);
+        for (int k = 1; k <= 4; ++k) {
+            const QPointF q = from + (to - from) * (k / 4.0);
+            QMouseEvent move(QEvent::MouseMove, q, v->mapToGlobal(q), Qt::NoButton, Qt::LeftButton, Qt::ShiftModifier);
+            QApplication::sendEvent(v, &move);
+        }
+        QMouseEvent release(QEvent::MouseButtonRelease, to, v->mapToGlobal(to), Qt::LeftButton, Qt::NoButton, Qt::ShiftModifier);
+        QApplication::sendEvent(v, &release);
+        CHECK(m->programTransform(0).dx == doctest::Approx(before0 + 10).epsilon(0.01));
+        CHECK(m->programTransform(1).dx == doctest::Approx(before1));
+        CHECK(panel->placementTarget() == 0);   // queda elegido en la lista
+        w.history()->commit();
+        w.findChild<QAction *>("deshacer")->trigger();
+        CHECK(m->programTransform(0).dx == doctest::Approx(before0));
+    }
+    // Recargar b conserva su colocación
+    REQUIRE(w.reloadGcode(1, pb));
+    CHECK(m->programTransform(1).dx == doctest::Approx(12));
+    CHECK(m->programTransform(1).dy == doctest::Approx(4));
+    // Se guarda con el proyecto
+    const QString path = tmp.path() + "/dos.adza";
+    REQUIRE(saveProject(path, *m, "x"));
+    auto loaded = loadProject(path);
+    REQUIRE(loaded.ok);
+    CHECK(loaded.gcode[1].transform.dx == doctest::Approx(12));
+    CHECK(loaded.gcode[0].transform.dx == doctest::Approx(0));
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "gcode/Transform.h"
 #include "board/WorkMaterial.h"
 #include "machine/MachineProfile.h"
 #include "services/ImportService.h"
@@ -81,6 +82,9 @@ public:
     /// hecho se empareja por geometría (calib::remapDone). Antes muestra un resumen con los avisos
     /// y se puede cancelar. Se deshace con Edición → Deshacer.
     bool reloadGcode(int index, const QString &path);
+    /// Colocación de cada programa (Preparar): con el corte por secciones, lo hecho se empareja por
+    /// geometría, así que solo queda por hacer lo del programa que se movió.
+    void applyProgramTransforms(const QList<gcode::JobTransform> &t);
     /// Elige el archivo: si el de origen cambió en disco, lo ofrece; si no, un diálogo (por
     /// defecto, la misma ruta). `index` < 0: el elegido en la lista (o el único).
     void reloadGcodeInteractive(int index = -1);

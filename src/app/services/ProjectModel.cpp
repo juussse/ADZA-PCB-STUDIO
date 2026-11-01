@@ -310,7 +310,12 @@ void ProjectModel::addGcodePrograms(const QList<GcodeSource> &files)
 {
     if (files.isEmpty())
         return;
-    gcode_.append(files);
+    // Los nuevos, con la colocación del primero (los de Fusion suelen compartir el origen)
+    const gcode::JobTransform t = jobTransform();
+    for (auto g : files) {
+        g.transform = t;
+        gcode_.append(g);
+    }
     setModified(true);
     emit gcodeChanged();
 }
@@ -362,12 +367,55 @@ void ProjectModel::setSectionPlan(const calib::SectionPlan &p)
     emit sectionsChanged();
 }
 
+const gcode::JobTransform &ProjectModel::jobTransform() const
+{
+    return gcode_.isEmpty() ? jobTransform_ : gcode_.front().transform;
+}
+
+const gcode::JobTransform &ProjectModel::programTransform(int index) const
+{
+    return index >= 0 && index < gcode_.size() ? gcode_[index].transform : jobTransform();
+}
+
 void ProjectModel::setJobTransform(const gcode::JobTransform &t)
 {
-    if (t == jobTransform_)
+    bool changed = !(t == jobTransform_);
+    jobTransform_ = t;   // la de los programas que se abran después
+    for (auto &g : gcode_)
+        if (!(g.transform == t)) {
+            g.transform = t;
+            changed = true;
+        }
+    if (!changed)
         return;
-    jobTransform_ = t;
     setModified(true);
+    emit jobTransformChanged();
+}
+
+void ProjectModel::setProgramTransform(int index, const gcode::JobTransform &t)
+{
+    if (index < 0 || index >= gcode_.size() || gcode_[index].transform == t)
+        return;
+    gcode_[index].transform = t;
+    setModified(true);
+    emit jobTransformChanged();
+}
+
+void ProjectModel::setProgramTransforms(const QList<gcode::JobTransform> &t, const calib::SectionPlan *plan)
+{
+    bool changed = false;
+    for (int i = 0; i < gcode_.size() && i < t.size(); ++i)
+        if (!(gcode_[i].transform == t[i])) {
+            gcode_[i].transform = t[i];
+            changed = true;
+        }
+    if (!changed)
+        return;
+    if (plan)
+        calib_.sections = *plan;
+    setModified(true);
+    if (plan)
+        emit sectionsChanged();
     emit jobTransformChanged();
 }
 
@@ -719,6 +767,13 @@ void ProjectModel::reset(const QList<LayerItem> &layers, const board::BoardSetup
 {
     gcode_ = gcode;
     jobTransform_ = jobTransform;
+    // Programas sin colocación propia (llamadas antiguas): la común
+    bool anyOwn = false;
+    for (const auto &g : gcode_)
+        anyOwn = anyOwn || !g.transform.identity();
+    if (!anyOwn && !jobTransform.identity())
+        for (auto &g : gcode_)
+            g.transform = jobTransform;
     const bool modeChanged = mode != mode_;
     mode_ = mode;
     material_ = material;
@@ -750,7 +805,7 @@ void ProjectModel::reset(const QList<LayerItem> &layers, const board::BoardSetup
 
 ProjectSnapshot ProjectModel::snapshot() const
 {
-    return {layers_, board_, placement_, ops_, seq_, calib_, material_, gcode_, jobTransform_};
+    return {layers_, board_, placement_, ops_, seq_, calib_, material_, gcode_, jobTransform()};
 }
 
 void ProjectModel::restore(const ProjectSnapshot &s)

@@ -501,6 +501,18 @@ QJsonObject materialToJson(const board::WorkMaterial &m)
                        {"thickness", m.thickness}};
 }
 
+void applyLegacyTransform(QList<GcodeSource> &gcode, const gcode::JobTransform &common)
+{
+    // Proyectos de antes de la v0.11.12: una colocación común. Cada programa la recibe igual; el
+    // «centro de lo que corta» era el del conjunto: así se colocan exactamente como antes
+    gcode::JobTransform t = common;
+    if (t.pivot == gcode::JobTransform::Pivot::CutCenter)
+        t.pivot = gcode::JobTransform::Pivot::GroupCenter;
+    for (auto &g : gcode)
+        if (!g.hasOwnTransform)
+            g.transform = t;
+}
+
 QJsonObject jobTransformToJson(const gcode::JobTransform &t)
 {
     return QJsonObject{{"dx", t.dx},
@@ -509,7 +521,9 @@ QJsonObject jobTransformToJson(const gcode::JobTransform &t)
                        {"scale", t.scale},
                        {"mirrorX", t.mirrorX},
                        {"mirrorY", t.mirrorY},
-                       {"pivot", t.pivot == gcode::JobTransform::Pivot::CutCenter ? "center" : "origin"}};
+                       {"pivot", t.pivot == gcode::JobTransform::Pivot::CutCenter     ? "center"
+                                 : t.pivot == gcode::JobTransform::Pivot::GroupCenter ? "group"
+                                                                                      : "origin"}};
 }
 
 gcode::JobTransform jobTransformFromJson(const QJsonObject &o)
@@ -524,9 +538,10 @@ gcode::JobTransform jobTransformFromJson(const QJsonObject &o)
     t.mirrorX = o.value("mirrorX").toBool(false);
     t.mirrorY = o.value("mirrorY").toBool(false);
     // Proyectos de la v0.10.2–0.10.4 (sin el campo): giraban alrededor del centro
-    t.pivot = o.value("pivot").toString(QStringLiteral("center")) == QLatin1String("origin")
-                  ? gcode::JobTransform::Pivot::ProgramOrigin
-                  : gcode::JobTransform::Pivot::CutCenter;
+    const QString pv = o.value("pivot").toString(QStringLiteral("center"));
+    t.pivot = pv == QLatin1String("origin")  ? gcode::JobTransform::Pivot::ProgramOrigin
+              : pv == QLatin1String("group") ? gcode::JobTransform::Pivot::GroupCenter
+                                             : gcode::JobTransform::Pivot::CutCenter;
     return t;
 }
 
@@ -675,7 +690,8 @@ bool saveProject(const QString &path, const ProjectModel &model, const QString &
         const auto &g = model.gcodePrograms()[i];
         const QString entry = QStringLiteral("gcode/") + safeEntryName(i, g.name);
         entries.append({entry, g.text});
-        gcode.append(QJsonObject{{"name", g.name}, {"originalPath", g.origin}, {"source", entry}});
+        gcode.append(QJsonObject{{"name", g.name}, {"originalPath", g.origin}, {"source", entry},
+                                 {"transform", jobTransformToJson(g.transform)}});
     }
     const QJsonObject root{
         {"format", kFormatTag},
@@ -780,9 +796,13 @@ ProjectLoadResult loadProject(const QString &path)
             continue;
         }
         g.text = byName.value(entry);
+        g.hasOwnTransform = o.contains("transform");
+        if (g.hasOwnTransform)
+            g.transform = jobTransformFromJson(o.value("transform").toObject());
         r.gcode.append(g);
     }
     r.jobTransform = jobTransformFromJson(root.value("jobTransform").toObject());
+    applyLegacyTransform(r.gcode, r.jobTransform);
     r.board = boardFromJson(root.value("board").toObject());
     r.placement = placementFromJson(root.value("placement").toObject());
     for (const auto &v : root.value("operations").toArray()) {

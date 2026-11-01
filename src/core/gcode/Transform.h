@@ -26,8 +26,9 @@ namespace adza::gcode {
 /// Colocación del trabajo: p' = R·S·M·(p − pivote) + pivote + (dx, dy).
 struct JobTransform {
     /// Alrededor de qué se gira, espeja y escala: X0 Y0 del propio programa (su esquina sigue
-    /// en la del material si no se desplaza) o el centro de lo que corta (gira en su sitio).
-    enum class Pivot { ProgramOrigin, CutCenter };
+    /// en la del material si no se desplaza), el centro de lo que corta ese programa (gira en su
+    /// sitio) o el centro de lo que cortan todos los programas juntos (el conjunto gira entero).
+    enum class Pivot { ProgramOrigin, CutCenter, GroupCenter };
     Pivot pivot = Pivot::ProgramOrigin;
     double dx = 0, dy = 0;          ///< desplazamiento (mm)
     double rotationDeg = 0;         ///< giro antihorario (grados)
