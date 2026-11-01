@@ -1399,23 +1399,41 @@ bool CncPage::loadSectionJob(int k)
                        QStringLiteral("El programa tiene errores: revíselo en Preparar → Programa G-code."));
         return false;
     }
-    const SectionsView v = sectionsView(*model_, job, machine, k);
+    // «Incluir lo ya hecho» (o volver a cortar una sección cortada): el reparto sin lo hecho
+    bool redo = calib_->includeDone();
+    SectionsView v = sectionsView(*model_, job, machine, k, redo);
     // Los avisos del plan no bloquean el envío: se dejan en la consola
     for (const auto &d : v.planDiagnostics)
         appendConsole(QStringLiteral("** Secciones: %1").arg(QString::fromStdString(d.message)));
-    const auto ids = sectionTrajectoryIds(v, k);
-    if (ids.empty()) {
-        popup::info(this, QStringLiteral("Cortar la sección"),
-                    QStringLiteral("La sección %1 no tiene nada por cortar (todo hecho o fuera de ella).").arg(k + 1));
-        return false;
+    auto ids = sectionTrajectoryIds(v, k);
+    if (ids.empty() && !redo) {
+        // Nunca se bloquea: se avisa y se puede volver a cortar entera
+        const SectionsView all = sectionsView(*model_, job, machine, k, true);
+        if (sectionTrajectoryIds(all, k).empty()) {
+            popup::info(this, QStringLiteral("Cortar la sección"),
+                        QStringLiteral("La sección %1 no tiene nada que cortar (no le toca ninguna trayectoria).").arg(k + 1));
+            return false;
+        }
+        if (!popup::question(this, QStringLiteral("Cortar la sección %1").arg(k + 1),
+                             QStringLiteral("La sección %1 ya está cortada (todo lo que le toca consta como hecho).\n\n¿Volver a "
+                                            "cortarla entera? Se repite el corte por encima de lo ya hecho.")
+                                 .arg(k + 1),
+                             false))
+            return false;
+        redo = true;
+        v = all;
+        ids = sectionTrajectoryIds(v, k);
     }
+    if (redo)
+        appendConsole(QStringLiteral("** Sección %1: se incluye lo ya hecho (se vuelve a cortar).").arg(k + 1));
     // Placa → trabajo de esta colocación (giro + desplazamiento medidos)
     gcode::Affine2D af;
     const double c = std::cos(fit.t.angleRad), s = std::sin(fit.t.angleRad);
     af.a = c, af.b = -s, af.c = s, af.d = c, af.e = fit.t.tx, af.f = fit.t.ty;
     // Un archivo por programa y herramienta (entre uno y otro, cambio de herramienta con su cero Z),
     // en el orden elegido: primero los programas que no se mezclan, en todas las secciones
-    std::vector<calib::CutGroup> groups = calib::groupPieces(v.assignment, ids, k);
+    const auto kinds = calib::classifyPieces(v.assignment, v.programs, model_->material().thickness);
+    std::vector<calib::CutGroup> groups = calib::groupPieces(v.assignment, ids, k, kinds);
     {
         const auto noMix = noMixFlags();
         auto isNoMix = [&](int p) { return p >= 0 && p < static_cast<int>(noMix.size()) && noMix[static_cast<size_t>(p)]; };
@@ -1444,7 +1462,7 @@ bool CncPage::loadSectionJob(int k)
             }
         }
         groups = calib::orderGroups(std::move(groups), plan.programOrder == calib::SectionPlan::ProgramOrder::ContinueLastTool,
-                                    plan.lastCutProgram, plan.lastCutTool);
+                                    plan.lastCutTool);
     }
     std::vector<cam::GcodeFile> files;
     std::vector<calib::SectionProgram> progs;
@@ -1485,8 +1503,9 @@ bool CncPage::loadSectionJob(int k)
                   + " trozos";
         f.text = tr.text;
         f.side = src.side;
-        if (!files.empty()) {
+        if (!files.empty() && std::fabs(sectionFileGroups_.back().second - grp.tool) > 1e-6) {
             // Herramienta nueva: el diálogo de cambio no deja seguir sin fijar el cero Z con ella
+            // (con la misma herramienta se sigue sin pausa)
             f.toolChange = true;
             f.recalibrateZ = true;
             f.pauseTitle = "Cambio de herramienta";
@@ -1598,7 +1617,7 @@ bool CncPage::loadFiducialDrillJob()
     for (const auto &pc : machine.probes)
         if (pc.type == machine::ProbeType::Mechanical3D)
             p3 = &pc;
-    const double depth = calib::fiducialDrillDepth(m.thickness, p3 ? p3->tipDiameter / 2 : 1.0);
+    const double depth = calib::fiducialDrillDepth(m.thickness, p3 ? p3->tipDiameter / 2 : 1.0, calib_->wallContactDepth());
     const double safe = std::max(2.0, machine.safeZ);
     std::vector<geo::Point> centers;
     for (const auto &f : plan.fiducials)
@@ -1976,6 +1995,18 @@ void CncPage::continuePending()
         updateState();
     };
     cam::GcodeFile nf = sender_->file(next);
+    // Corte por secciones con la misma herramienta que el archivo anterior: se sigue sin pausa
+    if (sectionJob_ >= 0 && !nf.toolChange && !nf.recalibrateZ && !nf.sideChange) {
+        appendConsole(QStringLiteral("** Misma herramienta: sigue con %1 sin pausa.").arg(QString::fromStdString(nf.name)));
+        pendingFile_ = -1;
+        updating_ = true;
+        fileCombo_->setCurrentIndex(next);
+        updating_ = false;
+        sender_->startFile(next);
+        pushJobToView();
+        updateState();
+        return;
+    }
     // Doble cara: antes del primer archivo de la otra cara, volteo guiado y fiduciales
     if (!pendingFlipDone_ && (nf.sideChange || nf.side != sender_->file(next - 1).side)) {
         FlipDialog flip(model_, calib_, link_, machineFn_(), this, pendingFlipFresh_);

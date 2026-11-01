@@ -720,8 +720,11 @@ std::string programsKey(const std::vector<std::string> &texts)
     return b;
 }
 
-double fiducialDrillDepth(double thickness, double ballRadius)
+double fiducialDrillDepth(double thickness, double ballRadius, double contactDepth)
 {
+    if (contactDepth > 0)
+        // La punta baja h + r al medir: el agujero, 1 mm más (nunca más que atravesar la placa)
+        return std::min(thickness + 0.3, contactDepth + ballRadius + 1.0);
     double tip = -thickness / 2, rEff = ballRadius;
     wallProbeDepth(ballRadius, thickness, tip, rEff);
     return std::min(thickness + 0.3, -tip + ballRadius + 1.5);
@@ -867,58 +870,108 @@ DoneRemap remapDone(const SectionAssignment &oldA, const std::vector<const gcode
     return r;
 }
 
-std::vector<CutGroup> groupPieces(const SectionAssignment &a, const std::vector<int> &ids, int section)
+std::vector<OpKind> classifyPieces(const SectionAssignment &a, const std::vector<const gcode::Program *> &programs,
+                                   double thickness)
+{
+    std::vector<OpKind> k(a.pieces.size(), OpKind::Other);
+    for (size_t i = 0; i < a.pieces.size(); ++i) {
+        const auto g = pieceGeometry(a.pieces[i], programs);
+        double zmin = 0;
+        bool xyInside = false;   // algún avance en XY dentro del material
+        for (size_t j = 0; j < g.size(); ++j) {
+            zmin = std::min(zmin, g[j].z);
+            if (j > 0 && std::min(g[j].z, g[j - 1].z) < -0.01
+                && std::hypot(g[j].x - g[j - 1].x, g[j].y - g[j - 1].y) > 0.01)
+                xyInside = true;
+        }
+        if (thickness > 0 && zmin <= -(thickness - 0.1))
+            k[i] = OpKind::Through;
+        else if (!xyInside && zmin < -0.01)
+            k[i] = OpKind::Drill;
+    }
+    return k;
+}
+
+std::vector<CutGroup> groupPieces(const SectionAssignment &a, const std::vector<int> &ids, int section,
+                                  const std::vector<OpKind> &kinds)
 {
     std::vector<CutGroup> g;
     for (int id : ids) {
         if (id < 0 || id >= static_cast<int>(a.pieces.size()))
             continue;
         const Piece &pc = a.pieces[static_cast<size_t>(id)];
-        auto it = std::find_if(g.begin(), g.end(), [&](const CutGroup &c) {
-            return c.program == pc.program && std::fabs(c.tool - pc.toolDiameter) < 1e-6;
-        });
-        if (it == g.end()) {
-            g.push_back(CutGroup{section, pc.program, pc.toolDiameter, {}});
-            it = g.end() - 1;
-        }
-        it->pieces.push_back(id);
+        const OpKind kd = static_cast<size_t>(id) < kinds.size() ? kinds[static_cast<size_t>(id)] : OpKind::Other;
+        // Solo se une al anterior si es del mismo programa, herramienta y tipo (consecutivo)
+        if (g.empty() || g.back().program != pc.program || std::fabs(g.back().tool - pc.toolDiameter) > 1e-6 || g.back().kind != kd)
+            g.push_back(CutGroup{section, pc.program, pc.toolDiameter, kd, {}});
+        g.back().pieces.push_back(id);
     }
-    // Por programa; dentro de cada uno, por la primera aparición de la herramienta
-    std::stable_sort(g.begin(), g.end(), [](const CutGroup &x, const CutGroup &y) { return x.program < y.program; });
     return g;
 }
 
-std::vector<CutGroup> orderGroups(std::vector<CutGroup> groups, bool continueLast, int lastProgram, double lastTool)
+std::vector<CutGroup> orderGroups(std::vector<CutGroup> groups, bool automatic, double lastTool)
 {
-    if (!continueLast || lastProgram < 0 || groups.size() < 2)
+    if (!automatic || groups.size() < 2)
         return groups;
-    auto first = std::find_if(groups.begin(), groups.end(), [&](const CutGroup &c) {
-        return c.program == lastProgram && std::fabs(c.tool - lastTool) < 1e-6;
-    });
-    if (first == groups.end())
-        first = std::find_if(groups.begin(), groups.end(), [&](const CutGroup &c) { return std::fabs(c.tool - lastTool) < 1e-6; });
-    if (first != groups.end() && first != groups.begin()) {
-        CutGroup c = *first;
-        groups.erase(first);
-        groups.insert(groups.begin(), c);
+    // Una cadena por programa (su orden se respeta); se elige cada vez entre las cabezas
+    std::vector<int> programs;
+    for (const auto &g : groups)
+        if (std::find(programs.begin(), programs.end(), g.program) == programs.end())
+            programs.push_back(g.program);
+    std::vector<std::vector<CutGroup>> chains(programs.size());
+    for (auto &g : groups)
+        chains[static_cast<size_t>(std::find(programs.begin(), programs.end(), g.program) - programs.begin())].push_back(g);
+    std::vector<size_t> head(chains.size(), 0);
+    std::vector<CutGroup> out;
+    double cur = lastTool;
+    for (size_t n = 0; n < groups.size(); ++n) {
+        int best = -1;
+        for (size_t c = 0; c < chains.size(); ++c) {
+            if (head[c] >= chains[c].size())
+                continue;
+            const CutGroup &h = chains[c][head[c]];
+            if (best < 0) {
+                best = static_cast<int>(c);
+                continue;
+            }
+            const CutGroup &b = chains[static_cast<size_t>(best)][head[static_cast<size_t>(best)]];
+            const bool sameH = std::fabs(h.tool - cur) < 1e-6, sameB = std::fabs(b.tool - cur) < 1e-6;
+            if (h.kind < b.kind || (h.kind == b.kind && sameH && !sameB))
+                best = static_cast<int>(c);   // (a igualdad, el primero: orden de importación)
+        }
+        const size_t c = static_cast<size_t>(best);
+        out.push_back(chains[c][head[c]++]);
+        cur = out.back().tool;
     }
-    return groups;
+    return out;
+}
+
+int toolChanges(const std::vector<CutGroup> &order, double lastTool)
+{
+    int n = 0;
+    double cur = lastTool;
+    for (const auto &g : order) {
+        if (cur > 0 && std::fabs(g.tool - cur) > 1e-6)
+            ++n;
+        cur = g.tool;
+    }
+    return n;
 }
 
 std::vector<CutGroup> plannedCutOrder(const SectionAssignment &a, int sections, const std::vector<char> &noMix,
-                                      bool continueLast, int lastProgram, double lastTool,
-                                      const std::function<std::vector<int>(int)> &idsOf)
+                                      bool automatic, double lastTool, const std::function<std::vector<int>(int)> &idsOf,
+                                      const std::vector<OpKind> &kinds)
 {
     std::vector<CutGroup> out;
     auto isNoMix = [&](int p) { return p >= 0 && p < static_cast<int>(noMix.size()) && noMix[static_cast<size_t>(p)]; };
     for (int block = 0; block < 2; ++block)
         for (int k = 0; k < sections; ++k) {
             std::vector<CutGroup> mine;
-            for (auto &g : groupPieces(a, idsOf(k), k))
+            for (auto &g : groupPieces(a, idsOf(k), k, kinds))
                 if (isNoMix(g.program) == (block == 0))
                     mine.push_back(std::move(g));
-            for (auto &g : orderGroups(std::move(mine), continueLast, lastProgram, lastTool)) {
-                lastProgram = g.program, lastTool = g.tool;
+            for (auto &g : orderGroups(std::move(mine), automatic, lastTool)) {
+                lastTool = g.tool;
                 out.push_back(std::move(g));
             }
         }

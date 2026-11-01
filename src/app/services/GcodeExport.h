@@ -50,7 +50,7 @@ struct SectionsView {
     std::vector<std::vector<char>> moveState;
 };
 SectionsView sectionsView(const ProjectModel &model, const StandardJob &job, const machine::MachineProfile &machine,
-                          int selectedSection);
+                          int selectedSection, bool ignoreDone = false);
 /// Ids de los trozos que corta la sección `k`, en el orden de corte (los apartados por un
 /// fiducial, al final).
 std::vector<int> sectionTrajectoryIds(const SectionsView &v, int k);

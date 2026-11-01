@@ -4573,7 +4573,7 @@ TEST_CASE("0.11.5: fiduciales guiados (la máquina espera sobre el previsto y el
     auto *info = cal->findChild<QLabel *>("infoTaladrado");
     CHECK(info->text().contains("tiempo estimado"));
     CHECK_FALSE(info->text().contains("fina para la profundidad"));
-    dia->setValue(1.0);
+    dia->setValue(0.5);   // desde la v0.12.0 el agujero es de 3,2 mm: con 1 mm ya no es «fina» (L/D 3,2)
     CHECK(info->text().contains("fina para la profundidad"));
     dia->setValue(3.175);
     {
@@ -5491,7 +5491,7 @@ TEST_CASE("0.11.11: corte por secciones con dos programas (broca y fresa) en 3 s
     // Preparar: opción por defecto y el orden previsto (alternando: 3 cambios de herramienta en vez de 5)
     auto *order = w.sectionPanel()->findChild<QComboBox *>("ordenProgramas");
     REQUIRE(order);
-    CHECK(order->currentText() == "Continuar con la última herramienta");
+    CHECK(order->currentText().startsWith("Automático"));
     auto *cutOrder = w.sectionPanel()->findChild<QLabel *>("ordenCorte");
     REQUIRE(cutOrder);
     CHECK(cutOrder->text().contains("3 cambios de herramienta"));
@@ -5877,6 +5877,117 @@ TEST_CASE("0.11.13: corte largo con los 3 fiduciales en línea en la franja de c
     const auto original = cutSegments(job->job.files[0].text, 0, [](double x, double y, double &u, double &v) { u = x, v = y; });
     CHECK(covers(original, cut, 0.03));
     CHECK(covers(cut, original, 0.03));
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("0.12.0: secciones: taladros antes que el fresado, sin pausa con la misma herramienta y volver a cortar lo hecho")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 250;
+    mat.height = 150;
+    mat.thickness = 18;
+    m->setMaterial(mat);
+    auto write = [&](const QString &name, const std::string &g) {
+        QFile f(tmp.path() + "/" + name);
+        REQUIRE(f.open(QIODevice::WriteOnly));
+        f.write(g.c_str());
+        f.close();
+        return f.fileName();
+    };
+    // Como el del usuario: primero el fresado (T5 Ø3), después las perforaciones con picoteo (T33 Ø3,5),
+    // y otro fresado con la misma fresa
+    const std::string head = "G90 G94\nG17\nG21\nG28 G91 Z0\nG90\n";
+    std::string fres = "(T5 D=3 CR=0 - ZMIN=-1 - fresa con punta plana)\n" + head + "T5\nS5000 M3\nG0 X20 Y20\nZ15\nG0 Z5\n"
+                       "G1 Z-1 F300\nX80 F1000\nY60\nX20\nY20\nG0 Z5\nM5\nM30\n";
+    std::string perf = "(T33 D=3.5 CR=0 TAPER=118deg - ZMIN=-3 - taladrar)\n" + head + "T33\nS3000 M3\nG0 X40 Y100\nZ15\nG0 Z5\n";
+    for (double x : {40.0, 70.0, 100.0})
+        perf += "G0 X" + std::to_string(x) + " Y100\nG1 Z-1 F500\nG0 Z-0.5\nG1 Z-2 F500\nG0 Z-1.5\nG1 Z-3 F500\nG0 Z5\n";
+    perf += "M5\nM30\n";
+    std::string fres2 = "(T5 D=3 CR=0 - ZMIN=-1 - fresa con punta plana)\n" + head + "T5\nS5000 M3\nG0 X120 Y20\nZ15\nG0 Z5\n"
+                        "G1 Z-1 F300\nX180 F1000\nY60\nX120\nY20\nG0 Z5\nM5\nM30\n";
+    w.importGcode({write("fresado.nc", fres), write("perforaciones.nc", perf), write("fresado2.nc", fres2)});
+    REQUIRE(m->gcodePrograms().size() == 3);
+    w.sectionPanel()->setEnabledPlan(true);
+    {
+        auto p = m->sectionPlan();
+        p.sections.clear();
+        calib::Section s;
+        s.x0 = 0, s.y0 = -15, s.w = 250, s.h = 180;
+        p.sections.push_back(s);
+        p.fiducials = {{60.0, 130.0}, {150.0, 130.0}, {210.0, 90.0}};
+        p.fiducialsDrilled = true;
+        m->setSectionPlan(p);
+    }
+    QTest_wait([&] { return w.sectionsView() != nullptr; });
+    auto *order = w.sectionPanel()->findChild<QComboBox *>("ordenProgramas");
+    CHECK(order->currentText().startsWith("Automático"));
+    auto *cutOrder = w.sectionPanel()->findChild<QLabel *>("ordenCorte");
+    CHECK(cutOrder->text().contains("1 cambios de herramienta"));
+    CHECK(cutOrder->text().contains("1. Sección 1 · perforaciones.nc · Ø 3.500 mm · taladros"));
+    auto *cal = w.calibrationPage();
+    auto *cnc = w.cncPage();
+    w.showTab(MainWindow::TabCnc);
+    cal->selectProbe(1);
+    // Contacto en la pared a 1,2 mm y taladrado de los fiduciales a 1,2 + 1 + 1 = 3,2 mm
+    auto *contact = cal->findChild<QDoubleSpinBox *>("contactoPared");
+    REQUIRE(contact);
+    CHECK(contact->value() == doctest::Approx(1.2));
+    CHECK(cal->findChild<QLabel *>("infoTaladrado")->text().contains("Profundidad 3.20 mm"));
+    auto *speed = cnc->findChild<QComboBox *>("velocidadEnvio");
+    speed->setCurrentIndex(speed->findData(1000));
+    int changes = 0;
+    cnc->setToolChangeHandler([&](ToolChangeDialog &d) {
+        ++changes;
+        d.raiseToToolChange();
+        for (double step : {1.0, 0.1, 0.01}) {
+            d.setJogStep(step);
+            while (cnc->machineLink()->tipGap() > 0.1 + step)
+                d.jog(0, 0, -d.jogStep());
+        }
+        d.setZWithPaper();
+        return d.tryContinue();
+    });
+    REQUIRE(cal->measureSectionFiducials(0));
+    REQUIRE(cnc->loadSectionJob(0));
+    // Taladros primero; después los dos fresados seguidos (misma fresa: sin cambio ni Z0)
+    REQUIRE(cnc->sender()->fileCount() == 3);
+    CHECK(cnc->sender()->file(0).name.find("perforaciones") != std::string::npos);
+    CHECK(cnc->sender()->file(1).name.find("fresado") != std::string::npos);
+    CHECK(cnc->sender()->file(1).toolChange);
+    CHECK_FALSE(cnc->sender()->file(2).toolChange);
+    CHECK_FALSE(cnc->sender()->file(2).recalibrateZ);
+    REQUIRE(cnc->startJob());
+    REQUIRE(QTest_wait([&] { return cnc->sender()->state() == JobSender::State::Finished && !cnc->sender()->busy(); }, 60000));
+    CHECK(changes == 1);   // solo broca → fresa
+    CHECK(m->sectionPlan().sections[0].cut);
+    // Volver a mandarla: se avisa y se pregunta (por defecto no), nunca se bloquea sin preguntar
+    popup::lastMessages().clear();
+    CHECK_FALSE(cnc->loadSectionJob(0));
+    CHECK(popup::lastMessages().join("\n").contains("ya está cortada"));
+    CHECK(popup::lastMessages().join("\n").contains("¿Volver a cortarla entera?"));
+    // «Incluir lo ya hecho»: se carga entera
+    auto *redo = cal->findChild<QCheckBox *>("incluirHecho");
+    REQUIRE(redo);
+    redo->setChecked(true);
+    REQUIRE(cnc->loadSectionJob(0));
+    CHECK(cnc->sender()->fileCount() == 3);
+    redo->setChecked(false);
+    // El contacto se guarda con el proyecto
+    contact->setValue(1.5);
+    const QString path = tmp.path() + "/v0120.adza";
+    REQUIRE(saveProject(path, *m, "x"));
+    auto loaded = loadProject(path);
+    REQUIRE(loaded.ok);
+    CHECK(loaded.calibration.sections.wallContact == doctest::Approx(1.5));
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }

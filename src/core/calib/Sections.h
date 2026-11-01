@@ -162,7 +162,7 @@ struct FiducialDrillOptions {
 
 /// Profundidad de los fiduciales: la que necesita la bola de la sonda 3D para tocar la pared del
 /// agujero (como mucho, atravesar el material).
-double fiducialDrillDepth(double thickness, double ballRadius);
+double fiducialDrillDepth(double thickness, double ballRadius, double contactDepth = 0);
 
 /// Programa que taladra los fiduciales en `centers` (trabajo), con broca (una bajada) o con
 /// fresa: entrada desde el centro con rampa, hélice G2 (paso `helixPitch`) hasta la profundidad,
@@ -200,29 +200,43 @@ DoneRemap remapDone(const SectionAssignment &oldA, const std::vector<const gcode
                     const std::vector<char> &oldDone, const SectionAssignment &newA,
                     const std::vector<const gcode::Program *> &newPrograms, double tol = 0.01);
 
-/// Lo que corta una sección con un programa y una herramienta: un archivo del corte (entre uno y
-/// otro, cambio de herramienta con su cero Z).
+/// Tipo de una operación (para el orden): taladro (solo bajadas en Z), otra (vaciados,
+/// grabados, contornos que no atraviesan) o pasante (llega a menos de 0,1 mm del fondo de la
+/// placa: libera material, va al final).
+enum class OpKind : char { Drill = 0, Other = 1, Through = 2 };
+/// Tipo de cada trozo con su geometría (`thickness` = espesor de la placa).
+std::vector<OpKind> classifyPieces(const SectionAssignment &a, const std::vector<const gcode::Program *> &programs,
+                                   double thickness);
+
+/// Una operación de una sección: trozos consecutivos (en el orden del programa) del mismo
+/// programa, herramienta y tipo. Es un archivo del corte; entre dos de herramientas distintas,
+/// cambio de herramienta con su cero Z.
 struct CutGroup {
     int section = -1;
     int program = 0;
     double tool = 0;            ///< Ø de la herramienta
+    OpKind kind = OpKind::Other;
     std::vector<int> pieces;    ///< en el orden en que se cortan
 };
-/// Agrupa los trozos `ids` (de la sección `section`) por programa y herramienta, en el orden
-/// natural: por programa (el de importación) y, dentro de cada uno, por la primera aparición de
-/// cada herramienta. Dentro de un grupo se conserva el orden de `ids`.
-std::vector<CutGroup> groupPieces(const SectionAssignment &a, const std::vector<int> &ids, int section);
-/// Ordena los grupos de una sección: con `continueLast`, empieza con el del programa y la
-/// herramienta con que acabó lo último cortado (o, si no lo hay, el primero con esa herramienta);
-/// los demás, en el orden natural. Sin `continueLast` (o sin nada cortado), el orden natural.
-std::vector<CutGroup> orderGroups(std::vector<CutGroup> groups, bool continueLast, int lastProgram, double lastTool);
+/// Operaciones de la sección `section` con los trozos `ids` (en su orden): tramos CONSECUTIVOS del
+/// mismo programa, herramienta y tipo (nunca junta tramos separados por otra operación, que
+/// cambiaría el orden del programa). `kinds` vacío = todo «otra».
+std::vector<CutGroup> groupPieces(const SectionAssignment &a, const std::vector<int> &ids, int section,
+                                  const std::vector<OpKind> &kinds = {});
+/// Orden de las operaciones de una sección. `automatic` = false: tal cual (el de importación).
+/// Automático: dentro de cada programa se respeta su orden; entre programas, primero los taladros,
+/// después lo demás y lo pasante al final; a igualdad, la herramienta que ya está montada
+/// (`lastTool`) y después el orden de importación. Así se cambia de herramienta lo menos posible
+/// sin adelantar nunca un contorno pasante.
+std::vector<CutGroup> orderGroups(std::vector<CutGroup> groups, bool automatic, double lastTool);
+/// Cambios de herramienta de una secuencia (empezando con `lastTool` montada; 0 = ninguna).
+int toolChanges(const std::vector<CutGroup> &order, double lastTool = 0);
 /// Orden previsto de lo que falta, sección por sección en su orden: primero, en todas las
 /// secciones, los programas que no se mezclan (`noMix[p]`); después los demás. `idsOf(k)` = trozos
-/// por cortar de la sección k. Con `continueLast`, cada sección sigue con la herramienta con que
-/// acabó la anterior.
+/// por cortar de la sección k. Cada sección sigue con la herramienta con que acabó la anterior.
 std::vector<CutGroup> plannedCutOrder(const SectionAssignment &a, int sections, const std::vector<char> &noMix,
-                                      bool continueLast, int lastProgram, double lastTool,
-                                      const std::function<std::vector<int>(int)> &idsOf);
+                                      bool automatic, double lastTool, const std::function<std::vector<int>(int)> &idsOf,
+                                      const std::vector<OpKind> &kinds = {});
 
 /// Firma de los programas (para saber si `done` sigue valiendo).
 std::string programsKey(const std::vector<std::string> &texts);

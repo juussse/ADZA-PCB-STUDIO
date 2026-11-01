@@ -35,7 +35,7 @@ gcode::MotionLimits motionLimits(const machine::MachineProfile &m)
 }
 
 SectionsView sectionsView(const ProjectModel &model, const StandardJob &job, const machine::MachineProfile &machine,
-                          int selectedSection)
+                          int selectedSection, bool ignoreDone)
 {
     SectionsView v;
     const auto &plan = model.sectionPlan();
@@ -63,7 +63,12 @@ SectionsView sectionsView(const ProjectModel &model, const StandardJob &job, con
     // si no cambiaron
     v.assignment = calib::assignSections(plan, v.trajectories, v.programs);
     v.doneValid = plan.done.empty() || (plan.programKey == v.programKey && plan.done.size() == v.assignment.pieces.size());
-    if (!v.doneValid) {
+    if (ignoreDone && v.doneValid && !plan.done.empty()) {
+        // Volver a cortar lo ya hecho: el reparto como si no hubiera nada hecho
+        calib::SectionPlan effective = plan;
+        effective.done.clear();
+        v.assignment = calib::assignSections(effective, v.trajectories, v.programs);
+    } else if (!v.doneValid) {
         calib::SectionPlan effective = plan;
         effective.done.clear();
         v.assignment = calib::assignSections(effective, v.trajectories, v.programs);

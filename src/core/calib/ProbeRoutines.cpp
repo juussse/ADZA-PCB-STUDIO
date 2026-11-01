@@ -426,6 +426,14 @@ HoleRun probeHoleCenter(RoutineContext &ctx, const HoleParams &p)
         P.fail("La bola es demasiado grande para el espesor de la placa");
         return r;
     }
+    if (p.contactDepth > 0) {
+        // Poco por debajo de la superficie: la punta baja h + r (no hasta media placa)
+        const double want = -(std::clamp(p.contactDepth, 0.3, 20.0) + rb);
+        if (want > tip) {
+            tip = want;
+            rEff = rb;   // el centro de la bola queda bajo la superficie: toca en el ecuador
+        }
+    }
     const double tl = std::hypot(p.towardX, p.towardY);
     const double tx = tl > 1e-9 ? p.towardX / tl : 1, ty = tl > 1e-9 ? p.towardY / tl : 0;
 

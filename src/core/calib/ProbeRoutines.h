@@ -118,6 +118,10 @@ struct HoleParams {
     /// Dirección hacia el interior de la placa: allí se mide la superficie
     /// junto al agujero (vector unitario).
     double towardX = 1, towardY = 0;
+    /// Contacto con la pared: el centro de la bola tantos mm bajo la superficie medida (la bola
+    /// toca la pared en su ecuador). 0 = a media altura entre la superficie y el fondo de la placa
+    /// (lo de antes; el modo PCB). Corte por secciones: 1,2 mm.
+    double contactDepth = 0;
 };
 struct HoleRun : RoutineResult {
     double cx = 0, cy = 0;

@@ -323,6 +323,7 @@ QJsonObject sectionsToJson(const calib::SectionPlan &p)
                         }()},
                        {"fiducialsDrilled", p.fiducialsDrilled},
                        {"fiducialsDrilledNominal", p.fiducialsDrilledNominal},
+                       {"wallContact", p.wallContact},
                        {"programOrder", p.programOrder == calib::SectionPlan::ProgramOrder::ImportOrder ? QStringLiteral("importacion")
                                                                                                        : QStringLiteral("ultimaHerramienta")},
                        {"noMixPrograms", [&] {
@@ -394,6 +395,7 @@ calib::SectionPlan sectionsFromJson(const QJsonObject &o, double boardW, double 
     }
     p.fiducialsDrilled = o.value("fiducialsDrilled").toBool(false);
     p.fiducialsDrilledNominal = o.value("fiducialsDrilledNominal").toBool(false);
+    p.wallContact = std::clamp(o.value("wallContact").toDouble(1.2), 0.8, 5.0);
     p.programOrder = o.value("programOrder").toString() == QLatin1String("importacion") ? calib::SectionPlan::ProgramOrder::ImportOrder
                                                                                         : calib::SectionPlan::ProgramOrder::ContinueLastTool;
     for (const auto &v : o.value("noMixPrograms").toArray())

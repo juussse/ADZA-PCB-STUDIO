@@ -786,10 +786,12 @@ TEST_CASE("0.11.10: recargar un programa: lo hecho se empareja por geometría")
     }
 }
 
-TEST_CASE("0.11.11: orden de los grupos (programa + herramienta): seguir con la última y «No mezclar»")
+TEST_CASE("0.12.0: orden de las operaciones: consecutivas, taladros primero, lo pasante al final, menos cambios")
 {
+    using K = calib::OpKind;
     calib::SectionAssignment a;
-    auto add = [&](int program, double tool, int section) {
+    std::vector<K> kinds;
+    auto add = [&](int program, double tool, int section, K kind) {
         calib::Piece pc;
         pc.id = static_cast<int>(a.pieces.size());
         pc.program = program;
@@ -797,44 +799,150 @@ TEST_CASE("0.11.11: orden de los grupos (programa + herramienta): seguir con la 
         pc.section = section;
         a.pieces.push_back(pc);
         a.owner.push_back(section);
+        kinds.push_back(kind);
     };
-    // Tres secciones; programa 0 (broca Ø1) y programa 1 (fresa Ø3,175) en cada una
-    for (int k = 0; k < 3; ++k) {
-        add(1, 3.175, k);
-        add(0, 1.0, k);
-        add(1, 3.175, k);
-    }
     auto idsOf = [&](int k) {
         std::vector<int> ids;
         for (size_t i = 0; i < a.owner.size(); ++i)
             if (a.owner[i] == k)
                 ids.push_back(static_cast<int>(i));
+        std::stable_sort(ids.begin(), ids.end(), [&](int x, int y) { return a.pieces[static_cast<size_t>(x)].program < a.pieces[static_cast<size_t>(y)].program; });
         return ids;
     };
-    const auto g0 = calib::groupPieces(a, idsOf(0), 0);
-    REQUIRE(g0.size() == 2);
-    CHECK(g0[0].program == 0);   // orden natural: por programa
-    CHECK(g0[1].pieces == std::vector<int>{0, 2});
-    // Seguir con la última: alterna
-    const auto order = calib::plannedCutOrder(a, 3, {0, 0}, true, -1, 0, idsOf);
-    REQUIRE(order.size() == 6);
-    const std::vector<int> want = {0, 1, 1, 0, 0, 1};
-    for (size_t i = 0; i < 6; ++i)
-        CHECK(order[i].program == want[i]);
-    // Orden de importación: siempre 0, 1
-    const auto plain = calib::plannedCutOrder(a, 3, {0, 0}, false, -1, 0, idsOf);
-    for (size_t i = 0; i < 6; ++i)
-        CHECK(plain[i].program == static_cast<int>(i % 2));
-    // Lo último cortado fue la fresa: la primera sección empieza con ella
-    CHECK(calib::plannedCutOrder(a, 3, {0, 0}, true, 1, 3.175, idsOf)[0].program == 1);
-    // «No mezclar» la broca: todos los taladros primero, en las tres secciones
-    const auto nm = calib::plannedCutOrder(a, 3, {1, 0}, true, -1, 0, idsOf);
+    // 1) Un programa de Fusion: T1 vaciado → T2 taladros → T1 contorno pasante, en 3 secciones
+    for (int k = 0; k < 3; ++k) {
+        add(0, 3.0, k, K::Other);
+        add(0, 3.0, k, K::Other);
+        add(0, 1.0, k, K::Drill);
+        add(0, 3.0, k, K::Through);
+    }
+    {
+        const auto g = calib::groupPieces(a, idsOf(0), 0, kinds);
+        REQUIRE(g.size() == 3);   // antes (v0.11.11) se juntaba T1 vaciado + contorno: el contorno antes que los taladros
+        CHECK(g[0].kind == K::Other);
+        CHECK(g[0].pieces.size() == 2);
+        CHECK(g[1].kind == K::Drill);
+        CHECK(g[2].kind == K::Through);
+        const auto order = calib::plannedCutOrder(a, 3, {0}, true, 0, idsOf, kinds);
+        REQUIRE(order.size() == 9);
+        for (int k = 0; k < 3; ++k) {
+            CHECK(order[static_cast<size_t>(3 * k + 1)].kind == K::Drill);
+            CHECK(order[static_cast<size_t>(3 * k + 2)].kind == K::Through);   // siempre al final de la sección
+        }
+        // 2 cambios por sección; entre secciones ninguno (acaba y empieza con T1)
+        CHECK(calib::toolChanges(order) == 6);
+        MESSAGE("T1 vaciado → T2 taladros → T1 contorno en 3 secciones: " << calib::toolChanges(order) << " cambios");
+    }
+    // 2) Su proyecto: fresado (T5 Ø3), perforaciones (T33 Ø3,5), fresado en espejo, perforaciones en
+    //    espejo, en 2 secciones
+    a = {};
+    kinds.clear();
+    for (int k = 0; k < 2; ++k) {
+        add(0, 3.0, k, K::Other);
+        add(1, 3.5, k, K::Drill);
+        add(2, 3.0, k, K::Other);
+        add(3, 3.5, k, K::Drill);
+    }
+    {
+        const auto plain = calib::plannedCutOrder(a, 2, {}, false, 0, idsOf, kinds);   // tal cual (= v0.11.11 sin girar)
+        const auto autoOrder = calib::plannedCutOrder(a, 2, {}, true, 0, idsOf, kinds);
+        MESSAGE("Su proyecto: tal cual " << calib::toolChanges(plain) << " cambios, automático " << calib::toolChanges(autoOrder));
+        CHECK(calib::toolChanges(plain) == 7);
+        CHECK(calib::toolChanges(autoOrder) == 3);
+        // Cada sección: los taladros primero (los dos programas seguidos, sin cambio) y después el fresado
+        const std::vector<int> want = {1, 3, 0, 2, 1, 3, 0, 2};
+        REQUIRE(autoOrder.size() == want.size());
+        for (size_t i = 0; i < want.size(); ++i)
+            CHECK(autoOrder[i].program == want[i]);
+    }
+    // 3) Un contorno pasante en un programa anterior al de los taladros: los taladros van antes
+    a = {};
+    kinds.clear();
+    add(0, 3.0, 0, K::Through);
+    add(1, 1.0, 0, K::Drill);
+    {
+        const auto o = calib::orderGroups(calib::groupPieces(a, idsOf(0), 0, kinds), true, 0);
+        REQUIRE(o.size() == 2);
+        CHECK(o[0].kind == K::Drill);
+        CHECK(o[1].kind == K::Through);
+        // A igualdad de tipo, la herramienta montada
+        a = {};
+        kinds.clear();
+        add(0, 3.0, 0, K::Other);
+        add(1, 6.0, 0, K::Other);
+        CHECK(calib::orderGroups(calib::groupPieces(a, idsOf(0), 0, kinds), true, 6.0)[0].program == 1);
+        CHECK(calib::orderGroups(calib::groupPieces(a, idsOf(0), 0, kinds), true, 0)[0].program == 0);
+    }
+    // 4) «No mezclar» sigue: ese programa en todas las secciones antes que los demás
+    a = {};
+    kinds.clear();
+    for (int k = 0; k < 3; ++k) {
+        add(0, 3.0, k, K::Other);
+        add(1, 1.0, k, K::Drill);
+    }
+    const auto nm = calib::plannedCutOrder(a, 3, {0, 1}, true, 0, idsOf, kinds);
     REQUIRE(nm.size() == 6);
     for (size_t i = 0; i < 3; ++i) {
-        CHECK(nm[i].program == 0);
-        CHECK(nm[i].section == static_cast<int>(i));
-        CHECK(nm[i + 3].program == 1);
+        CHECK(nm[i].program == 1);
+        CHECK(nm[i + 3].program == 0);
     }
+}
+
+TEST_CASE("0.12.0: tipo de cada trozo por su geometría (taladro, otro, pasante)")
+{
+    const std::string g = "G21 G90\nS9000 M3\nG0 X10 Y10 Z5\nG1 Z-3 F200\nG0 Z5\n"     // taladro
+                          "G0 X30 Y10\nG1 Z-1 F200\nG1 X60 F600\nG0 Z5\n"              // ranura
+                          "G0 X10 Y40\nG1 Z-18.2 F200\nG1 X80 F600\nG0 Z5\nM5\nM30\n";   // pasante (18 mm)
+    const auto prog = gcode::parseProgram(g, {});
+    calib::SectionPlan plan;
+    plan.enabled = true;
+    calib::Section s;
+    s.x0 = 0, s.y0 = 0, s.w = 200, s.h = 100;
+    plan.sections = {s};
+    const std::vector<const gcode::Program *> ps = {&prog};
+    const auto asg = calib::assignSections(plan, calib::splitTrajectories(prog, 0, 0, {}), ps);
+    REQUIRE(asg.pieces.size() == 3);
+    const auto k = calib::classifyPieces(asg, ps, 18);
+    CHECK(k[0] == calib::OpKind::Drill);
+    CHECK(k[1] == calib::OpKind::Other);
+    CHECK(k[2] == calib::OpKind::Through);
+}
+
+TEST_CASE("0.12.0: medir la pared del fiducial poco por debajo de la superficie y taladrado poco profundo")
+{
+    CHECK(calib::fiducialDrillDepth(18, 1.0, 1.2) == doctest::Approx(3.2));
+    CHECK(calib::fiducialDrillDepth(18, 1.0) == doctest::Approx(12.0));   // lo de antes (modo PCB)
+    CHECK(calib::fiducialDrillDepth(2, 1.0, 1.2) == doctest::Approx(2.3));   // como mucho, atravesar
+    // Placa de 18 mm con un agujero de Ø6 taladrado 3,2 mm (en la simulación, pasante): la punta no baja
+    // más de h + r = 2,2 mm bajo la superficie
+    sim::VirtualWorld w;
+    w.width = 200, w.height = 150, w.thickness = 18;
+    w.cornerX = 10, w.cornerY = 10, w.angleDeg = 0.3, w.surfaceZ = -50;
+    w.holes.push_back({100, 75, 6.0});
+    sim::VirtualCnc m(w);
+    m.setWorkOffset(10, 10, -50);
+    m.setTool(sim::VirtualProbe::Ball3D, 1.0, 0.0);
+    double hx, hy;
+    m.boardToMachine(100, 75, hx, hy);
+    m.setMachinePosition(hx - 15, hy, -42);   // la sonda encima de la placa, al lado del agujero
+    calib::VirtualCncIO io(m);
+    calib::RoutineContext ctx;
+    ctx.io = &io;
+    ctx.probe = machine::default3DProbe();
+    ctx.boardThickness = 18;
+    calib::HoleParams hp;
+    hp.x = hx - 10 + 0.4, hp.y = hy - 10 - 0.3, hp.diameter = 6;
+    hp.towardX = -1, hp.towardY = 0;
+    hp.contactDepth = 1.2;
+    double minTip = 1e9;
+    ctx.command = [&](const std::string &, const std::string &, const std::string &, bool) { minTip = std::min(minTip, m.tipZ()); };
+    const auto r = calib::probeHoleCenter(ctx, hp);
+    REQUIRE(r.ok);
+    CHECK(std::hypot(r.cx - (hx - 10), r.cy - (hy - 10)) < 0.01);
+    CHECK(r.diameter == doctest::Approx(6.0).epsilon(0.01));
+    // La parte más baja de la bola llega a 2,2 mm bajo la superficie (no a 9,5)
+    CHECK(minTip > -50 - 2.2 - 0.05);
+    CHECK(minTip < -50 - 2.0);
 }
 
 TEST_CASE("0.11.13: fiduciales alineados: el plan los acepta, el ajuste rígido los mide y la regla es la separación")

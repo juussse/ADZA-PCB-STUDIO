@@ -416,6 +416,9 @@ struct SectionPlan {
     /// Se taladraron sin medir los bordes (1a), con la colocación nominal: la esquina inferior
     /// izquierda de la placa en X0 Y0 y sin giro. Quedan donde cayeron respecto a la placa real.
     bool fiducialsDrilledNominal = false;
+    /// Al medir los fiduciales, el centro de la bola baja tantos mm bajo la superficie para tocar la
+    /// pared (y el taladrado es de esto + el radio de la bola + 1 mm).
+    double wallContact = 1.2;
     /// Orden de los programas dentro de cada sección: seguir con la última herramienta (la sección
     /// empieza con el programa y la herramienta con que acabó la última cortada) o el de importación.
     enum class ProgramOrder { ContinueLastTool, ImportOrder };

@@ -149,10 +149,11 @@ SectionPanel::SectionPanel(ProjectModel *model, MachineFn machine, QWidget *pare
     auto *fo = new QFormLayout;
     order_ = new QComboBox;
     order_->setObjectName(QStringLiteral("ordenProgramas"));
-    order_->addItem(QStringLiteral("Continuar con la última herramienta"));
-    order_->addItem(QStringLiteral("Orden de importación"));
-    order_->setToolTip(QStringLiteral("Con varios programas o herramientas, cada sección empieza con la herramienta con que "
-                                      "acabó la última sección cortada (un cambio menos)."));
+    order_->addItem(QStringLiteral("Automático: taladros primero, lo pasante al final, menos cambios"));
+    order_->addItem(QStringLiteral("Tal cual: el orden de los programas y de cada uno"));
+    order_->setToolTip(QStringLiteral("Automático: dentro de cada programa se respeta su orden; entre programas, primero los "
+                                      "taladros, después lo demás y lo que atraviesa la placa al final; a igualdad, la "
+                                      "herramienta que ya está montada (menos cambios). Con la misma herramienta no hay pausa."));
     fo->addRow(QStringLiteral("Orden en cada sección:"), order_);
     bv->addLayout(fo);
     noMix_ = new QListWidget;
@@ -423,22 +424,25 @@ QString SectionPanel::cutOrderText() const
         noMix.push_back(std::find(p.noMixPrograms.begin(), p.noMixPrograms.end(), g.name.toStdString()) != p.noMixPrograms.end());
     const auto order = calib::plannedCutOrder(view_->assignment, static_cast<int>(p.sections.size()), noMix,
                                               p.programOrder == calib::SectionPlan::ProgramOrder::ContinueLastTool,
-                                              p.lastCutProgram, p.lastCutTool,
-                                              [this](int k) { return sectionTrajectoryIds(*view_, k); });
+                                              p.lastCutTool, [this](int k) { return sectionTrajectoryIds(*view_, k); },
+                                              calib::classifyPieces(view_->assignment, view_->programs, model_->material().thickness));
     if (order.empty())
         return QString();
     QStringList rows;
     int changes = 0;
     for (size_t i = 0; i < order.size(); ++i) {
         const auto &g = order[i];
-        if (i > 0 && (g.program != order[i - 1].program || std::fabs(g.tool - order[i - 1].tool) > 1e-6))
-            ++changes;
-        rows << QStringLiteral("%1. Sección %2 · %3 · Ø %4 mm · %5 trozos")
+        if (i > 0 && std::fabs(g.tool - order[i - 1].tool) > 1e-6)
+            ++changes;   // (otro programa con la misma herramienta: sin cambio)
+        rows << QStringLiteral("%1. Sección %2 · %3 · Ø %4 mm%6 · %5 trozos")
                     .arg(i + 1)
                     .arg(g.section + 1)
                     .arg(g.program < progs.size() ? progs[g.program].name : QStringLiteral("?"))
                     .arg(num(g.tool, 3))
-                    .arg(g.pieces.size());
+                    .arg(g.pieces.size())
+                    .arg(g.kind == calib::OpKind::Drill     ? QStringLiteral(" · taladros")
+                         : g.kind == calib::OpKind::Through ? QStringLiteral(" · pasante")
+                                                            : QString());
     }
     return QStringLiteral("<b>Orden de corte</b> (lo que falta, sección a sección; %1 cambios de herramienta):<br>%2")
         .arg(changes)

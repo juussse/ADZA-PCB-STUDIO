@@ -216,6 +216,10 @@ public:
     calib::FiducialDrillOptions drillOptions() const;
     /// «Taladrar sin medir bordes (suponer esquina en X0 Y0 y sin giro)» marcado.
     bool drillWithoutEdges() const;
+    /// «Incluir lo ya hecho (volver a cortar)» marcado.
+    bool includeDone() const;
+    /// Contacto en la pared de los fiduciales: centro de la bola tantos mm bajo la superficie.
+    double wallContactDepth() const;
     void setDrillWithoutEdges(bool on);
     /// El taladrado de los fiduciales terminó (centros en trabajo). Si fue con la colocación
     /// nominal, guía a medir los fiduciales de la sección 1 (y en la máquina simulada deja los
@@ -392,6 +396,8 @@ private:
     QPushButton *useEdges_ = nullptr, *reuseFit_ = nullptr;
     QPushButton *assignFit_ = nullptr, *undoAssign_ = nullptr;
     QCheckBox *drillNominal_ = nullptr;
+    QCheckBox *includeDone_ = nullptr;
+    QDoubleSpinBox *wallContact_ = nullptr;
     std::vector<geo::Point> simDrilled_;   ///< simulación: dónde quedaron los agujeros (placa)
     std::optional<calib::SectionPlan> assignUndo_;   ///< el plan antes de la última asignación
     /// La sección `k` ya tiene una alineación: pregunta antes de sustituirla (true = seguir).

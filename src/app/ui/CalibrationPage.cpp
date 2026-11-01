@@ -618,6 +618,24 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         secSearch_->setObjectName(QStringLiteral("radioBusquedaSecciones"));
         secSearch_->setToolTip(QStringLiteral("Si al bajar toca la superficie, busca el agujero en anillos hasta esta distancia."));
         rowS->addWidget(secSearch_);
+        rowS->addWidget(new QLabel(QStringLiteral("· tocar la pared a")));
+        wallContact_ = spin(0.8, 5, 1.2, 1);
+        wallContact_->setObjectName(QStringLiteral("contactoPared"));
+        wallContact_->setSuffix(QStringLiteral(" mm bajo la superficie"));
+        wallContact_->setToolTip(QStringLiteral(
+            "Al medir un fiducial, el centro de la bola baja tanto bajo la superficie para tocar la pared (la punta baja esto + el "
+            "radio de la bola). El taladrado de los fiduciales es de esto + el radio + 1 mm."));
+        connect(wallContact_, &QDoubleSpinBox::valueChanged, this, [this](double v) {
+            if (updating_)
+                return;
+            auto p = model_->sectionPlan();
+            if (std::fabs(p.wallContact - v) < 1e-9)
+                return;
+            p.wallContact = v;
+            model_->setSectionPlan(p);
+            updateDrillInfo();
+        });
+        rowS->addWidget(wallContact_);
         rowS->addStretch();
         v->addLayout(rowS);
         // Sin medir: la placa no se movió desde la última alineación
@@ -644,6 +662,10 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         connect(undoAssign_, &QPushButton::clicked, this, [this] { undoAssignMeasurement(); });
         v->addWidget(assignFit_);
         v->addWidget(undoAssign_);
+        includeDone_ = new QCheckBox(QStringLiteral("Incluir lo ya hecho (volver a cortar)"));
+        includeDone_->setObjectName(QStringLiteral("incluirHecho"));
+        includeDone_->setToolTip(QStringLiteral("Carga también los trozos que constan como cortados (p. ej. para repasar)."));
+        v->addWidget(includeDone_);
         auto *bCut = new QPushButton(QStringLiteral("2b. Cargar el corte de la sección"));
         bCut->setObjectName(QStringLiteral("cortarSeccion"));
         connect(bCut, &QPushButton::clicked, this, [this] { emit cutSectionRequested(sectionChoice()); });
@@ -3093,6 +3115,8 @@ void CalibrationPage::refreshSectionsTab()
                              : QString()));
     }
     secChoice_->setCurrentIndex(std::min(keep, secChoice_->count() - 1));
+    if (wallContact_)
+        wallContact_->setValue(plan.wallContact);
     if (fbFrom_) {
         fbFrom_->setValue(plan.firstBottom.from);
         fbTo_->setValue(plan.firstBottom.to);
@@ -3163,6 +3187,16 @@ void CalibrationPage::refreshSectionsTab()
                          .arg(QString::fromStdString(s.fitSource.empty() ? std::string("fiduciales") : s.fitSource))
                          .arg(num(calib::sectionEdgeError(s, plan.fiducials, std::max(calib::kFiducialSigma, s.fit.rms)), 3))
                      + elsewhere);
+}
+
+bool CalibrationPage::includeDone() const
+{
+    return includeDone_ && includeDone_->isChecked();
+}
+
+double CalibrationPage::wallContactDepth() const
+{
+    return wallContact_ ? wallContact_->value() : model_->sectionPlan().wallContact;
 }
 
 bool CalibrationPage::drillWithoutEdges() const
@@ -3393,6 +3427,7 @@ bool CalibrationPage::measureSectionFiducials(int k, int fromFiducial)
         hp.diameter = plan.fiducialDiameter;
         hp.searchRadius = searchR;
         hp.towardX = center.x - start.x, hp.towardY = center.y - start.y;
+        hp.contactDepth = wallContactDepth();
         const auto run = runWithProgress<calib::HoleRun>(
             this, QStringLiteral("Sección %1: fiducial %2 de 3").arg(k + 1).arg(i + 1), ctx,
             [&](calib::RoutineContext &c) { return calib::probeHoleCenter(c, hp); });
@@ -3421,6 +3456,7 @@ bool CalibrationPage::measureOneSectionFiducial(int k, size_t f, double x, doubl
     hp.x = x, hp.y = y;
     hp.diameter = plan.fiducialDiameter;
     hp.searchRadius = secSearch_ ? secSearch_->value() : 3.0;
+    hp.contactDepth = wallContactDepth();
     // Hacia el centro de la placa (la superficie se mide junto al agujero)
     const auto &fp = plan.fiducials[f];
     hp.towardX = model_->material().width / 2 - fp.x, hp.towardY = model_->material().height / 2 - fp.y;
@@ -3573,7 +3609,7 @@ void CalibrationPage::updateDrillInfo()
     for (const auto &pc : m.probes)
         if (pc.type == machine::ProbeType::Mechanical3D)
             p3 = &pc;
-    const double depth = calib::fiducialDrillDepth(model_->material().thickness, p3 ? p3->tipDiameter / 2 : 1.0);
+    const double depth = calib::fiducialDrillDepth(model_->material().thickness, p3 ? p3->tipDiameter / 2 : 1.0, wallContactDepth());
     std::vector<geo::Point> centers = plan.fiducials.empty() ? std::vector<geo::Point>{geo::Point(0.0, 0.0)} : plan.fiducials;
     Diagnostics d;
     const std::string g = calib::fiducialDrillProgram(centers, plan.fiducialDiameter, depth, std::max(2.0, m.safeZ), drillOptions(), d);
