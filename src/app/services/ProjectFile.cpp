@@ -334,6 +334,14 @@ QJsonObject sectionsToJson(const calib::SectionPlan &p)
                             return a;
                         }()},
                        {"lastCut", QJsonObject{{"program", p.lastCutProgram}, {"tool", p.lastCutTool}}},
+                       {"strategy", p.strategy == calib::SectionPlan::Strategy::ByOperation ? QStringLiteral("operacion")
+                                                                                               : QStringLiteral("seccion")},
+                       {"manualOrder", [&] {
+                            QJsonArray a;
+                            for (const auto &k : p.manualOrder)
+                                a.append(QString::fromStdString(k));
+                            return a;
+                        }()},
                        {"firstWco", QJsonObject{{"x", p.firstWcoX}, {"y", p.firstWcoY}, {"known", p.firstWcoKnown}}},
                        {"lastFit", fitToJson(p.lastFit)},
                        {"lastFitSource", QString::fromStdString(p.lastFitSource)},
@@ -402,6 +410,10 @@ calib::SectionPlan sectionsFromJson(const QJsonObject &o, double boardW, double 
                                                                                         : calib::SectionPlan::ProgramOrder::ContinueLastTool;
     for (const auto &v : o.value("noMixPrograms").toArray())
         p.noMixPrograms.push_back(v.toString().toStdString());
+    p.strategy = o.value("strategy").toString() == QLatin1String("operacion") ? calib::SectionPlan::Strategy::ByOperation
+                                                                               : calib::SectionPlan::Strategy::BySection;
+    for (const auto &v : o.value("manualOrder").toArray())
+        p.manualOrder.push_back(v.toString().toStdString());
     {
         const QJsonObject lc = o.value("lastCut").toObject();
         p.lastCutProgram = lc.value("program").toInt(-1);

@@ -16,6 +16,8 @@
 #include <QLocale>
 #include <QPushButton>
 #include <QTableWidget>
+#include <QTimer>
+#include <QTreeWidget>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -161,11 +163,72 @@ SectionPanel::SectionPanel(ProjectModel *model, MachineFn machine, QWidget *pare
     noMix_->setMaximumHeight(70);
     noMix_->setToolTip(QStringLiteral("Marcado: ese programa se corta entero en todas las secciones antes que los demás (p. ej. "
                                       "todos los taladros primero)."));
-    bv->addWidget(new QLabel(QStringLiteral("No mezclar (entero en todas las secciones antes que los demás):")));
-    bv->addWidget(noMix_);
+    // (lo de «No mezclar» de antes: sustituido por la estrategia; se conserva en proyectos viejos)
+    noMix_->hide();
+    strategy_ = new QComboBox;
+    strategy_->setObjectName(QStringLiteral("estrategiaCorte"));
+    strategy_->addItem(QStringLiteral("Por sección: todo lo de una sección y luego la siguiente"));
+    strategy_->addItem(QStringLiteral("Por operación: cada operación en todas las secciones antes de la siguiente"));
+    strategy_->setToolTip(QStringLiteral("Por sección: la placa se coloca una vez por sección (más cambios de herramienta). Por "
+                                         "operación: menos cambios de herramienta, pero la placa se coloca (y se miden los "
+                                         "fiduciales) una vez por operación y sección."));
+    fo->addRow(QStringLiteral("Estrategia:"), strategy_);
+    // El plan de corte: los pasos, reordenables (arrastrando o con las flechas)
+    planTree_ = new QTreeWidget;
+    planTree_->setObjectName(QStringLiteral("planCorte"));
+    planTree_->setHeaderLabels({QStringLiteral("#"), QStringLiteral("Sección"), QStringLiteral("Programa"), QStringLiteral("Herramienta"),
+                                QStringLiteral("Tipo"), QStringLiteral("Trozos"), QStringLiteral("Aviso")});
+    planTree_->setRootIsDecorated(false);
+    planTree_->setDragDropMode(QAbstractItemView::InternalMove);
+    planTree_->setSelectionMode(QAbstractItemView::SingleSelection);
+    planTree_->setMaximumHeight(170);
+    planTree_->setToolTip(QStringLiteral("El orden en que se corta lo que falta. Arrastre un paso (o use las flechas) para "
+                                         "cambiarlo; los avisos dicen si un orden es dudoso."));
+    bv->addWidget(new QLabel(QStringLiteral("Plan de corte (arrastre para reordenar):")));
+    bv->addWidget(planTree_);
+    auto *rpl = new QHBoxLayout;
+    stepUp_ = new QPushButton(QStringLiteral("↑"));
+    stepUp_->setObjectName(QStringLiteral("subirPaso"));
+    stepDown_ = new QPushButton(QStringLiteral("↓"));
+    stepDown_->setObjectName(QStringLiteral("bajarPaso"));
+    autoPlan_ = new QPushButton(QStringLiteral("Orden automático"));
+    autoPlan_->setObjectName(QStringLiteral("ordenAutomatico"));
+    rpl->addWidget(stepUp_);
+    rpl->addWidget(stepDown_);
+    rpl->addWidget(autoPlan_);
+    rpl->addStretch();
+    bv->addLayout(rpl);
     cutOrder_ = note();
     cutOrder_->setObjectName(QStringLiteral("ordenCorte"));
     bv->addWidget(cutOrder_);
+    connect(strategy_, &QComboBox::currentIndexChanged, this, [this](int i) {
+        if (loading_)
+            return;
+        auto p = model_->sectionPlan();
+        p.strategy = i == 1 ? calib::SectionPlan::Strategy::ByOperation : calib::SectionPlan::Strategy::BySection;
+        p.manualOrder.clear();   // otra estrategia: el orden a mano ya no corresponde
+        model_->setSectionPlan(p);
+    });
+    connect(stepUp_, &QPushButton::clicked, this, [this] { moveStep(planTree_->indexOfTopLevelItem(planTree_->currentItem()), -1); });
+    connect(stepDown_, &QPushButton::clicked, this, [this] { moveStep(planTree_->indexOfTopLevelItem(planTree_->currentItem()), 1); });
+    connect(autoPlan_, &QPushButton::clicked, this, [this] {
+        auto p = model_->sectionPlan();
+        if (p.manualOrder.empty())
+            return;
+        p.manualOrder.clear();
+        model_->setSectionPlan(p);
+    });
+    // Tras arrastrar: el orden de la lista
+    connect(planTree_->model(), &QAbstractItemModel::rowsInserted, this, [this] {
+        if (loading_)
+            return;
+        QTimer::singleShot(0, this, [this] {
+            std::vector<std::string> keys;
+            for (int i = 0; i < planTree_->topLevelItemCount(); ++i)
+                keys.push_back(planTree_->topLevelItem(i)->data(0, Qt::UserRole).toString().toStdString());
+            setManualOrder(keys);
+        });
+    });
     connect(order_, &QComboBox::currentIndexChanged, this, [this](int i) {
         if (loading_)
             return;
@@ -413,19 +476,58 @@ void SectionPanel::resetDone()
     model_->setSectionPlan(p);
 }
 
+std::vector<calib::PlanStep> SectionPanel::planSteps() const
+{
+    if (!view_)
+        return {};
+    const auto &p = model_->sectionPlan();
+    const auto &progs = model_->gcodePrograms();
+    std::vector<char> noMix;
+    std::vector<std::string> names;
+    for (const auto &g : progs) {
+        noMix.push_back(std::find(p.noMixPrograms.begin(), p.noMixPrograms.end(), g.name.toStdString()) != p.noMixPrograms.end());
+        names.push_back(g.name.toStdString());
+    }
+    return calib::cutPlanSteps(view_->assignment, static_cast<int>(p.sections.size()),
+                               p.strategy == calib::SectionPlan::Strategy::ByOperation, noMix,
+                               p.programOrder == calib::SectionPlan::ProgramOrder::ContinueLastTool, p.lastCutTool,
+                               [this](int k) { return sectionTrajectoryIds(*view_, k); },
+                               calib::classifyPieces(view_->assignment, view_->programs, model_->material().thickness), names,
+                               p.manualOrder);
+}
+
+void SectionPanel::setManualOrder(const std::vector<std::string> &keys)
+{
+    auto p = model_->sectionPlan();
+    if (p.manualOrder == keys)
+        return;
+    p.manualOrder = keys;
+    model_->setSectionPlan(p);
+}
+
+void SectionPanel::moveStep(int row, int delta)
+{
+    const auto steps = planSteps();
+    const int to = row + delta;
+    if (row < 0 || to < 0 || row >= static_cast<int>(steps.size()) || to >= static_cast<int>(steps.size()))
+        return;
+    std::vector<std::string> keys;
+    for (const auto &s : steps)
+        keys.push_back(s.key);
+    std::swap(keys[static_cast<size_t>(row)], keys[static_cast<size_t>(to)]);
+    setManualOrder(keys);
+    planTree_->setCurrentItem(planTree_->topLevelItem(to));
+}
+
 QString SectionPanel::cutOrderText() const
 {
     if (!view_)
         return QString();
-    const auto &p = model_->sectionPlan();
     const auto &progs = model_->gcodePrograms();
-    std::vector<char> noMix;
-    for (const auto &g : progs)
-        noMix.push_back(std::find(p.noMixPrograms.begin(), p.noMixPrograms.end(), g.name.toStdString()) != p.noMixPrograms.end());
-    const auto order = calib::plannedCutOrder(view_->assignment, static_cast<int>(p.sections.size()), noMix,
-                                              p.programOrder == calib::SectionPlan::ProgramOrder::ContinueLastTool,
-                                              p.lastCutTool, [this](int k) { return sectionTrajectoryIds(*view_, k); },
-                                              calib::classifyPieces(view_->assignment, view_->programs, model_->material().thickness));
+    const auto steps = planSteps();
+    std::vector<calib::CutGroup> order;
+    for (const auto &s : steps)
+        order.push_back(s.g);
     if (order.empty())
         return QString();
     QStringList rows;
@@ -444,9 +546,20 @@ QString SectionPanel::cutOrderText() const
                          : g.kind == calib::OpKind::Through ? QStringLiteral(" · pasante")
                                                             : QString());
     }
-    return QStringLiteral("<b>Orden de corte</b> (lo que falta, sección a sección; %1 cambios de herramienta):<br>%2")
+    QString issues;
+    for (const auto &s : steps)
+        if (!s.issue.empty())
+            issues += QStringLiteral("<br><span style='color:%1'>%2 Sección %3: %4</span>")
+                          .arg(s.critical ? QStringLiteral("#c0392b") : QStringLiteral("#b9770e"))
+                          .arg(s.critical ? QStringLiteral("Error:") : QStringLiteral("Aviso:"))
+                          .arg(s.g.section + 1)
+                          .arg(QString::fromStdString(s.issue).toHtmlEscaped());
+    return QStringLiteral("<b>Orden de corte</b> (lo que falta; %1 cambios de herramienta · %2 colocaciones de la placa%3):<br>%4%5")
         .arg(changes)
-        .arg(rows.join(QStringLiteral("<br>")));
+        .arg(calib::placementsOf(steps))
+        .arg(model_->sectionPlan().manualOrder.empty() ? QString() : QStringLiteral(" · orden a mano"))
+        .arg(rows.join(QStringLiteral("<br>")))
+        .arg(issues);
 }
 
 void SectionPanel::refresh()
@@ -531,7 +644,30 @@ void SectionPanel::refresh()
         noMix_->addItem(it);
         noMix.push_back(on);
     }
-    noMix_->setVisible(progs.size() > 1);
+    noMix_->setVisible(false);
+    strategy_->setCurrentIndex(p.strategy == calib::SectionPlan::Strategy::ByOperation ? 1 : 0);
+    planTree_->clear();
+    {
+        const auto steps = planSteps();
+        for (size_t i = 0; i < steps.size(); ++i) {
+            const auto &s = steps[i];
+            auto *it = new QTreeWidgetItem;
+            it->setData(0, Qt::UserRole, QString::fromStdString(s.key));
+            it->setText(0, QString::number(i + 1));
+            it->setText(1, QString::number(s.g.section + 1));
+            it->setText(2, s.g.program < progs.size() ? progs[s.g.program].name : QStringLiteral("?"));
+            it->setText(3, QStringLiteral("Ø %1").arg(num(s.g.tool, 3)));
+            it->setText(4, s.g.kind == calib::OpKind::Drill ? QStringLiteral("taladros")
+                           : s.g.kind == calib::OpKind::Through ? QStringLiteral("pasante")
+                                                                : QStringLiteral("fresado"));
+            it->setText(5, QString::number(s.g.pieces.size()));
+            it->setText(6, QString::fromStdString(s.issue));
+            if (!s.issue.empty())
+                it->setForeground(6, s.critical ? QColor(192, 57, 43) : QColor(185, 119, 14));
+            it->setFlags((it->flags() | Qt::ItemIsDragEnabled) & ~Qt::ItemIsDropEnabled);
+            planTree_->addTopLevelItem(it);
+        }
+    }
     cutOrder_->setText(cutOrderText());
     if (p.fiducials.size() == 3 && !p.sections.empty()) {
         const double e = calib::planEdgeError(p);

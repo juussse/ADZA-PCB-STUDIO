@@ -1009,3 +1009,79 @@ TEST_CASE("0.11.13: fiduciales alineados: el plan los acepta, el ajuste rígido 
     p.fiducials = {{270, 20}, {270, 22}, {270, 175}};
     CHECK(has(calib::checkSectionPlan(p, 540, 190, 300, 200), "se tocan o coinciden"));
 }
+
+TEST_CASE("0.12.4: plan de corte: estrategia, orden a mano, avisos, error crítico y colocaciones")
+{
+    using K = calib::OpKind;
+    calib::SectionAssignment a;
+    std::vector<K> kinds;
+    auto add = [&](int program, double tool, int section, K kind, bool hazard = false) {
+        calib::Piece pc;
+        pc.id = static_cast<int>(a.pieces.size());
+        pc.program = program;
+        pc.toolDiameter = tool;
+        pc.section = section;
+        pc.hazard = hazard;
+        a.pieces.push_back(pc);
+        a.owner.push_back(section);
+        kinds.push_back(kind);
+    };
+    auto idsOf = [&](int k) {
+        std::vector<int> ids;
+        for (size_t i = 0; i < a.owner.size(); ++i)
+            if (a.owner[i] == k)
+                ids.push_back(static_cast<int>(i));
+        return ids;
+    };
+    for (int k = 0; k < 3; ++k) {
+        add(0, 1.0, k, K::Drill);
+        add(1, 3.0, k, K::Other);
+        add(2, 3.0, k, K::Through);
+    }
+    const std::vector<std::string> names = {"taladros.nc", "fresado.nc", "contorno.nc"};
+    // Por sección: 3 colocaciones; por operación: 9 (una por operación y sección), menos cambios
+    const auto bySec = calib::cutPlanSteps(a, 3, false, {}, true, 0, idsOf, kinds, names, {});
+    const auto byOp = calib::cutPlanSteps(a, 3, true, {}, true, 0, idsOf, kinds, names, {});
+    REQUIRE(bySec.size() == 9);
+    REQUIRE(byOp.size() == 9);
+    CHECK(calib::placementsOf(bySec) == 3);
+    CHECK(calib::placementsOf(byOp) == 9);
+    auto changes = [](const std::vector<calib::PlanStep> &s) {
+        std::vector<calib::CutGroup> g;
+        for (const auto &x : s)
+            g.push_back(x.g);
+        return calib::toolChanges(g);
+    };
+    CHECK(changes(bySec) == 5);   // broca → fresa en cada sección, y fresa → broca entre secciones
+    CHECK(changes(byOp) == 1);
+    for (int i = 0; i < 3; ++i)
+        CHECK(byOp[static_cast<size_t>(i)].g.kind == K::Drill);
+    for (const auto &s : bySec)
+        CHECK(s.issue.empty());
+    // Claves estables
+    CHECK(bySec[0].key == "S0|taladros.nc|1.000|0|0");
+    // A mano: el contorno de la sección 1 antes que su fresado → aviso (no bloquea)
+    std::vector<std::string> keys;
+    for (const auto &s : bySec)
+        keys.push_back(s.key);
+    std::swap(keys[1], keys[2]);
+    const auto manual = calib::cutPlanSteps(a, 3, false, {}, true, 0, idsOf, kinds, names, keys);
+    CHECK(manual[1].g.kind == K::Through);
+    CHECK_FALSE(manual[1].issue.empty());
+    CHECK_FALSE(manual[1].critical);
+    // Lo que pasa por un fiducial antes de pasos de otras secciones: error crítico
+    add(1, 3.0, 2, K::Other, true);
+    keys.clear();
+    std::string hz;
+    for (const auto &s : calib::cutPlanSteps(a, 3, false, {}, true, 0, idsOf, kinds, names, {})) {
+        keys.push_back(s.key);
+        if (s.hazard)
+            hz = s.key;
+    }
+    REQUIRE_FALSE(hz.empty());
+    keys.erase(std::find(keys.begin(), keys.end(), hz));
+    keys.insert(keys.begin(), hz);   // el del fiducial, el primero
+    const auto bad = calib::cutPlanSteps(a, 3, false, {}, true, 0, idsOf, kinds, names, keys);
+    CHECK(bad[0].hazard);
+    CHECK(bad[0].critical);
+}

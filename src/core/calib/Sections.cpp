@@ -3,6 +3,7 @@
 #include "ProbeRoutines.h"
 
 #include <algorithm>
+#include <map>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -976,6 +977,117 @@ std::vector<CutGroup> plannedCutOrder(const SectionAssignment &a, int sections, 
             }
         }
     return out;
+}
+
+std::vector<PlanStep> cutPlanSteps(const SectionAssignment &a, int sections, bool byOperation, const std::vector<char> &noMix,
+                                   bool automatic, double lastTool, const std::function<std::vector<int>(int)> &idsOf,
+                                   const std::vector<OpKind> &kinds, const std::vector<std::string> &programNames,
+                                   const std::vector<std::string> &manualOrder)
+{
+    // Grupos de cada sección (en su orden natural) con su clave
+    auto keyOf = [&](const CutGroup &g, int ordinal) {
+        char b[64];
+        std::snprintf(b, sizeof b, "%.3f", g.tool);
+        const std::string name = g.program >= 0 && g.program < static_cast<int>(programNames.size())
+                                     ? programNames[static_cast<size_t>(g.program)]
+                                     : std::to_string(g.program);
+        return "S" + std::to_string(g.section) + "|" + name + "|" + b + "|" + std::to_string(static_cast<int>(g.kind)) + "|"
+               + std::to_string(ordinal);
+    };
+    std::vector<std::vector<CutGroup>> per(static_cast<size_t>(std::max(0, sections)));
+    std::vector<std::vector<std::string>> perKeys(per.size());
+    for (int k = 0; k < sections; ++k) {
+        per[static_cast<size_t>(k)] = groupPieces(a, idsOf(k), k, kinds);
+        std::map<std::string, int> count;
+        for (const auto &g : per[static_cast<size_t>(k)]) {
+            const std::string base = keyOf(g, 0);
+            perKeys[static_cast<size_t>(k)].push_back(keyOf(g, count[base]++));
+        }
+    }
+    auto keyFor = [&](const CutGroup &g) {
+        const auto &gs = per[static_cast<size_t>(g.section)];
+        for (size_t i = 0; i < gs.size(); ++i)
+            if (gs[i].pieces == g.pieces)
+                return perKeys[static_cast<size_t>(g.section)][i];
+        return std::string();
+    };
+    std::vector<CutGroup> order;
+    if (byOperation) {
+        // Cada operación en todas las secciones antes de la siguiente. Las operaciones salen de todo lo
+        // que falta junto (en el orden de los programas), así no dependen de qué sección va primero
+        std::vector<int> all;
+        for (int k = 0; k < sections; ++k) {
+            const auto ids = idsOf(k);
+            all.insert(all.end(), ids.begin(), ids.end());
+        }
+        std::sort(all.begin(), all.end());
+        const auto ops = orderGroups(groupPieces(a, all, -1, kinds), automatic, lastTool);
+        std::map<int, size_t> opOf;
+        for (size_t o = 0; o < ops.size(); ++o)
+            for (int id : ops[o].pieces)
+                opOf[id] = o;
+        for (size_t o = 0; o < ops.size(); ++o)
+            for (int k = 0; k < sections; ++k)
+                for (const auto &g : per[static_cast<size_t>(k)])
+                    if (!g.pieces.empty() && opOf[g.pieces.front()] == o)
+                        order.push_back(g);
+    } else {
+        order = plannedCutOrder(a, sections, noMix, automatic, lastTool, idsOf, kinds);
+    }
+    std::vector<PlanStep> steps;
+    for (const auto &g : order) {
+        PlanStep s;
+        s.g = g;
+        s.key = keyFor(g);
+        for (int id : g.pieces)
+            s.hazard = s.hazard || (id >= 0 && id < static_cast<int>(a.pieces.size()) && a.pieces[static_cast<size_t>(id)].hazard);
+        steps.push_back(std::move(s));
+    }
+    // Orden a mano
+    if (!manualOrder.empty()) {
+        std::vector<PlanStep> m, rest;
+        for (const auto &k : manualOrder)
+            for (auto &s : steps)
+                if (s.key == k && !s.key.empty()) {
+                    m.push_back(s);
+                    s.key.clear();   // (ya puesto)
+                }
+        for (auto &s : steps)
+            if (!s.key.empty())
+                rest.push_back(s);
+        // las claves borradas arriba: recuperarlas de m
+        steps = m;
+        steps.insert(steps.end(), rest.begin(), rest.end());
+    }
+    // Comprobaciones
+    for (size_t i = 0; i < steps.size(); ++i) {
+        auto &s = steps[i];
+        if (s.g.kind == OpKind::Through)
+            for (size_t j = i + 1; j < steps.size(); ++j)
+                if (steps[j].g.section == s.g.section && steps[j].g.kind != OpKind::Through) {
+                    s.issue = "Atraviesa la placa antes de otra operación de la misma sección (la pieza puede soltarse)";
+                    break;
+                }
+        if (s.hazard)
+            for (size_t j = i + 1; j < steps.size(); ++j)
+                if (steps[j].g.section != s.g.section) {
+                    s.issue = "Pasa por un fiducial y después aún hay que medir otra sección: tiene que ir al final";
+                    s.critical = true;
+                    break;
+                }
+    }
+    return steps;
+}
+
+int placementsOf(const std::vector<PlanStep> &steps)
+{
+    int n = 0, last = -1;
+    for (const auto &s : steps)
+        if (s.g.section != last) {
+            ++n;
+            last = s.g.section;
+        }
+    return n;
 }
 
 namespace {

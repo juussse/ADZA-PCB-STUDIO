@@ -5,6 +5,7 @@
 // (colocados con el cursor y arrastrables), y se ve qué corta cada sección.
 #pragma once
 
+#include "calib/Sections.h"
 #include "machine/MachineProfile.h"
 
 #include <QGroupBox>
@@ -17,6 +18,7 @@ class QDoubleSpinBox;
 class QLabel;
 class QComboBox;
 class QListWidget;
+class QTreeWidget;
 class QPushButton;
 class QTableWidget;
 
@@ -73,6 +75,13 @@ private:
     QComboBox *order_ = nullptr;
     QListWidget *noMix_ = nullptr;
     QLabel *cutOrder_ = nullptr;
+    QComboBox *strategy_ = nullptr;
+    QTreeWidget *planTree_ = nullptr;
+    QPushButton *stepUp_ = nullptr, *stepDown_ = nullptr, *autoPlan_ = nullptr;
+    /// Los pasos del plan de corte de lo que falta (con el orden a mano).
+    std::vector<calib::PlanStep> planSteps() const;
+    void setManualOrder(const std::vector<std::string> &keys);
+    void moveStep(int row, int delta);
     QLabel *precision_ = nullptr;   ///< separación de los fiduciales y error estimado en el extremo
     /// Orden previsto de lo que falta (sección · programa · herramienta).
     QString cutOrderText() const;

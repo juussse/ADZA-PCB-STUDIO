@@ -5597,24 +5597,26 @@ TEST_CASE("0.11.11: corte por secciones con dos programas (broca y fresa) en 3 s
         p.done.clear();
         p.programKey.clear();
         p.lastCutProgram = -1;
+        p.lastCutTool = 0;
         for (auto &s : p.sections)
             s.cut = false;
         m->setSectionPlan(p);
     }
-    auto *noMix = w.sectionPanel()->findChild<QListWidget *>("noMezclarProgramas");
-    REQUIRE(noMix);
-    REQUIRE(noMix->count() == 2);
-    noMix->item(0)->setCheckState(Qt::Checked);
-    CHECK(m->sectionPlan().noMixPrograms == std::vector<std::string>{"taladros.nc"});
+    // (desde la v0.12.4, «No mezclar» es la estrategia «Por operación»)
+    auto *strategy = w.sectionPanel()->findChild<QComboBox *>("estrategiaCorte");
+    REQUIRE(strategy);
+    strategy->setCurrentIndex(1);
+    CHECK(m->sectionPlan().strategy == calib::SectionPlan::Strategy::ByOperation);
     QTest_wait([&] { return w.sectionPanel()->findChild<QLabel *>("ordenCorte")->text().contains("3. Sección 3 · taladros.nc"); });
     CHECK(cutOrder->text().contains("1. Sección 1 · taladros.nc"));
     CHECK(cutOrder->text().contains("3. Sección 3 · taladros.nc"));
     CHECK(cutOrder->text().contains("4. Sección 1 · fresado.nc"));
     runSection(0, {"taladros"});
     // La fresa en la sección 1 antes de acabar los taladros de las otras: pide confirmación (por defecto, no)
-    popup::lastMessages().clear();
-    CHECK_FALSE(cnc->loadSectionJob(0));
-    CHECK(popup::lastMessages().join("\n").contains("No mezclar"));
+    // (desde la v0.12.4 se avisa en la consola y no se bloquea)
+    REQUIRE(cnc->loadSectionJob(0));
+    CHECK(cnc->sender()->file(0).name.find("fresado") != std::string::npos);
+    CHECK(cnc->findChild<QPlainTextEdit *>("consola")->toPlainText().contains("según el plan de corte, lo siguiente era la sección 2"));
     // La sección 2: solo los taladros
     REQUIRE(cal->measureSectionFiducials(1));
     REQUIRE(cnc->loadSectionJob(1));
@@ -6347,6 +6349,82 @@ TEST_CASE("0.12.3: desfase sonda↔fresa: se calibra solo con los fiduciales rec
     CHECK_FALSE(popup::lastMessages().join("\n").contains("Desfase medido"));
     CHECK(cal->probeOffset().isNull());
     sim->cnc().setProbeOffset(0, 0);
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("0.12.4: plan de corte en Preparar: tabla, flechas, orden automático, estrategia y el corte lo sigue")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 250;
+    mat.height = 150;
+    mat.thickness = 18;
+    m->setMaterial(mat);
+    auto write = [&](const QString &name, const std::string &g) {
+        QFile f(tmp.path() + "/" + name);
+        REQUIRE(f.open(QIODevice::WriteOnly));
+        f.write(g.c_str());
+        f.close();
+        return f.fileName();
+    };
+    const std::string fres = "(T5 D=3 CR=0 - ZMIN=-1 - fresa)\nG21 G90\nT5\nS5000 M3\nG0 X20 Y20\nG0 Z5\nG1 Z-1 F300\nX80 F1000\nG0 Z5\nM5\nM30\n";
+    const std::string perf = "(T33 D=3.5 CR=0 - ZMIN=-3 - taladrar)\nG21 G90\nT33\nS3000 M3\nG0 X40 Y100\nG0 Z5\nG1 Z-3 F500\nG0 Z5\nM5\nM30\n";
+    w.importGcode({write("fresado.nc", fres), write("perforaciones.nc", perf)});
+    w.sectionPanel()->setEnabledPlan(true);
+    {
+        auto p = m->sectionPlan();
+        p.sections.clear();
+        calib::Section s;
+        s.x0 = 0, s.y0 = -15, s.w = 250, s.h = 180;
+        p.sections.push_back(s);
+        p.fiducials = {{60.0, 130.0}, {150.0, 130.0}, {210.0, 90.0}};
+        p.fiducialsDrilled = true;
+        p.sections[0].fit.ok = true;
+        m->setSectionPlan(p);
+    }
+    QTest_wait([&] { return w.sectionsView() != nullptr; });
+    auto *panel = w.sectionPanel();
+    auto *tree = panel->findChild<QTreeWidget *>("planCorte");
+    REQUIRE(tree);
+    REQUIRE(tree->topLevelItemCount() == 2);
+    CHECK(tree->topLevelItem(0)->text(2) == "perforaciones.nc");   // automático: taladros primero
+    CHECK(tree->topLevelItem(0)->text(4) == "taladros");
+    auto *summary = panel->findChild<QLabel *>("ordenCorte");
+    CHECK(summary->text().contains("1 colocaciones de la placa"));
+    // ↓ sobre el primero: el fresado pasa delante (a mano)
+    tree->setCurrentItem(tree->topLevelItem(0));
+    panel->findChild<QPushButton *>("bajarPaso")->click();
+    CHECK_FALSE(m->sectionPlan().manualOrder.empty());
+    CHECK(tree->topLevelItem(0)->text(2) == "fresado.nc");
+    CHECK(summary->text().contains("orden a mano"));
+    // El corte sigue el plan
+    REQUIRE(w.cncPage()->loadSectionJob(0));
+    REQUIRE(w.cncPage()->sender()->fileCount() == 2);
+    CHECK(w.cncPage()->sender()->file(0).name.find("fresado") != std::string::npos);
+    // Se guarda con el proyecto
+    const QString path = tmp.path() + "/plan.adza";
+    REQUIRE(saveProject(path, *m, "x"));
+    auto loaded = loadProject(path);
+    REQUIRE(loaded.ok);
+    CHECK(loaded.calibration.sections.manualOrder == m->sectionPlan().manualOrder);
+    // «Orden automático» lo devuelve; otra estrategia también olvida el orden a mano
+    panel->findChild<QPushButton *>("ordenAutomatico")->click();
+    CHECK(m->sectionPlan().manualOrder.empty());
+    CHECK(tree->topLevelItem(0)->text(2) == "perforaciones.nc");
+    REQUIRE(w.cncPage()->loadSectionJob(0));
+    CHECK(w.cncPage()->sender()->file(0).name.find("perforaciones") != std::string::npos);
+    auto *strategy = panel->findChild<QComboBox *>("estrategiaCorte");
+    strategy->setCurrentIndex(1);
+    CHECK(m->sectionPlan().strategy == calib::SectionPlan::Strategy::ByOperation);
+    CHECK(loaded.calibration.sections.strategy == calib::SectionPlan::Strategy::BySection);
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }

@@ -429,6 +429,12 @@ struct SectionPlan {
     /// Programas (por nombre) que no se mezclan: se cortan enteros en todas las secciones antes que
     /// los demás (p. ej. todos los taladros primero).
     std::vector<std::string> noMixPrograms;
+    /// Estrategia del plan de corte: todo lo de una sección y luego la siguiente, o cada operación
+    /// en todas las secciones antes de la siguiente (menos cambios de herramienta, más colocaciones).
+    enum class Strategy { BySection, ByOperation };
+    Strategy strategy = Strategy::BySection;
+    /// Orden a mano de los pasos del plan (sus claves, ver cutPlanSteps); vacío = automático.
+    std::vector<std::string> manualOrder;
     /// Lo último que se cortó (programa y Ø de su herramienta; −1 = nada todavía).
     int lastCutProgram = -1;
     double lastCutTool = 0;

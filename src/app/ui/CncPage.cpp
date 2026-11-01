@@ -1436,36 +1436,57 @@ bool CncPage::loadSectionJob(int k)
     // Un archivo por programa y herramienta (entre uno y otro, cambio de herramienta con su cero Z),
     // en el orden elegido: primero los programas que no se mezclan, en todas las secciones
     const auto kinds = calib::classifyPieces(v.assignment, v.programs, model_->material().thickness);
-    std::vector<calib::CutGroup> groups = calib::groupPieces(v.assignment, ids, k, kinds);
+    // El plan de corte (estrategia, orden automático u orden a mano): de esta sección se corta su
+    // primer tramo seguido de pasos
+    std::vector<calib::CutGroup> groups;
     {
-        const auto noMix = noMixFlags();
-        auto isNoMix = [&](int p) { return p >= 0 && p < static_cast<int>(noMix.size()) && noMix[static_cast<size_t>(p)]; };
-        QStringList pendingIn;   // secciones con algo por cortar de los que no se mezclan
-        for (int s2 = 0; s2 < static_cast<int>(plan.sections.size()); ++s2)
-            for (int id : sectionTrajectoryIds(v, s2))
-                if (isNoMix(v.assignment.pieces[static_cast<size_t>(id)].program)) {
-                    pendingIn << QString::number(s2 + 1);
-                    break;
-                }
-        if (!pendingIn.isEmpty()) {
-            std::vector<calib::CutGroup> only;
-            for (const auto &g : groups)
-                if (isNoMix(g.program))
-                    only.push_back(g);
-            if (!only.empty()) {
-                groups = only;   // esta sección: solo los que no se mezclan
-            } else if (!popup::question(this, QStringLiteral("Cortar la sección %1").arg(k + 1),
-                                        QStringLiteral("Hay programas marcados «No mezclar» que todavía faltan en la(s) sección(es) "
-                                                       "%1: se cortan enteros antes que los demás.\n\n¿Cortar igualmente los "
-                                                       "demás programas en la sección %2?")
-                                            .arg(pendingIn.join(QStringLiteral(", ")))
-                                            .arg(k + 1),
-                                        false)) {
+        std::vector<std::string> names;
+        for (const auto &g : model_->gcodePrograms())
+            names.push_back(g.name.toStdString());
+        auto idsOf = [&](int s2) { return s2 == k ? ids : sectionTrajectoryIds(v, s2); };
+        const auto steps = calib::cutPlanSteps(v.assignment, static_cast<int>(plan.sections.size()),
+                                               plan.strategy == calib::SectionPlan::Strategy::ByOperation, noMixFlags(),
+                                               plan.programOrder == calib::SectionPlan::ProgramOrder::ContinueLastTool,
+                                               plan.lastCutTool, idsOf, kinds, names, plan.manualOrder);
+        for (const auto &st : steps) {
+            if (st.critical) {
+                popup::warning(this, QStringLiteral("Cortar la sección"),
+                               QStringLiteral("El plan de corte tiene un error: sección %1, «%2»: %3. Corríjalo en Preparar → Placa "
+                                              "por secciones → Plan de corte.")
+                                   .arg(st.g.section + 1)
+                                   .arg(st.g.program < model_->gcodePrograms().size() ? model_->gcodePrograms()[st.g.program].name
+                                                                                        : QString())
+                                   .arg(QString::fromStdString(st.issue)));
                 return false;
             }
+            if (!st.issue.empty() && st.g.section == k)
+                appendConsole(QStringLiteral("** Plan de corte: %1").arg(QString::fromStdString(st.issue)));
         }
-        groups = calib::orderGroups(std::move(groups), plan.programOrder == calib::SectionPlan::ProgramOrder::ContinueLastTool,
-                                    plan.lastCutTool);
+        if (!steps.empty() && steps.front().g.section != k && !redo) {
+            // Fuera del orden del plan: se avisa (no se bloquea; el operador elige la sección)
+            const auto &n = steps.front().g;
+            const QString name = n.program < model_->gcodePrograms().size() ? model_->gcodePrograms()[n.program].name : QString();
+            appendConsole(QStringLiteral("** Aviso: según el plan de corte, lo siguiente era la sección %1: «%2» (Ø %3 mm). Se "
+                                         "carga la sección %4.")
+                              .arg(n.section + 1)
+                              .arg(name)
+                              .arg(n.tool, 0, 'f', 3)
+                              .arg(k + 1));
+        }
+        bool started = false;
+        for (const auto &st : steps) {
+            if (st.g.section == k) {
+                groups.push_back(st.g);
+                started = true;
+            } else if (started) {
+                break;   // el resto de esta sección, después de pasos de otras (por operación)
+            }
+        }
+        if (groups.empty()) {
+            popup::info(this, QStringLiteral("Cortar la sección"),
+                        QStringLiteral("La sección %1 no tiene pasos en el plan de corte.").arg(k + 1));
+            return false;
+        }
     }
     std::vector<cam::GcodeFile> files;
     std::vector<calib::SectionProgram> progs;

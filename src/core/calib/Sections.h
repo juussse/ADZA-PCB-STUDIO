@@ -238,6 +238,27 @@ std::vector<CutGroup> plannedCutOrder(const SectionAssignment &a, int sections, 
                                       bool automatic, double lastTool, const std::function<std::vector<int>(int)> &idsOf,
                                       const std::vector<OpKind> &kinds = {});
 
+/// Un paso del plan de corte: una operación en una sección, con su clave estable (para el orden a
+/// mano) y, si lo hay, un aviso o un error crítico de su posición en el plan.
+struct PlanStep {
+    CutGroup g;
+    std::string key;            ///< «S<sección>|<programa>|<Ø>|<tipo>|<n.º>»
+    std::string issue;          ///< aviso (vacío = ninguno)
+    bool critical = false;      ///< el orden no se puede usar así
+    bool hazard = false;        ///< pasa por un fiducial
+};
+/// Plan de corte de lo que falta: el orden automático según la estrategia (`byOperation`: cada
+/// operación en todas las secciones antes de la siguiente; si no, sección a sección, con «No
+/// mezclar» de `noMix`), reordenado con `manualOrder` (claves; las que falten van al final en su
+/// orden automático) y comprobado: un pasante antes de otra operación de su sección = aviso; lo
+/// que pasa por un fiducial antes de pasos de otras secciones = error crítico.
+std::vector<PlanStep> cutPlanSteps(const SectionAssignment &a, int sections, bool byOperation, const std::vector<char> &noMix,
+                                   bool automatic, double lastTool, const std::function<std::vector<int>(int)> &idsOf,
+                                   const std::vector<OpKind> &kinds, const std::vector<std::string> &programNames,
+                                   const std::vector<std::string> &manualOrder);
+/// Veces que hay que colocar la placa siguiendo el plan (cambios de sección + 1).
+int placementsOf(const std::vector<PlanStep> &steps);
+
 /// Firma de los programas (para saber si `done` sigue valiendo).
 std::string programsKey(const std::vector<std::string> &texts);
 
