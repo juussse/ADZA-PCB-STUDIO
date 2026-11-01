@@ -801,6 +801,64 @@ DoneRemap remapDone(const SectionAssignment &oldA, const std::vector<const gcode
     return r;
 }
 
+std::vector<CutGroup> groupPieces(const SectionAssignment &a, const std::vector<int> &ids, int section)
+{
+    std::vector<CutGroup> g;
+    for (int id : ids) {
+        if (id < 0 || id >= static_cast<int>(a.pieces.size()))
+            continue;
+        const Piece &pc = a.pieces[static_cast<size_t>(id)];
+        auto it = std::find_if(g.begin(), g.end(), [&](const CutGroup &c) {
+            return c.program == pc.program && std::fabs(c.tool - pc.toolDiameter) < 1e-6;
+        });
+        if (it == g.end()) {
+            g.push_back(CutGroup{section, pc.program, pc.toolDiameter, {}});
+            it = g.end() - 1;
+        }
+        it->pieces.push_back(id);
+    }
+    // Por programa; dentro de cada uno, por la primera aparición de la herramienta
+    std::stable_sort(g.begin(), g.end(), [](const CutGroup &x, const CutGroup &y) { return x.program < y.program; });
+    return g;
+}
+
+std::vector<CutGroup> orderGroups(std::vector<CutGroup> groups, bool continueLast, int lastProgram, double lastTool)
+{
+    if (!continueLast || lastProgram < 0 || groups.size() < 2)
+        return groups;
+    auto first = std::find_if(groups.begin(), groups.end(), [&](const CutGroup &c) {
+        return c.program == lastProgram && std::fabs(c.tool - lastTool) < 1e-6;
+    });
+    if (first == groups.end())
+        first = std::find_if(groups.begin(), groups.end(), [&](const CutGroup &c) { return std::fabs(c.tool - lastTool) < 1e-6; });
+    if (first != groups.end() && first != groups.begin()) {
+        CutGroup c = *first;
+        groups.erase(first);
+        groups.insert(groups.begin(), c);
+    }
+    return groups;
+}
+
+std::vector<CutGroup> plannedCutOrder(const SectionAssignment &a, int sections, const std::vector<char> &noMix,
+                                      bool continueLast, int lastProgram, double lastTool,
+                                      const std::function<std::vector<int>(int)> &idsOf)
+{
+    std::vector<CutGroup> out;
+    auto isNoMix = [&](int p) { return p >= 0 && p < static_cast<int>(noMix.size()) && noMix[static_cast<size_t>(p)]; };
+    for (int block = 0; block < 2; ++block)
+        for (int k = 0; k < sections; ++k) {
+            std::vector<CutGroup> mine;
+            for (auto &g : groupPieces(a, idsOf(k), k))
+                if (isNoMix(g.program) == (block == 0))
+                    mine.push_back(std::move(g));
+            for (auto &g : orderGroups(std::move(mine), continueLast, lastProgram, lastTool)) {
+                lastProgram = g.program, lastTool = g.tool;
+                out.push_back(std::move(g));
+            }
+        }
+    return out;
+}
+
 namespace {
 /// Solo la alineación de una sección (no su rectángulo ni si está cortada).
 void copyAlignment(const Section &from, Section &to)

@@ -246,6 +246,11 @@ private:
     std::string sectionKey_;
     size_t sectionTrajectoryCount_ = 0;
     std::vector<char> sectionFileDone_;
+    std::vector<std::pair<int, double>> sectionFileGroups_;   ///< programa y Ø de cada archivo de la sección
+    /// Por programa (en el orden de la lista): marcado «No mezclar» en el plan.
+    std::vector<char> noMixFlags() const;
+    /// Recuerda lo último cortado (programa y herramienta del archivo `file`).
+    void noteLastCut(int file);
     /// Marca hechas las trayectorias del archivo `file`: todas (terminado) o las confirmadas por GRBL.
     void markSectionProgress(int file, bool finished);
 

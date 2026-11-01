@@ -782,3 +782,54 @@ TEST_CASE("0.11.10: recargar un programa: lo hecho se empareja por geometría")
         CHECK(calib::remapDone(A, pa, done, B, pb).done == done);
     }
 }
+
+TEST_CASE("0.11.11: orden de los grupos (programa + herramienta): seguir con la última y «No mezclar»")
+{
+    calib::SectionAssignment a;
+    auto add = [&](int program, double tool, int section) {
+        calib::Piece pc;
+        pc.id = static_cast<int>(a.pieces.size());
+        pc.program = program;
+        pc.toolDiameter = tool;
+        pc.section = section;
+        a.pieces.push_back(pc);
+        a.owner.push_back(section);
+    };
+    // Tres secciones; programa 0 (broca Ø1) y programa 1 (fresa Ø3,175) en cada una
+    for (int k = 0; k < 3; ++k) {
+        add(1, 3.175, k);
+        add(0, 1.0, k);
+        add(1, 3.175, k);
+    }
+    auto idsOf = [&](int k) {
+        std::vector<int> ids;
+        for (size_t i = 0; i < a.owner.size(); ++i)
+            if (a.owner[i] == k)
+                ids.push_back(static_cast<int>(i));
+        return ids;
+    };
+    const auto g0 = calib::groupPieces(a, idsOf(0), 0);
+    REQUIRE(g0.size() == 2);
+    CHECK(g0[0].program == 0);   // orden natural: por programa
+    CHECK(g0[1].pieces == std::vector<int>{0, 2});
+    // Seguir con la última: alterna
+    const auto order = calib::plannedCutOrder(a, 3, {0, 0}, true, -1, 0, idsOf);
+    REQUIRE(order.size() == 6);
+    const std::vector<int> want = {0, 1, 1, 0, 0, 1};
+    for (size_t i = 0; i < 6; ++i)
+        CHECK(order[i].program == want[i]);
+    // Orden de importación: siempre 0, 1
+    const auto plain = calib::plannedCutOrder(a, 3, {0, 0}, false, -1, 0, idsOf);
+    for (size_t i = 0; i < 6; ++i)
+        CHECK(plain[i].program == static_cast<int>(i % 2));
+    // Lo último cortado fue la fresa: la primera sección empieza con ella
+    CHECK(calib::plannedCutOrder(a, 3, {0, 0}, true, 1, 3.175, idsOf)[0].program == 1);
+    // «No mezclar» la broca: todos los taladros primero, en las tres secciones
+    const auto nm = calib::plannedCutOrder(a, 3, {1, 0}, true, -1, 0, idsOf);
+    REQUIRE(nm.size() == 6);
+    for (size_t i = 0; i < 3; ++i) {
+        CHECK(nm[i].program == 0);
+        CHECK(nm[i].section == static_cast<int>(i));
+        CHECK(nm[i + 3].program == 1);
+    }
+}

@@ -28,6 +28,7 @@
 #include "../geometry/Geometry.h"
 #include "Calibration.h"
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -181,6 +182,30 @@ struct DoneRemap {
 DoneRemap remapDone(const SectionAssignment &oldA, const std::vector<const gcode::Program *> &oldPrograms,
                     const std::vector<char> &oldDone, const SectionAssignment &newA,
                     const std::vector<const gcode::Program *> &newPrograms, double tol = 0.01);
+
+/// Lo que corta una sección con un programa y una herramienta: un archivo del corte (entre uno y
+/// otro, cambio de herramienta con su cero Z).
+struct CutGroup {
+    int section = -1;
+    int program = 0;
+    double tool = 0;            ///< Ø de la herramienta
+    std::vector<int> pieces;    ///< en el orden en que se cortan
+};
+/// Agrupa los trozos `ids` (de la sección `section`) por programa y herramienta, en el orden
+/// natural: por programa (el de importación) y, dentro de cada uno, por la primera aparición de
+/// cada herramienta. Dentro de un grupo se conserva el orden de `ids`.
+std::vector<CutGroup> groupPieces(const SectionAssignment &a, const std::vector<int> &ids, int section);
+/// Ordena los grupos de una sección: con `continueLast`, empieza con el del programa y la
+/// herramienta con que acabó lo último cortado (o, si no lo hay, el primero con esa herramienta);
+/// los demás, en el orden natural. Sin `continueLast` (o sin nada cortado), el orden natural.
+std::vector<CutGroup> orderGroups(std::vector<CutGroup> groups, bool continueLast, int lastProgram, double lastTool);
+/// Orden previsto de lo que falta, sección por sección en su orden: primero, en todas las
+/// secciones, los programas que no se mezclan (`noMix[p]`); después los demás. `idsOf(k)` = trozos
+/// por cortar de la sección k. Con `continueLast`, cada sección sigue con la herramienta con que
+/// acabó la anterior.
+std::vector<CutGroup> plannedCutOrder(const SectionAssignment &a, int sections, const std::vector<char> &noMix,
+                                      bool continueLast, int lastProgram, double lastTool,
+                                      const std::function<std::vector<int>(int)> &idsOf);
 
 /// Firma de los programas (para saber si `done` sigue valiendo).
 std::string programsKey(const std::vector<std::string> &texts);

@@ -1413,16 +1413,48 @@ bool CncPage::loadSectionJob(int k)
     gcode::Affine2D af;
     const double c = std::cos(fit.t.angleRad), s = std::sin(fit.t.angleRad);
     af.a = c, af.b = -s, af.c = s, af.d = c, af.e = fit.t.tx, af.f = fit.t.ty;
+    // Un archivo por programa y herramienta (entre uno y otro, cambio de herramienta con su cero Z),
+    // en el orden elegido: primero los programas que no se mezclan, en todas las secciones
+    std::vector<calib::CutGroup> groups = calib::groupPieces(v.assignment, ids, k);
+    {
+        const auto noMix = noMixFlags();
+        auto isNoMix = [&](int p) { return p >= 0 && p < static_cast<int>(noMix.size()) && noMix[static_cast<size_t>(p)]; };
+        QStringList pendingIn;   // secciones con algo por cortar de los que no se mezclan
+        for (int s2 = 0; s2 < static_cast<int>(plan.sections.size()); ++s2)
+            for (int id : sectionTrajectoryIds(v, s2))
+                if (isNoMix(v.assignment.pieces[static_cast<size_t>(id)].program)) {
+                    pendingIn << QString::number(s2 + 1);
+                    break;
+                }
+        if (!pendingIn.isEmpty()) {
+            std::vector<calib::CutGroup> only;
+            for (const auto &g : groups)
+                if (isNoMix(g.program))
+                    only.push_back(g);
+            if (!only.empty()) {
+                groups = only;   // esta sección: solo los que no se mezclan
+            } else if (!popup::question(this, QStringLiteral("Cortar la sección %1").arg(k + 1),
+                                        QStringLiteral("Hay programas marcados «No mezclar» que todavía faltan en la(s) sección(es) "
+                                                       "%1: se cortan enteros antes que los demás.\n\n¿Cortar igualmente los "
+                                                       "demás programas en la sección %2?")
+                                            .arg(pendingIn.join(QStringLiteral(", ")))
+                                            .arg(k + 1),
+                                        false)) {
+                return false;
+            }
+        }
+        groups = calib::orderGroups(std::move(groups), plan.programOrder == calib::SectionPlan::ProgramOrder::ContinueLastTool,
+                                    plan.lastCutProgram, plan.lastCutTool);
+    }
     std::vector<cam::GcodeFile> files;
     std::vector<calib::SectionProgram> progs;
     std::vector<std::vector<int>> maps;
-    for (size_t p = 0; p < job.programs.size(); ++p) {
-        std::vector<int> mine;
-        for (int id : ids)
-            if (v.assignment.pieces[static_cast<size_t>(id)].program == static_cast<int>(p))
-                mine.push_back(id);
-        if (mine.empty())
+    sectionFileGroups_.clear();
+    for (const auto &grp : groups) {
+        const size_t p = static_cast<size_t>(grp.program);
+        if (p >= job.programs.size() || !job.programs[p])
             continue;
+        const std::vector<int> &mine = grp.pieces;
         const auto sp = calib::sectionProgram(job.job.files[p].text, *job.programs[p], v.trajectories, v.assignment.pieces,
                                               mine, std::max(2.0, machine.safeZ));
         if (hasErrors(sp.diagnostics)) {
@@ -1437,15 +1469,32 @@ bool CncPage::loadSectionJob(int k)
         cam::GcodeFile f;
         const auto &src = job.job.files[p];
         f.name = "seccion" + std::to_string(k + 1) + "_" + src.name;
-        f.title = "Sección " + std::to_string(k + 1) + ": " + std::to_string(mine.size()) + " trozos";
-        f.text = tr.text;
+        // La herramienta de este grupo (la del programa con ese Ø)
         f.tool = src.tool;
-        f.hasTool = src.hasTool;
-        f.firstTool = src.firstTool;
+        for (const auto &tl : src.toolsByLine)
+            if (std::fabs(tl.second.diameter - grp.tool) < 1e-6) {
+                f.tool = tl.second;
+                break;
+            }
+        f.tool.diameter = grp.tool;
+        f.hasTool = true;
+        const std::string toolName = f.tool.name.empty() ? "fresa de Ø " + gcode::formatNumber(grp.tool, 3) + " mm"
+                                                         : f.tool.name + " (Ø " + gcode::formatNumber(grp.tool, 3) + " mm)";
+        f.firstTool = toolName;
+        f.title = "Sección " + std::to_string(k + 1) + ": " + src.name + " · " + toolName + " · " + std::to_string(mine.size())
+                  + " trozos";
+        f.text = tr.text;
         f.side = src.side;
-        f.toolChange = !files.empty();
+        if (!files.empty()) {
+            // Herramienta nueva: el diálogo de cambio no deja seguir sin fijar el cero Z con ella
+            f.toolChange = true;
+            f.recalibrateZ = true;
+            f.pauseTitle = "Cambio de herramienta";
+            f.beforeRunning = "Cambie a " + toolName + " (" + src.name + ") y fije el Z0 con ella";
+        }
         f.index = static_cast<int>(files.size());
         files.push_back(f);
+        sectionFileGroups_.push_back({grp.program, grp.tool});
         progs.push_back(sp);
         maps.push_back(tr.lineMap);
     }
@@ -1622,6 +1671,31 @@ bool CncPage::loadFiducialDrillJob()
     return true;
 }
 
+std::vector<char> CncPage::noMixFlags() const
+{
+    const auto &plan = model_->sectionPlan();
+    std::vector<char> f;
+    for (const auto &g : model_->gcodePrograms())
+        f.push_back(std::find(plan.noMixPrograms.begin(), plan.noMixPrograms.end(), g.name.toStdString())
+                    != plan.noMixPrograms.end());
+    return f;
+}
+
+void CncPage::noteLastCut(int file)
+{
+    if (file < 0 || file >= static_cast<int>(sectionFileGroups_.size()))
+        return;
+    // La herramienta montada es la de este archivo (aunque se interrumpa): la sección siguiente
+    // empieza con ella
+    auto plan = model_->sectionPlan();
+    const auto &g = sectionFileGroups_[static_cast<size_t>(file)];
+    if (plan.lastCutProgram == g.first && std::fabs(plan.lastCutTool - g.second) < 1e-9)
+        return;
+    plan.lastCutProgram = g.first;
+    plan.lastCutTool = g.second;
+    model_->setSectionPlan(plan);
+}
+
 void CncPage::markSectionProgress(int file, bool finished)
 {
     if (sectionJob_ == -2) {
@@ -1637,6 +1711,7 @@ void CncPage::markSectionProgress(int file, bool finished)
     }
     if (sectionJob_ < 0 || file < 0 || file >= static_cast<int>(sectionPrograms_.size()) || sectionFileDone_[static_cast<size_t>(file)])
         return;
+    noteLastCut(file);
     const auto &sp = sectionPrograms_[static_cast<size_t>(file)];
     std::vector<char> confirmed(sp.lineTrajectory.size(), 0);
     if (finished) {

@@ -416,6 +416,16 @@ struct SectionPlan {
     /// Se taladraron sin medir los bordes (1a), con la colocación nominal: la esquina inferior
     /// izquierda de la placa en X0 Y0 y sin giro. Quedan donde cayeron respecto a la placa real.
     bool fiducialsDrilledNominal = false;
+    /// Orden de los programas dentro de cada sección: seguir con la última herramienta (la sección
+    /// empieza con el programa y la herramienta con que acabó la última cortada) o el de importación.
+    enum class ProgramOrder { ContinueLastTool, ImportOrder };
+    ProgramOrder programOrder = ProgramOrder::ContinueLastTool;
+    /// Programas (por nombre) que no se mezclan: se cortan enteros en todas las secciones antes que
+    /// los demás (p. ej. todos los taladros primero).
+    std::vector<std::string> noMixPrograms;
+    /// Lo último que se cortó (programa y Ø de su herramienta; −1 = nada todavía).
+    int lastCutProgram = -1;
+    double lastCutTool = 0;
 };
 
 enum class AlignMethod { None, Fiducials, Edges };

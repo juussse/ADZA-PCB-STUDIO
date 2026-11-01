@@ -6,6 +6,7 @@
 #include "services/ProjectModel.h"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -141,6 +142,46 @@ SectionPanel::SectionPanel(ProjectModel *model, MachineFn machine, QWidget *pare
     notes_ = note();
     notes_->setObjectName(QStringLiteral("avisosSecciones"));
     bv->addWidget(notes_);
+    // Orden de los programas y herramientas
+    auto *fo = new QFormLayout;
+    order_ = new QComboBox;
+    order_->setObjectName(QStringLiteral("ordenProgramas"));
+    order_->addItem(QStringLiteral("Continuar con la última herramienta"));
+    order_->addItem(QStringLiteral("Orden de importación"));
+    order_->setToolTip(QStringLiteral("Con varios programas o herramientas, cada sección empieza con la herramienta con que "
+                                      "acabó la última sección cortada (un cambio menos)."));
+    fo->addRow(QStringLiteral("Orden en cada sección:"), order_);
+    bv->addLayout(fo);
+    noMix_ = new QListWidget;
+    noMix_->setObjectName(QStringLiteral("noMezclarProgramas"));
+    noMix_->setMaximumHeight(70);
+    noMix_->setToolTip(QStringLiteral("Marcado: ese programa se corta entero en todas las secciones antes que los demás (p. ej. "
+                                      "todos los taladros primero)."));
+    bv->addWidget(new QLabel(QStringLiteral("No mezclar (entero en todas las secciones antes que los demás):")));
+    bv->addWidget(noMix_);
+    cutOrder_ = note();
+    cutOrder_->setObjectName(QStringLiteral("ordenCorte"));
+    bv->addWidget(cutOrder_);
+    connect(order_, &QComboBox::currentIndexChanged, this, [this](int i) {
+        if (loading_)
+            return;
+        auto p = model_->sectionPlan();
+        p.programOrder = i == 1 ? calib::SectionPlan::ProgramOrder::ImportOrder : calib::SectionPlan::ProgramOrder::ContinueLastTool;
+        model_->setSectionPlan(p);
+    });
+    connect(noMix_, &QListWidget::itemChanged, this, [this](QListWidgetItem *it) {
+        if (loading_ || !it)
+            return;
+        auto p = model_->sectionPlan();
+        const std::string name = it->data(Qt::UserRole).toString().toStdString();
+        auto &v = p.noMixPrograms;
+        v.erase(std::remove(v.begin(), v.end(), name), v.end());
+        if (it->checkState() == Qt::Checked)
+            v.push_back(name);
+        model_->setSectionPlan(p);
+    });
+    connect(model_, &ProjectModel::gcodeChanged, this, &SectionPanel::refresh);
+
     reset_ = new QPushButton(QStringLiteral("Olvidar lo cortado"));
     reset_->setObjectName(QStringLiteral("olvidarHechas"));
     reset_->setToolTip(QStringLiteral("Vuelve a dar por hacer todas las trayectorias y secciones."));
@@ -362,6 +403,39 @@ void SectionPanel::resetDone()
     model_->setSectionPlan(p);
 }
 
+QString SectionPanel::cutOrderText() const
+{
+    if (!view_)
+        return QString();
+    const auto &p = model_->sectionPlan();
+    const auto &progs = model_->gcodePrograms();
+    std::vector<char> noMix;
+    for (const auto &g : progs)
+        noMix.push_back(std::find(p.noMixPrograms.begin(), p.noMixPrograms.end(), g.name.toStdString()) != p.noMixPrograms.end());
+    const auto order = calib::plannedCutOrder(view_->assignment, static_cast<int>(p.sections.size()), noMix,
+                                              p.programOrder == calib::SectionPlan::ProgramOrder::ContinueLastTool,
+                                              p.lastCutProgram, p.lastCutTool,
+                                              [this](int k) { return sectionTrajectoryIds(*view_, k); });
+    if (order.empty())
+        return QString();
+    QStringList rows;
+    int changes = 0;
+    for (size_t i = 0; i < order.size(); ++i) {
+        const auto &g = order[i];
+        if (i > 0 && (g.program != order[i - 1].program || std::fabs(g.tool - order[i - 1].tool) > 1e-6))
+            ++changes;
+        rows << QStringLiteral("%1. Sección %2 · %3 · Ø %4 mm · %5 trozos")
+                    .arg(i + 1)
+                    .arg(g.section + 1)
+                    .arg(g.program < progs.size() ? progs[g.program].name : QStringLiteral("?"))
+                    .arg(num(g.tool, 3))
+                    .arg(g.pieces.size());
+    }
+    return QStringLiteral("<b>Orden de corte</b> (lo que falta, sección a sección; %1 cambios de herramienta):<br>%2")
+        .arg(changes)
+        .arg(rows.join(QStringLiteral("<br>")));
+}
+
 void SectionPanel::refresh()
 {
     loading_ = true;
@@ -430,6 +504,22 @@ void SectionPanel::refresh()
         summary_->setText(QStringLiteral("Abra un programa G-code para ver qué corta cada sección."));
         notes_->clear();
     }
+    // Orden de los programas y lo que no se mezcla
+    order_->setCurrentIndex(p.programOrder == calib::SectionPlan::ProgramOrder::ImportOrder ? 1 : 0);
+    noMix_->clear();
+    std::vector<char> noMix;
+    const auto &progs = model_->gcodePrograms();
+    for (const auto &g : progs) {
+        const bool on = std::find(p.noMixPrograms.begin(), p.noMixPrograms.end(), g.name.toStdString()) != p.noMixPrograms.end();
+        auto *it = new QListWidgetItem(g.name);
+        it->setData(Qt::UserRole, g.name);
+        it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
+        it->setCheckState(on ? Qt::Checked : Qt::Unchecked);
+        noMix_->addItem(it);
+        noMix.push_back(on);
+    }
+    noMix_->setVisible(progs.size() > 1);
+    cutOrder_->setText(cutOrderText());
     loading_ = false;
 }
 

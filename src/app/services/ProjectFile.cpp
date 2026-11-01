@@ -323,6 +323,15 @@ QJsonObject sectionsToJson(const calib::SectionPlan &p)
                         }()},
                        {"fiducialsDrilled", p.fiducialsDrilled},
                        {"fiducialsDrilledNominal", p.fiducialsDrilledNominal},
+                       {"programOrder", p.programOrder == calib::SectionPlan::ProgramOrder::ImportOrder ? QStringLiteral("importacion")
+                                                                                                       : QStringLiteral("ultimaHerramienta")},
+                       {"noMixPrograms", [&] {
+                            QJsonArray a;
+                            for (const auto &n : p.noMixPrograms)
+                                a.append(QString::fromStdString(n));
+                            return a;
+                        }()},
+                       {"lastCut", QJsonObject{{"program", p.lastCutProgram}, {"tool", p.lastCutTool}}},
                        {"firstWco", QJsonObject{{"x", p.firstWcoX}, {"y", p.firstWcoY}, {"known", p.firstWcoKnown}}},
                        {"lastFit", fitToJson(p.lastFit)},
                        {"lastFitSource", QString::fromStdString(p.lastFitSource)},
@@ -385,6 +394,15 @@ calib::SectionPlan sectionsFromJson(const QJsonObject &o, double boardW, double 
     }
     p.fiducialsDrilled = o.value("fiducialsDrilled").toBool(false);
     p.fiducialsDrilledNominal = o.value("fiducialsDrilledNominal").toBool(false);
+    p.programOrder = o.value("programOrder").toString() == QLatin1String("importacion") ? calib::SectionPlan::ProgramOrder::ImportOrder
+                                                                                        : calib::SectionPlan::ProgramOrder::ContinueLastTool;
+    for (const auto &v : o.value("noMixPrograms").toArray())
+        p.noMixPrograms.push_back(v.toString().toStdString());
+    {
+        const QJsonObject lc = o.value("lastCut").toObject();
+        p.lastCutProgram = lc.value("program").toInt(-1);
+        p.lastCutTool = lc.value("tool").toDouble(0);
+    }
     {
         const QJsonObject fw = o.value("firstWco").toObject(), lw = o.value("lastWco").toObject();
         p.firstWcoX = fw.value("x").toDouble(), p.firstWcoY = fw.value("y").toDouble(), p.firstWcoKnown = fw.value("known").toBool();

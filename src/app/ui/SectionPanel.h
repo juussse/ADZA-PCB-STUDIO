@@ -15,6 +15,7 @@
 class QCheckBox;
 class QDoubleSpinBox;
 class QLabel;
+class QComboBox;
 class QListWidget;
 class QPushButton;
 class QTableWidget;
@@ -69,6 +70,11 @@ private:
     QTableWidget *fiducials_;
     QPushButton *place_, *suggest_, *add_, *remove_, *tile_, *reset_;
     QListWidget *list_;
+    QComboBox *order_ = nullptr;
+    QListWidget *noMix_ = nullptr;
+    QLabel *cutOrder_ = nullptr;
+    /// Orden previsto de lo que falta (sección · programa · herramienta).
+    QString cutOrderText() const;
     QLabel *travel_, *summary_, *notes_;
     QWidget *body_;
 };

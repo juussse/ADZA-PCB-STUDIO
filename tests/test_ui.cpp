@@ -61,6 +61,7 @@
 #include <QMouseEvent>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QStandardPaths>
@@ -5425,6 +5426,196 @@ TEST_CASE("0.11.10: «Recargar G-code»: idéntico, un tramo cambiado, una traye
     REQUIRE(w.reloadGcode(0, program("placa_grande2.nc", 0, false, true)));
     CHECK(w.lastReloadSummary().contains("Centro de lo que corta"));
     CHECK(m->jobTransform() == jt);
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("0.11.11: corte por secciones con dos programas (broca y fresa) en 3 secciones: orden, cambio con Z0, «No mezclar» e interrupción")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 450;
+    mat.height = 150;
+    mat.thickness = 18;
+    m->setMaterial(mat);
+    auto write = [&](const QString &name, const std::string &g) {
+        QFile f(tmp.path() + "/" + name);
+        REQUIRE(f.open(QIODevice::WriteOnly));
+        f.write(g.c_str());
+        f.close();
+        return f.fileName();
+    };
+    // «Taladros»: ranuras cortas con Ø 1; fresa: cuadrados con Ø 3,175
+    std::string drill = "(T2 D=1 flat end mill)\nG21 G90 G94\nS12000 M3\nG0 Z5\n", mill = "(T1 D=3.175 flat end mill)\nG21 G90 G94\nS12000 M3\nG0 Z5\n";
+    char b[200];
+    for (int i = 0; i < 9; ++i) {
+        const double x = 20 + i * 48;
+        std::snprintf(b, sizeof b, "G0 X%.3f Y60\nG1 Z-1 F300\nG1 X%.3f F600\nG0 Z5\n", x, x + 3);
+        drill += b;
+        std::snprintf(b, sizeof b, "G0 X%.3f Y20\nG1 Z-1 F300\nG1 X%.3f F900\nG1 Y%.3f\nG1 X%.3f\nG1 Y20\nG0 Z5\n", x, x + 20, 40.0, x);
+        mill += b;
+    }
+    drill += "M5\nM30\n";
+    mill += "M5\nM30\n";
+    w.importGcode({write("taladros.nc", drill), write("fresado.nc", mill)});
+    REQUIRE(m->gcodePrograms().size() == 2);
+    w.sectionPanel()->setEnabledPlan(true);
+    {
+        auto p = m->sectionPlan();
+        p.sections.clear();
+        for (double x0 : {0.0, 150.0, 300.0}) {
+            calib::Section s;
+            s.x0 = x0, s.y0 = -15, s.w = 160, s.h = 180;
+            p.sections.push_back(s);
+        }
+        p.fiducials = {{200.0, 95.0}, {250.0, 95.0}, {225.0, 135.0}};
+        p.fiducialsDrilled = true;
+        m->setSectionPlan(p);
+    }
+    QTest_wait([&] { return w.sectionsView() != nullptr; });
+    auto *cal = w.calibrationPage();
+    auto *cnc = w.cncPage();
+    w.showTab(MainWindow::TabCnc);
+    cal->selectProbe(1);
+    auto *speed = cnc->findChild<QComboBox *>("velocidadEnvio");
+    speed->setCurrentIndex(speed->findData(1000));
+    auto *sim = cal->simulatedMachine();
+    // Preparar: opción por defecto y el orden previsto (alternando: 3 cambios de herramienta en vez de 5)
+    auto *order = w.sectionPanel()->findChild<QComboBox *>("ordenProgramas");
+    REQUIRE(order);
+    CHECK(order->currentText() == "Continuar con la última herramienta");
+    auto *cutOrder = w.sectionPanel()->findChild<QLabel *>("ordenCorte");
+    REQUIRE(cutOrder);
+    CHECK(cutOrder->text().contains("3 cambios de herramienta"));
+    CHECK(cutOrder->text().contains("1. Sección 1 · taladros.nc · Ø 1"));
+    CHECK(cutOrder->text().contains("3. Sección 2 · fresado.nc"));
+    // En cada pausa entre archivos: Z0 con la herramienta nueva (obligatorio)
+    int changes = 0;
+    cnc->setToolChangeHandler([&](ToolChangeDialog &d) {
+        ++changes;
+        d.raiseToToolChange();
+        CHECK_FALSE(d.tryContinue());   // sin fijar el Z0 con la herramienta nueva no se sigue
+        // Madera: el Z0 con el papel (la punta rozándolo)
+        for (double step : {1.0, 0.1, 0.01}) {
+            d.setJogStep(step);
+            while (cnc->machineLink()->tipGap() > 0.1 + step)
+                d.jog(0, 0, -d.jogStep());
+        }
+        d.setZWithPaper();
+        return d.tryContinue();
+    });
+    std::vector<CutSeg> cutDrill, cutMill;
+    auto toBoard = [&](double x, double y, double &u, double &v) {
+        sim->cnc().machineToBoard(x + sim->cnc().wcoX(), y + sim->cnc().wcoY(), u, v);
+    };
+    auto collect = [&](int fromFile, int fromLine) {
+        for (int f = fromFile; f < cnc->sender()->fileCount(); ++f) {
+            const auto &file = cnc->sender()->file(f);
+            const auto c = cutSegments(file.text, f == fromFile ? fromLine : 0, toBoard);
+            auto &dst = file.name.find("taladros") != std::string::npos ? cutDrill : cutMill;
+            dst.insert(dst.end(), c.begin(), c.end());
+        }
+    };
+    auto runSection = [&](int k, std::vector<std::string> expect) {
+        REQUIRE(cal->measureSectionFiducials(k));
+        popup::lastMessages().clear();
+        const bool loaded = cnc->loadSectionJob(k);
+        if (!loaded)
+            MESSAGE("sección " << k + 1 << ": " << popup::lastMessages().join(" | ").toStdString());
+        REQUIRE(loaded);
+        REQUIRE(cnc->sender()->fileCount() == static_cast<int>(expect.size()));
+        for (size_t i = 0; i < expect.size(); ++i) {
+            CHECK(cnc->sender()->file(static_cast<int>(i)).name.find(expect[i]) != std::string::npos);
+            if (i > 0) {
+                CHECK(cnc->sender()->file(static_cast<int>(i)).recalibrateZ);
+                CHECK(cnc->sender()->file(static_cast<int>(i)).beforeRunning.find("y fije el Z0 con ella") != std::string::npos);
+            }
+        }
+        REQUIRE(cnc->startJob());
+        const bool ok = QTest_wait([&] { return cnc->sender()->state() == JobSender::State::Finished && !cnc->sender()->busy(); }, 60000);
+        if (!ok)
+            MESSAGE("estado " << static_cast<int>(cnc->sender()->state()) << " cambios " << changes << " consola: "
+                              << cnc->findChild<QPlainTextEdit *>("consola")->toPlainText().right(1500).toStdString());
+        REQUIRE(ok);
+        collect(0, 0);
+    };
+    // Sección 1: taladros y fresado; sección 2 empieza con la fresa (la última); la 3, con la broca
+    runSection(0, {"taladros", "fresado"});
+    CHECK(changes == 1);
+    CHECK(m->sectionPlan().lastCutProgram == 1);
+    // Sección 2: se interrumpe a mitad del primero (fresado) y se vuelve a cargar: sigue con la fresa
+    REQUIRE(cal->measureSectionFiducials(1));
+    REQUIRE(cnc->loadSectionJob(1));
+    CHECK(cnc->sender()->file(0).name.find("fresado") != std::string::npos);
+    speed->setCurrentIndex(speed->findData(5));
+    const int rows = static_cast<int>(cnc->sender()->rows().size());
+    REQUIRE(cnc->startJob());
+    REQUIRE(QTest_wait([&] { return cnc->sender()->sentRows() > rows / 4; }, 60000));
+    cnc->stopJob();
+    QTest_wait([&] { return !cnc->sender()->busy(); }, 10000);
+    int lastDone = 0;
+    for (const auto &r : cnc->sender()->rows())
+        if (r.state == SenderRow::Done)
+            lastDone = std::max(lastDone, r.line);
+    {
+        const auto part = cutSegments(cnc->sender()->file(0).text, lastDone, toBoard);
+        cutMill.insert(cutMill.end(), part.begin(), part.end());
+    }
+    speed->setCurrentIndex(speed->findData(1000));
+    CHECK(m->sectionPlan().lastCutProgram == 1);
+    REQUIRE(cnc->loadSectionJob(1));
+    REQUIRE(cnc->sender()->fileCount() == 2);
+    CHECK(cnc->sender()->file(0).name.find("fresado") != std::string::npos);
+    REQUIRE(cnc->startJob());
+    REQUIRE(QTest_wait([&] { return cnc->sender()->state() == JobSender::State::Finished && !cnc->sender()->busy(); }, 60000));
+    collect(0, 0);
+    CHECK(m->sectionPlan().lastCutProgram == 0);
+    runSection(2, {"taladros", "fresado"});
+    // La unión de lo cortado = cada programa original
+    const auto job = w.standardJob();
+    auto identity = [](double x, double y, double &u, double &v) { u = x, v = y; };
+    const auto origDrill = cutSegments(job->job.files[0].text, 0, identity), origMill = cutSegments(job->job.files[1].text, 0, identity);
+    CHECK(covers(origDrill, cutDrill, 0.02));
+    CHECK(covers(cutDrill, origDrill, 0.02));
+    CHECK(covers(origMill, cutMill, 0.02));
+    CHECK(covers(cutMill, origMill, 0.02));
+
+    // «No mezclar» la broca: todos los taladros primero, en las tres secciones
+    {
+        auto p = m->sectionPlan();
+        p.done.clear();
+        p.programKey.clear();
+        p.lastCutProgram = -1;
+        for (auto &s : p.sections)
+            s.cut = false;
+        m->setSectionPlan(p);
+    }
+    auto *noMix = w.sectionPanel()->findChild<QListWidget *>("noMezclarProgramas");
+    REQUIRE(noMix);
+    REQUIRE(noMix->count() == 2);
+    noMix->item(0)->setCheckState(Qt::Checked);
+    CHECK(m->sectionPlan().noMixPrograms == std::vector<std::string>{"taladros.nc"});
+    QTest_wait([&] { return w.sectionPanel()->findChild<QLabel *>("ordenCorte")->text().contains("3. Sección 3 · taladros.nc"); });
+    CHECK(cutOrder->text().contains("1. Sección 1 · taladros.nc"));
+    CHECK(cutOrder->text().contains("3. Sección 3 · taladros.nc"));
+    CHECK(cutOrder->text().contains("4. Sección 1 · fresado.nc"));
+    runSection(0, {"taladros"});
+    // La fresa en la sección 1 antes de acabar los taladros de las otras: pide confirmación (por defecto, no)
+    popup::lastMessages().clear();
+    CHECK_FALSE(cnc->loadSectionJob(0));
+    CHECK(popup::lastMessages().join("\n").contains("No mezclar"));
+    // La sección 2: solo los taladros
+    REQUIRE(cal->measureSectionFiducials(1));
+    REQUIRE(cnc->loadSectionJob(1));
+    CHECK(cnc->sender()->fileCount() == 1);
+    CHECK(cnc->sender()->file(0).name.find("taladros") != std::string::npos);
     m->setModified(false);
     popup::setAutomaticAnswers(false);
 }

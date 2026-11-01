@@ -3229,11 +3229,17 @@ void CalibrationPage::placeSimulatedSection(int k)
     // El cero de trabajo, de modo que la sección quepa en el recorrido (centrada)
     machine_ = machineFn_();
     double ox = 0, oy = 0, sw = std::min(m.width, machine_.travelX - 10), sh = std::min(m.height, machine_.travelY - 10);
+    // Lo que tiene que caber: la sección y los fiduciales (se miden desde ella), centrados
+    double bx = 0, by = 0;   // esquina de esa caja respecto a la de la sección
     if (k >= 0 && k < static_cast<int>(plan.sections.size())) {
         const auto &sec = plan.sections[static_cast<size_t>(k)];
         ox = sec.x0, oy = sec.y0, sw = sec.w, sh = sec.h;
+        double x0 = sec.x0, y0 = sec.y0, x1 = sec.x0 + sec.w, y1 = sec.y0 + sec.h;
+        for (const auto &f : plan.fiducials)
+            x0 = std::min(x0, f.x - 5), y0 = std::min(y0, f.y - 5), x1 = std::max(x1, f.x + 5), y1 = std::max(y1, f.y + 5);
+        bx = x0 - sec.x0, by = y0 - sec.y0, sw = x1 - x0, sh = y1 - y0;
     }
-    const double wx = std::max(2.0, (machine_.travelX - sw) / 2), wy = std::max(2.0, (machine_.travelY - sh) / 2);
+    const double wx = std::max(2.0, (machine_.travelX - sw) / 2) - bx, wy = std::max(2.0, (machine_.travelY - sh) / 2) - by;
     const double wz = -50 + 0.04 + simZeroError_;
     const double angle = k < 0 ? 0.5 : 0.3 - 0.15 * k;
     const double ex = k < 0 ? 0.6 : 0.7 - 0.3 * k, ey = k < 0 ? -0.45 : -0.5 + 0.25 * k;
