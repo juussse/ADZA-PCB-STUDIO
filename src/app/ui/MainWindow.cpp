@@ -34,6 +34,9 @@
 #include "kit/CommandRegistry.h"
 #include "kit/Ribbon.h"
 #include "kit/ViewBar.h"
+#include "HomePage.h"
+#include "kit/ShortcutsDialog.h"
+#include "services/RecentProjects.h"
 
 #include <QAction>
 #include <QActionGroup>
@@ -264,7 +267,25 @@ MainWindow::MainWindow(QWidget *parent)
     cl->setSpacing(0);
     cl->addWidget(buildTopBar());
     cl->addWidget(pages_, 1);
-    setCentralWidget(central);
+    // Raíz: página de inicio (proyectos recientes y creación rápida) o espacio de trabajo
+    home_ = new HomePage;
+    rootStack_ = new QStackedWidget;
+    rootStack_->addWidget(home_);
+    rootStack_->addWidget(central);
+    rootStack_->setCurrentWidget(central);
+    setCentralWidget(rootStack_);
+    connect(home_, &HomePage::createRequested, this, &MainWindow::createFromHome);
+    connect(home_, &HomePage::openRequested, this, [this](const QString &path) {
+        if (maybeSave() && openProject(path))
+            showWork();
+    });
+    connect(home_, &HomePage::browseRequested, this, [this] {
+        chooseOpenProject();
+        if (!model_->filePath().isEmpty())
+            showWork();
+    });
+    connect(home_, &HomePage::toolsRequested, this, [this] { openToolLibrary(); });
+    connect(home_, &HomePage::machinesRequested, this, [this] { openMachineDialog(); });
     // Registro de uso: la página actual acompaña a cada evento
     auto notePage = [this](int i) {
         if (i >= 0 && i < tabButtons_.size())
@@ -465,7 +486,7 @@ QWidget *MainWindow::buildTopBar()
 void MainWindow::fillRibbon()
 {
     auto *c = commands_;
-    for (const char *id : {"proyecto.guardar", "edicion.deshacer", "edicion.rehacer"}) {
+    for (const char *id : {"aplicacion.inicio", "proyecto.guardar", "edicion.deshacer", "edicion.rehacer"}) {
         auto *b = new QToolButton;
         b->setObjectName(QStringLiteral("rapido_") + QLatin1String(id));
         b->setProperty("accesoRapido", true);
@@ -944,6 +965,9 @@ void MainWindow::registerCommands()
            [this] { model_->clear(); });
     c->add({QStringLiteral("aplicacion.salir"), QStringLiteral("Salir"), QString(), K(K::Quit), g, QStringLiteral("PROYECTO")},
            [this] { close(); });
+    c->add({QStringLiteral("aplicacion.inicio"), QStringLiteral("Inicio"), QStringLiteral("home"), K(Qt::ALT | Qt::Key_Home), g,
+            QStringLiteral("PROYECTO"), QStringLiteral("Proyectos recientes y creación rápida")},
+           [this] { isHomeVisible() ? showWork() : showHome(); });
     // Edición (Ctrl+Z en un campo de texto con el foco deshace lo escrito en ese campo: Qt le da prioridad)
     actUndo_ = c->add({QStringLiteral("edicion.deshacer"), QStringLiteral("Deshacer"), QStringLiteral("prev"), K(K::Undo), g, QStringLiteral("EDICION")},
                       [this] { history_->undo(); });
@@ -1035,6 +1059,9 @@ void MainWindow::registerCommands()
     c->add({QStringLiteral("ayuda.exportarReporteUso"), QStringLiteral("Exportar reporte de uso"), QStringLiteral("export"), K(), g,
             QStringLiteral("AYUDA")},
            [this] { exportUsageReport(); });
+    c->add({QStringLiteral("ayuda.atajos"), QStringLiteral("Atajos de teclado"), QStringLiteral("bolt"), K(Qt::CTRL | Qt::SHIFT | Qt::Key_K), g,
+            QStringLiteral("AYUDA"), QStringLiteral("Ver y cambiar los atajos de todos los comandos")},
+           [this] { openShortcutsDialog(); });
     // Modo de trabajo (selector a la izquierda de las pestañas) y nivel de detalle
     auto *modeGroup = new QActionGroup(this);
     for (auto [id, name, mode, tip] :
@@ -1082,6 +1109,7 @@ void MainWindow::buildMenus()
     mFile->addSeparator();
     mFile->addAction(c->action(QStringLiteral("archivos.quitarCapas")));
     mFile->addSeparator();
+    mFile->addAction(c->action(QStringLiteral("aplicacion.inicio")));
     mFile->addAction(c->action(QStringLiteral("aplicacion.salir")));
 
     auto *mEdit = menuBar()->addMenu(QStringLiteral("&Edición"));
@@ -1149,6 +1177,7 @@ void MainWindow::buildMenus()
 
     auto *mHelp = menuBar()->addMenu(QStringLiteral("A&yuda"));
     // Registro de uso (monitoreo del flujo de trabajo, solo en este equipo)
+    mHelp->addAction(c->action(QStringLiteral("ayuda.atajos")));
     auto *mUsage = mHelp->addMenu(QStringLiteral("Registro de uso"));
     mUsage->setObjectName(QStringLiteral("menuRegistroUso"));
     auto *actUsage = mUsage->addAction(QStringLiteral("Registrar el uso"));
@@ -1977,6 +2006,62 @@ bool MainWindow::maybeSave()
     return true;
 }
 
+void MainWindow::openShortcutsDialog()
+{
+    ShortcutsDialog dlg(commands_, this);
+    if (popup::automaticAnswers())
+        return;   // pruebas: sin bucle modal
+    dlg.exec();
+}
+
+void MainWindow::showHome()
+{
+    if (!rootStack_ || rootStack_->currentWidget() == home_)
+        return;
+    usage(QStringLiteral("operacion"), {{QStringLiteral("nombre"), QStringLiteral("inicio")}});
+    UsageLog::instance().setPage(QStringLiteral("Inicio"));
+    home_->refresh();
+    rootStack_->setCurrentWidget(home_);
+    statusBar()->hide();
+}
+
+void MainWindow::showWork()
+{
+    if (!rootStack_ || rootStack_->currentWidget() != home_)
+        return;
+    rootStack_->setCurrentIndex(1);
+    statusBar()->show();
+    if (pages_->currentIndex() >= 0 && pages_->currentIndex() < tabButtons_.size())
+        UsageLog::instance().setPage(tabButtons_[pages_->currentIndex()]->text());
+}
+
+bool MainWindow::isHomeVisible() const
+{
+    return rootStack_ && rootStack_->currentWidget() == home_;
+}
+
+void MainWindow::createFromHome(const QString &kind)
+{
+    usage(QStringLiteral("operacion"), {{QStringLiteral("nombre"), QStringLiteral("crear_desde_inicio")}, {QStringLiteral("tipo"), kind}});
+    if (kind == QLatin1String("gcode")) {
+        setWorkMode(board::WorkMode::Standard, false);
+    } else if (model_->isStandardMode()) {
+        setWorkMode(board::WorkMode::Pcb, false);
+    }
+    const QString path = model_->filePath();
+    newProject();
+    if (model_->count() > 0 || model_->filePath() != QString())
+        return;   // «Cancelar» al preguntar si se guardaba el anterior
+    Q_UNUSED(path);
+    showWork();
+    if (kind == QLatin1String("gerber"))
+        chooseFiles();
+    else if (kind == QLatin1String("zip"))
+        chooseZip();
+    else if (kind == QLatin1String("gcode"))
+        chooseGcodeFiles();
+}
+
 void MainWindow::newProject()
 {
     if (!maybeSave())
@@ -2034,6 +2119,8 @@ bool MainWindow::openProject(const QString &path)
     viewer3d_->fitToBoard();
     updateTitle();
     showTab(TabPrepare);
+    recent::add(path);
+    showWork();
     return true;
 }
 
@@ -2051,6 +2138,9 @@ bool MainWindow::saveProjectAs(const QString &path)
     model_->setFilePath(path);
     model_->setModified(false);
     updateTitle();
+    recent::add(path);
+    if (viewer_->isVisible() && model_->count() > 0)
+        recent::saveThumbnail(path, viewer_->grab().toImage());   // miniatura para la página de inicio
     statusBar()->showMessage(QStringLiteral("Proyecto guardado en %1").arg(path), 6000);
     return true;
 }

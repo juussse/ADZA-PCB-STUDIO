@@ -70,6 +70,13 @@ public:
     /// Importa en segundo plano (archivos sueltos o ZIP).
     void importPaths(const QStringList &paths);
     void showTab(Tab t);
+    /// Página de inicio (proyectos recientes y creación rápida) / espacio de trabajo.
+    void showHome();
+    void showWork();
+    bool isHomeVisible() const;
+    /// Ayuda → Atajos de teclado (reasignables).
+    void openShortcutsDialog();
+    class HomePage *homePage() const { return home_; }
     Tab currentTab() const;
     QWidget *page(Tab t) const;
     /// Modo simple (solo lo esencial) o experto (todos los ajustes).
@@ -199,6 +206,9 @@ private:
     machine::MachineProfile machine_;
 
     QStackedWidget *pages_;
+    QStackedWidget *rootStack_ = nullptr;
+    class HomePage *home_ = nullptr;
+    void createFromHome(const QString &kind);
     QList<QPushButton *> tabButtons_;
     QLabel *projectLabel_ = nullptr;
     class Ribbon *ribbon_ = nullptr;

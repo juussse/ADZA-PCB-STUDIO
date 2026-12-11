@@ -32,6 +32,9 @@
 #include "ui/kit/CommandRegistry.h"
 #include "ui/kit/Fields.h"
 #include "ui/kit/ViewBar.h"
+#include "ui/kit/ShortcutsDialog.h"
+#include "ui/HomePage.h"
+#include "services/RecentProjects.h"
 #include "ui/Icons.h"
 #include "services/UsageLog.h"
 #include "calib/DoubleSide.h"
@@ -7073,5 +7076,77 @@ TEST_CASE("PCB reales: una cara, doble cara, láser y nivelación (ADZA_PCB_REAL
             m->setModified(false);
         }
     }
+    popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("Rediseño fase 6: página de inicio con recientes y creación rápida; atajos reasignables")
+{
+    popup::setAutomaticAnswers(true);
+    QTemporaryDir tmp;
+    recent::clear();
+    // Dos proyectos guardados → aparecen en Recientes (el último, primero)
+    {
+        MainWindow w;
+        w.show();
+        for (const char *n : {"uno.adza", "dos.adza"})
+            REQUIRE(w.saveProjectAs(tmp.path() + "/" + n));
+    }
+    REQUIRE(recent::list().size() == 2);
+    CHECK(QFileInfo(recent::list().first()).fileName() == "dos.adza");
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    CHECK_FALSE(w.isHomeVisible());   // por omisión, el espacio de trabajo (main.cpp abre el inicio sin archivos)
+    w.commands()->action("aplicacion.inicio")->trigger();
+    REQUIRE(w.isHomeVisible());
+    auto *home = w.homePage();
+    REQUIRE(home);
+    QApplication::processEvents();
+    CHECK(home->visibleRecentCount() == 2);
+    for (const char *k : {"nuevo_gerber", "nuevo_zip", "nuevo_gcode", "nuevo_vacio"})
+        CHECK(home->findChild<QToolButton *>(k));
+    // Buscar filtra las tarjetas
+    home->searchBox()->setText("uno");
+    CHECK(home->visibleRecentCount() == 1);
+    home->searchBox()->clear();
+    // Abrir un reciente vuelve al espacio de trabajo con ese proyecto
+    auto *card = home->findChild<QToolButton *>("reciente_1");
+    REQUIRE(card);
+    card->click();
+    CHECK_FALSE(w.isHomeVisible());
+    CHECK(QFileInfo(w.model()->filePath()).fileName() == "uno.adza");
+    CHECK(QFileInfo(recent::list().first()).fileName() == "uno.adza");
+    // «Proyecto vacío» desde el inicio: proyecto nuevo y espacio de trabajo
+    w.showHome();
+    home->findChild<QToolButton *>("nuevo_vacio")->click();
+    CHECK_FALSE(w.isHomeVisible());
+    CHECK(w.model()->filePath().isEmpty());
+    CHECK(w.model()->count() == 0);
+    // Un archivo que ya no existe no aparece; «quitar» lo borra de la lista
+    QFile::remove(tmp.path() + "/dos.adza");
+    CHECK(recent::list().size() == 1);
+    recent::remove(tmp.path() + "/uno.adza");
+    CHECK(recent::list().isEmpty());
+
+    // Atajos reasignables: cambiar, repetido detectado, restablecer
+    ShortcutsDialog dlg(w.commands(), &w);
+    const int row = dlg.rowOf("operacion.aislamiento");
+    REQUIRE(row >= 0);
+    auto *edit = dlg.findChild<QKeySequenceEdit *>("atajo_operacion.aislamiento");
+    REQUIRE(edit);
+    CHECK(edit->keySequence() == QKeySequence(Qt::Key_A));
+    edit->setKeySequence(QKeySequence(Qt::Key_V));   // ya es de «vaciado»
+    emit edit->editingFinished();
+    CHECK(w.commands()->action("operacion.aislamiento")->shortcut() == QKeySequence(Qt::Key_V));
+    CHECK(edit->property("atajoRepetido").toBool());
+    CHECK(dlg.findChild<QLabel *>("estadoAtajos")->text().contains("repetidos"));
+    dlg.findChild<QToolButton *>("restablecer_operacion.aislamiento")->click();
+    CHECK(w.commands()->action("operacion.aislamiento")->shortcut() == QKeySequence(Qt::Key_A));
+    CHECK_FALSE(edit->property("atajoRepetido").toBool());
+    // El buscador filtra por nombre o por atajo
+    dlg.findChild<QLineEdit *>("buscarAtajo")->setText("Ctrl+G");
+    CHECK(dlg.rowOf("operaciones.generar") >= 0);
+    CHECK(dlg.rowOf("operacion.aislamiento") == -1);
+    w.model()->setModified(false);
     popup::setAutomaticAnswers(false);
 }

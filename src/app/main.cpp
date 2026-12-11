@@ -6,7 +6,8 @@
 //   --captura <archivo.png>   guarda una captura de la ventana tras importar y sale
 //   --pestana <n>             pestaña a mostrar en la captura (0 Preparar, 1 Operaciones, 2 Simular,
 //                             3 Dispositivo; 8 = herramientas; 9 = máquinas; 10 = ventana de cambio
-//                             de herramienta; 11 = lista de seguridad; 12 = diálogo «Enviar a la CNC»)
+//                             de herramienta; 11 = lista de seguridad; 12 = diálogo «Enviar a la CNC»;
+//                             20 = página de inicio; 21 = atajos de teclado)
 //   --tema <claro|oscuro>     tema de la captura
 //   --modo <simple|experto>   nivel de detalle de la interfaz
 //   --vista <s>               superior | inferior | 3d (previsualización)
@@ -22,6 +23,7 @@
 //   --colocar <dx,dy,giro>    con --trabajo estandar: colocación del programa (mm, mm, grados)
 //   --subpestana <nombre>     pestaña interna que se muestra (p. ej. "Calibración" en Dispositivo)
 #include "ui/MainWindow.h"
+#include "ui/kit/ShortcutsDialog.h"
 #include "ui/Theme.h"
 #include "ui/PcbViewer.h"
 #include "services/ProjectModel.h"
@@ -160,6 +162,23 @@ int main(int argc, char *argv[])
         const bool follow = cli.isSet(followOpt);
         const QString subTab = cli.value(subTabOpt);
         auto grab = [&w, out, t, v, mom, fileIdx, follow, subTab] {
+            if (t == 21) {   // atajos de teclado
+                adza::app::ShortcutsDialog d(w.commands(), &w);
+                d.show();
+                QApplication::processEvents();
+                d.grab().save(out);
+                w.model()->setModified(false);
+                QApplication::quit();
+                return;
+            }
+            if (t == 20) {   // página de inicio
+                w.showHome();
+                QApplication::processEvents();
+                w.grab().save(out);
+                w.model()->setModified(false);
+                QApplication::quit();
+                return;
+            }
             if (t == 8) {
                 w.grabToolDialog().save(out);
                 w.model()->setModified(false); // modo captura: salir sin preguntar
@@ -263,6 +282,8 @@ int main(int argc, char *argv[])
         else
             QObject::connect(&w, &adza::app::MainWindow::importFinished, &w, afterImport);
     }
+    if (files.isEmpty() && !cli.isSet(shot))
+        w.showHome();   // sin archivos: proyectos recientes y creación rápida
     if (!files.isEmpty())
         QTimer::singleShot(0, &w, [&w, files] {
             // Doble clic en un proyecto (.adza, o .adza.zip si se renombró al copiarlo) lo abre;

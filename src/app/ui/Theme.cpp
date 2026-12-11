@@ -214,6 +214,18 @@ QToolButton[riel="true"]:checked { background: @sel; color: #FFFFFF; }
 QWidget#barraHerramientas { background: @panel; border-bottom: 1px solid @border; }
 QToolButton[menuVista="true"] { border: 1px solid @border2; padding: 4px 10px; }
 QWidget#barraVista { background: @header; border-bottom: 1px solid @border; }
+QWidget#paginaInicio, QWidget#inicioPrincipal { background: @ground; }
+QKeySequenceEdit[atajoRepetido="true"] QLineEdit { border: 1px solid #D9574A; }
+QLabel#estadoAtajos[aviso="true"] { color: #D9574A; }
+QWidget#inicioLateral { background: @header; border-right: 1px solid @border; }
+QLabel#marcaInicio { color: @text; font-weight: 700; letter-spacing: 1px; }
+QToolButton[navInicio="true"] { border: none; border-radius: 4px; padding: 6px 8px; text-align: left; color: @text; background: transparent; }
+QToolButton[navInicio="true"]:hover { background: @selLight; }
+QToolButton[navInicio="true"]:checked { background: @selLight; border-left: 3px solid @tabLine; }
+QLabel#seccionInicio { color: @muted; font-weight: 700; letter-spacing: 1px; padding-top: 6px; }
+QToolButton[tarjetaRapida="true"], QToolButton[tarjetaReciente="true"] { background: @panel; border: 1px solid @border; border-radius: 6px; padding: 8px; color: @text; }
+QToolButton[tarjetaRapida="true"]:hover, QToolButton[tarjetaReciente="true"]:hover { border-color: @sel; background: @selLight; }
+QToolButton[tarjetaReciente="true"] { padding: 6px; }
 QWidget#segmentoVista { border: 1px solid @border2; border-radius: 4px; background: @input; }
 QToolButton[botonVista="true"] { border: none; border-radius: 0; padding: 3px 7px; background: transparent; }
 QToolButton[botonVista="true"]:hover { background: @selLight; }
