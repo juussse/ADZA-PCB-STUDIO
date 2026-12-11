@@ -168,6 +168,8 @@ public:
     void placeAt(Qt::Corner corner, int margin = 12);
     bool isDetached() const { return detached_; }
     void setDetached(bool on);
+    /// Ocupa todo el alto de su padre (ventana de comando con su propia barra de desplazamiento).
+    void setFillHeight(bool on);
 
 signals:
     void closed();
@@ -187,6 +189,7 @@ private:
     QPoint dragStart_, posStart_;
     bool dragging_ = false, detached_ = false;
     bool anchored_ = false;
+    bool fillHeight_ = false;
     Qt::Corner anchor_ = Qt::TopRightCorner;
     int margin_ = 12;
 };

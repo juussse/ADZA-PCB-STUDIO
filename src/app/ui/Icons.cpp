@@ -80,7 +80,7 @@ const QHash<QString, QString> &defs()
         {"export", "M12 15V4M7 9L12 4L17 9M5 20H19"},
         {"dots", "p 5 12;p 12 12;p 19 12"},
         {"search", "o 11 11 7;M20 20L16 16"},
-        {"iso", "c2;M5 12H19;c1;M4 8.5H20M4 15.5H20"},
+        {"iso", "c1;M7 7H17L21 12L17 17H7L3 12Z;c2;M7 12H17"},
         {"drill", "c1;M10 3H14V11L12 14L10 11ZM10 6L14 8M10 9L14 11;c2;M7 19H17;o 12 19 2"},
         {"contour", "c2;M6 6H18V18H6Z;c1;M12 3V6M12 18V21M3 12H6M18 12H21"},
         {"laser", "c1;M9 3H15V8H9Z;c2;M12 8V17M8 20L12 17L16 20;c1;M5 20H19"},

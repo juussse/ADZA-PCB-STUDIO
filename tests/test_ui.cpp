@@ -6790,3 +6790,45 @@ TEST_CASE("Rediseño fase 3: barra de vista estándar, fondo punteado con viñet
     CHECK(bright < img.width() * img.height() / 30);   // y no líneas continuas
     w.setThemeMode(false);
 }
+
+TEST_CASE("Rediseño fase 4: ventana flotante por operación sobre el visor")
+{
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setExpertMode(true);
+    w.showTab(MainWindow::TabOperations);
+    QApplication::processEvents();
+    auto *page = w.operationsPage();
+    auto *win = qobject_cast<FloatingPanel *>(page->operationWindow());
+    REQUIRE(win);
+    CHECK_FALSE(win->isVisible());   // sin operación seleccionada, sin ventana
+    // Crear una operación con el comando (atajo A) abre su ventana con su nombre
+    w.commands()->action("operacion.aislamiento")->trigger();
+    QApplication::processEvents();
+    REQUIRE(page->selectedOperation() >= 0);
+    CHECK(win->isVisible());
+    CHECK(win->windowTitle() == QString::fromStdString(w.model()->operation(page->selectedOperation()).spec.name));
+    CHECK(win->findChild<OperationEditor *>());
+    CHECK(win->parentWidget() != nullptr);
+    CHECK(win->geometry().right() <= win->parentWidget()->width());   // dentro del visor, a la derecha
+    CHECK(win->height() > win->parentWidget()->height() / 2);          // ocupa el alto del visor
+    CHECK(page->findChild<QLabel *>("cabeceraOperacion")->text().contains("Paso 1"));
+    // Cerrar (✕) deja la secuencia sin selección
+    auto *close = win->findChild<QToolButton *>("cerrarFlotante");
+    REQUIRE(close);
+    close->click();
+    CHECK(page->selectedOperation() == -1);
+    CHECK_FALSE(win->isVisible());
+    // Volver a elegirla la abre; en modo simple no hay ventana
+    page->selectOperation(0);
+    CHECK(win->isVisible());
+    w.setExpertMode(false);
+    CHECK_FALSE(win->isVisible());
+    w.setExpertMode(true);
+    CHECK(win->isVisible());
+    CHECK(OperationsPage::operationIconName(static_cast<int>(cam::OperationType::Drilling)) == "drill");
+    w.model()->setModified(false);
+    popup::setAutomaticAnswers(false);
+}

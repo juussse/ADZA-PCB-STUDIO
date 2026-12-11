@@ -62,6 +62,10 @@ public:
     bool isBusy() const;
     void refreshTools();
     PcbViewer *viewer() const { return viewer_; }
+    /// Ventana flotante de la operación seleccionada (sobre el visor).
+    QWidget *operationWindow() const { return editorArea_; }
+    /// Icono de dos tonos de un tipo de operación (cam::OperationType).
+    static QString operationIconName(int type);
     /// Añade una pausa justo después de la operación seleccionada.
     int addPause();
     /// Abre el diálogo de exportación de G-code.
@@ -111,6 +115,9 @@ private:
     QLabel *opHeader_ = nullptr;
     PcbViewer *viewer_;
     QWidget *quick_ = nullptr, *editorArea_ = nullptr;
+    class FloatingPanel *opWindow_ = nullptr;   ///< ventana flotante de la operación seleccionada
+    bool simple_ = false;
+    void updateOperationWindow(int i);
     QButtonGroup *quickPlan_ = nullptr, *quickQuality_ = nullptr;
     QLabel *quickInfo_ = nullptr;
     QTableWidget *summary_ = nullptr;

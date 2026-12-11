@@ -266,7 +266,12 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     viewer_ = new PcbViewer(model_);
     viewer_->setShowMachineArea(false);
     viewer_->setLayerDimming(0.45); // las trayectorias destacan sobre el cobre
-    rv->addWidget(viewer_, 1);
+    // El visor lleva encima la ventana flotante de la operación (estilo «comando»)
+    auto *viewHost = new QWidget;
+    auto *vh = new QVBoxLayout(viewHost);
+    vh->setContentsMargins(0, 0, 0, 0);
+    vh->addWidget(viewer_);
+    rv->addWidget(viewHost, 1);
     auto *legend = new QLabel(QStringLiteral(
         "<span style='color:#c0392b'><b>Rojo</b></span>: la herramienta no cabe (cobre unido) &nbsp; "
         "<span style='color:#e67e22'><b>Naranja</b></span>: material sin retirar &nbsp; "
@@ -279,8 +284,6 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     // ===== Derecha: panel de la operación seleccionada ===========================
     auto *opPanel = new QWidget;
     opPanel->setObjectName(QStringLiteral("panelOperacion"));
-    opPanel->setMinimumWidth(340);
-    opPanel->setMaximumWidth(460);
     auto *ov = new QVBoxLayout(opPanel);
     ov->setContentsMargins(10, 10, 10, 10);
     ov->setSpacing(8);
@@ -319,11 +322,20 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     btnGen_->setObjectName(QStringLiteral("generarOperacion"));
     theme::setRole(btnGen_, theme::Role::Primary);
     ov->addWidget(btnGen_);
-    editorArea_ = opPanel;
-    split->addWidget(opPanel);
+    // Ventana flotante de la operación seleccionada, sobre el visor (arrastrable; se
+    // cierra con ✕, que deja la secuencia sin selección)
+    opWindow_ = new FloatingPanel(QString(), QString(), false, viewHost);
+    opWindow_->setProperty("ventanaOperacion", true);
+    opWindow_->resize(390, 600);
+    opWindow_->setContent(opPanel);
+    opWindow_->setFillHeight(true);
+    opWindow_->placeAt(Qt::TopRightCorner, 10);
+    opWindow_->hide();
+    connect(opWindow_, &FloatingPanel::closed, this, [this] { tree_->setCurrentItem(nullptr); });
+    editorArea_ = opWindow_;
     split->setStretchFactor(1, 1);
     split->setCollapsible(1, false);
-    split->setSizes({420, 900, 380});
+    split->setSizes({420, 1200});
 
     connect(viewer_, &PcbViewer::viewSideChanged, vbar, [vbar](PcbViewer::ViewSide sd) {
         vbar->setView(sd == PcbViewer::ViewSide::Top ? ViewBar::Top : ViewBar::Bottom);
@@ -369,6 +381,7 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
         const int i = it ? tree_->indexOfTopLevelItem(it) : -1;
         editor_->setOperation(i);
         refreshHeader(i);
+        updateOperationWindow(i);
         viewer_->setSelectedOperation(i);
         showResult(i);
         if (i >= 0 && !model_->operation(i).spec.isPause()) // la vista sigue a la cara de la operación
@@ -689,9 +702,9 @@ void OperationsPage::refreshHeader(int i)
         if (op.result)
             info << minutes(op.result->stats.estimatedSeconds);
     }
-    opHeader_->setText(QStringLiteral("<span style='color:%1;font-size:14pt'>●</span>&nbsp;<b style='font-size:12pt'>%2</b>"
-                                      "<br><span style='color:gray'>Paso %3 · %4</span>")
-                           .arg(operationAccent(s.type).name(), QString::fromStdString(s.name).toHtmlEscaped())
+    // El nombre va en el título de la ventana flotante; aquí, el paso y el estado
+    opHeader_->setText(QStringLiteral("<span style='color:%1'>●</span>&nbsp;<span style='color:gray'>Paso %2 · %3</span>")
+                           .arg(operationAccent(s.type).name())
                            .arg(i + 1)
                            .arg(info.join(QStringLiteral(" · "))));
     btnGen_->setEnabled(!s.isPause());
@@ -906,8 +919,42 @@ QWidget *OperationsPage::buildQuickAssistant()
 
 void OperationsPage::setSimpleMode(bool simple)
 {
+    simple_ = simple;
     quick_->setVisible(simple);
-    editorArea_->setVisible(!simple);
+    updateOperationWindow(selectedOperation());
+}
+
+QString OperationsPage::operationIconName(int type)
+{
+    switch (static_cast<cam::OperationType>(type)) {
+    case cam::OperationType::Isolation: return QStringLiteral("iso");
+    case cam::OperationType::Drilling: return QStringLiteral("drill");
+    case cam::OperationType::Contour: return QStringLiteral("contour");
+    case cam::OperationType::LaserExpose: return QStringLiteral("laser");
+    case cam::OperationType::WorkAreaCut: return QStringLiteral("contour");
+    case cam::OperationType::Clearing: return QStringLiteral("clear");
+    case cam::OperationType::LaserRefHole: return QStringLiteral("target");
+    case cam::OperationType::Fiducials: return QStringLiteral("fiducial");
+    default: break;
+    }
+    return static_cast<cam::OperationType>(type) == cam::OperationType::Pause ? QStringLiteral("pause") : QStringLiteral("clear");
+}
+
+void OperationsPage::updateOperationWindow(int i)
+{
+    if (!opWindow_)
+        return;
+    const bool show = !simple_ && i >= 0 && i < model_->operationCount();
+    if (show) {
+        const auto &s = model_->operation(i).spec;
+        opWindow_->setTitle(QString::fromStdString(s.name), operationIconName(static_cast<int>(s.type)));
+        if (!opWindow_->isVisible()) {
+            opWindow_->show();
+            opWindow_->raise();
+        }
+    } else {
+        opWindow_->hide();
+    }
 }
 
 int OperationsPage::createQuickSequence(QuickPlan plan, int quality)

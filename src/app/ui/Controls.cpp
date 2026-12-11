@@ -627,7 +627,7 @@ void FloatingPanel::fitToParent()
     const QSize avail = parentWidget()->size() - QSize(24, 24);
     const int w = std::min(std::max(width(), 300), std::max(260, avail.width()));
     int h = header_->sizeHint().height() + (content_ ? content_->sizeHint().height() + 14 : 120);
-    h = std::min(h, std::max(160, avail.height()));
+    h = fillHeight_ ? std::max(160, avail.height() + 24 - 2 * margin_) : std::min(h, std::max(160, avail.height()));
     resize(w, h);
     if (anchored_) {
         placeCorner();
@@ -646,6 +646,12 @@ void FloatingPanel::placeCorner()
                       ? margin_
                       : parentWidget()->height() - height() - margin_;
     move(std::max(0, x), std::max(0, y));
+}
+
+void FloatingPanel::setFillHeight(bool on)
+{
+    fillHeight_ = on;
+    fitToParent();
 }
 
 void FloatingPanel::placeAt(Qt::Corner corner, int margin)
