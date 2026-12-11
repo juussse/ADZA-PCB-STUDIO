@@ -14,8 +14,9 @@ namespace adza::app {
 
 namespace viewcube {
 
-/// Zona del cubo dentro de un widget de `size` (esquina superior izquierda).
-QRectF area();
+/// Zona del cubo dentro de un widget de tamaño `size`: esquina superior derecha, como
+/// en los programas de CAD (a la izquierda flota el navegador).
+QRectF area(const QSizeF &size);
 void paint(QPainter &p, const OrbitCamera &cam, const QRectF &area);
 /// Si `pos` cae sobre el cubo, ajusta `yaw`/`pitch` a esa vista y devuelve true.
 bool pick(const OrbitCamera &cam, const QRectF &area, const QPointF &pos, double &yaw, double &pitch);

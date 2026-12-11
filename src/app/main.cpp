@@ -22,6 +22,7 @@
 //   --material <AxLxH[:tipo]> con --trabajo estandar: material base en mm (tipo: wood, metal, plastic, other)
 //   --colocar <dx,dy,giro>    con --trabajo estandar: colocación del programa (mm, mm, grados)
 //   --subpestana <nombre>     pestaña interna que se muestra (p. ej. "Calibración" en Dispositivo)
+//   --todas-las-capas         muestra todas las capas (máscara, serigrafía, pasta…) en la captura
 #include "ui/MainWindow.h"
 #include "ui/kit/ShortcutsDialog.h"
 #include "ui/Theme.h"
@@ -96,6 +97,8 @@ int main(int argc, char *argv[])
     cli.addOption(placeOpt);
     QCommandLineOption subTabOpt(QStringLiteral("subpestana"), QStringLiteral("Pestaña interna para la captura."), QStringLiteral("nombre"));
     cli.addOption(subTabOpt);
+    QCommandLineOption allLayersOpt(QStringLiteral("todas-las-capas"), QStringLiteral("Mostrar todas las capas en la captura."));
+    cli.addOption(allLayersOpt);
     cli.addPositionalArgument(QStringLiteral("archivos"), QStringLiteral("Gerber, Excellon o ZIP a importar."));
     cli.process(app);
 
@@ -161,7 +164,8 @@ int main(int argc, char *argv[])
         const int fileIdx = cli.value(fileOpt).toInt();
         const bool follow = cli.isSet(followOpt);
         const QString subTab = cli.value(subTabOpt);
-        auto grab = [&w, out, t, v, mom, fileIdx, follow, subTab] {
+        const bool allLayers = cli.isSet(allLayersOpt);
+        auto grab = [&w, out, t, v, mom, fileIdx, follow, subTab, allLayers] {
             if (t == 21) {   // atajos de teclado
                 adza::app::ShortcutsDialog d(w.commands(), &w);
                 d.show();
@@ -223,6 +227,9 @@ int main(int argc, char *argv[])
                         cb->setCurrentIndex(1);
                 sim->seek(sim->totalTime() * mom);
             }
+            if (allLayers)
+                for (int i = 0; i < w.model()->count(); ++i)
+                    w.model()->setVisible(i, true);
             if (t == adza::app::MainWindow::TabPreview) {
                 using V = adza::app::MainWindow::View;
                 w.setView(v == QLatin1String("3d") ? V::ThreeD : v == QLatin1String("inferior") ? V::Bottom : V::Top);

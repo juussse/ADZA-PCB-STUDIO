@@ -82,7 +82,9 @@ NavigatorPanel::NavigatorPanel(ProjectModel *model, QWidget *host) : QFrame(host
         if (i < 0 || i >= model_->count())
             return;
         const auto &l = model_->at(i);
-        if (auto *eye = tree_->findChild<QToolButton *>(QStringLiteral("ojoCapa_%1").arg(i))) {
+        // Todos los que tengan ese nombre: tras reconstruir el árbol, los ojos viejos siguen
+        // vivos hasta la vuelta del bucle de eventos y findChild podía dar con uno de ellos
+        for (auto *eye : tree_->findChildren<QToolButton *>(QStringLiteral("ojoCapa_%1").arg(i))) {
             eye->setIcon(icons::icon(QStringLiteral("eye"), l.visible ? QColor(0xD5, 0xDC, 0xE7) : QColor(0x6B, 0x72, 0x80)));
             eye->setToolTip(l.visible ? QStringLiteral("Ocultar") : QStringLiteral("Mostrar"));
             if (auto *name = eye->parentWidget()->findChild<QLabel *>(QStringLiteral("nombreCapaNavegador")))

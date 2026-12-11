@@ -68,9 +68,9 @@ void orientFrom(V dir, double &yaw, double &pitch)
 }
 } // namespace
 
-QRectF area()
+QRectF area(const QSizeF &size)
 {
-    return QRectF(8, 8, 96, 96);
+    return QRectF(size.width() - 8 - 96, 8, 96, 96);
 }
 
 void paint(QPainter &p, const OrbitCamera &cam, const QRectF &a)

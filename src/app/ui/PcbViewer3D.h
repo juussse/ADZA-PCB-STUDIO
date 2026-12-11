@@ -9,6 +9,8 @@
 // (Etapa E) necesitará un renderizado con profundidad (OpenGL/RHI).
 #pragma once
 
+#include <QImage>
+#include <QPainterPath>
 #include <QPointF>
 #include <QWidget>
 
@@ -61,6 +63,19 @@ private:
     QRectF boardRect() const;
     bool planeTransform(double z, const QRectF &rect, QTransform &out) const;
     void drawFace(QPainter &p, const std::array<Vec3, 4> &quad, const QColor &c);
+    /// Forma de la placa (contorno colocado, o la caja del diseño) y las texturas de sus caras.
+    void ensureBoard();
+    QImage renderFace(bool bottom) const;
+    void drawGround(QPainter &p, const QRectF &board, double z);
+    void drawBoardSides(QPainter &p, double t);
+    void invalidateFaces();
+
+    QPainterPath boardShape_;          ///< mm, colocada
+    QRectF boardBounds_;
+    bool shapeDirty_ = true;
+    QImage face_[2];                   ///< 0 = cara superior, 1 = inferior (vistas desde fuera)
+    bool faceDirty_[2] = {true, true};
+    QTransform texMap_;                ///< mm → píxel de la textura
 
     ProjectModel *model_;
     OrbitCamera cam_;

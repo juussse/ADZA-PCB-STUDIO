@@ -36,6 +36,7 @@
 #include "ui/kit/ShortcutsDialog.h"
 #include "ui/kit/ErrorReportDialog.h"
 #include "ui/kit/NavigatorPanel.h"
+#include "ui/PcbViewer3D.h"
 #include "ui/HomePage.h"
 #include "services/RecentProjects.h"
 #include "ui/Icons.h"
@@ -603,8 +604,8 @@ TEST_CASE("Etapa E: transformaciones en Previsualización, pausas, exportación 
         view->waitForDetail();
         view->grab();
         double yaw = 0, pitch = 0;
-        CHECK_FALSE(viewcube::pick(view->camera(), viewcube::area(), QPointF(500, 500), yaw, pitch));
-        CHECK(viewcube::pick(view->camera(), viewcube::area(), viewcube::area().center(), yaw, pitch));
+        CHECK_FALSE(viewcube::pick(view->camera(), viewcube::area(view->size()), QPointF(500, 500), yaw, pitch));
+        CHECK(viewcube::pick(view->camera(), viewcube::area(view->size()), viewcube::area(view->size()).center(), yaw, pitch));
         view->setCameraMode(SimulationView::CameraMode::Standard);
         view->setMode(SimulationView::Mode::Plan);
     }
@@ -6850,6 +6851,104 @@ TEST_CASE("Rediseño fase 4: ventana flotante por operación sobre el visor")
 }
 
 // ---------------------------------------------------------------------------
+TEST_CASE("Vista 3D como una placa real: verde, dorada en las aberturas, con plano punteado y cubo arriba a la derecha")
+{
+    QTemporaryDir tmp;
+    const QString top = tmp.path() + "/r-F_Cu.gbr", mask = tmp.path() + "/r-F_Mask.gbr", edge = tmp.path() + "/r-Edge_Cuts.gbr";
+    auto write = [](const QString &f, const char *c) {
+        QFile o(f);
+        REQUIRE(o.open(QIODevice::WriteOnly));
+        o.write(c);
+    };
+    // Cobre: una zona de 4..26 × 4..16 mm; máscara: una abertura de 4 mm en (8, 8); placa 30 × 20 mm
+    write(top, "%TF.FileFunction,Copper,L1,Top*%\n%FSLAX26Y26*%\n%MOMM*%\nG36*\nX4000000Y4000000D02*\nG01*\n"
+               "X26000000Y4000000D01*\nX26000000Y16000000D01*\nX4000000Y16000000D01*\nX4000000Y4000000D01*\nG37*\nM02*\n");
+    write(mask, "%TF.FileFunction,Soldermask,Top*%\n%FSLAX26Y26*%\n%MOMM*%\n%ADD10C,4*%\nD10*\nX8000000Y8000000D03*\nM02*\n");
+    write(edge, "%TF.FileFunction,Profile,NP*%\n%FSLAX26Y26*%\n%MOMM*%\n%ADD10C,0.1*%\nD10*\nG01*\nX0Y0D02*\n"
+                "X30000000Y0D01*\nX30000000Y20000000D01*\nX0Y20000000D01*\nX0Y0D01*\nM02*\n");
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    {
+        QEventLoop loop;
+        QObject::connect(&w, &MainWindow::importFinished, &loop, &QEventLoop::quit);
+        QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+        w.importPaths({top, mask, edge});
+        loop.exec();
+    }
+    REQUIRE(w.model()->count() == 3);
+    for (int i = 0; i < w.model()->count(); ++i)
+        w.model()->setVisible(i, true);   // la máscara viene oculta: aquí se quiere ver la placa terminada
+    w.setView(MainWindow::View::ThreeD);
+    QApplication::processEvents();
+    auto *v3 = w.findChild<PcbViewer3D *>();
+    REQUIRE(v3);
+    v3->viewFromTop();
+    const QImage img = v3->grab().toImage().convertToFormat(QImage::Format_RGB32);
+    const double dpr = img.devicePixelRatio();
+    auto at = [&](double x, double y, double z) {
+        QPointF s;
+        REQUIRE(v3->camera().project({x, y, z}, v3->width(), v3->height(), s));
+        return QColor(img.pixel(QPoint(int(s.x() * dpr), int(s.y() * dpr))));
+    };
+    // Máscara verde sobre el cobre y fuera de él
+    const QColor overCopper = at(20, 12, 0), bare = at(2, 2, 0);
+    CHECK(overCopper.green() > overCopper.red() + 30);
+    CHECK(overCopper.green() > overCopper.blue() + 30);
+    CHECK(bare.green() > bare.red() + 30);
+    CHECK(overCopper.green() > bare.green());   // el cobre bajo la máscara se ve más claro
+    // En la abertura de la máscara el cobre queda al descubierto: dorado
+    const QColor pad = at(8, 8, 0);
+    CHECK(pad.red() > 150);
+    CHECK(pad.red() > pad.blue() + 60);
+    // Al ocultar la máscara, el cobre se ve de color cobre
+    w.model()->setVisible(1, false);
+    const QImage noMask = v3->grab().toImage().convertToFormat(QImage::Format_RGB32);
+    {
+        QPointF s;
+        REQUIRE(v3->camera().project({20, 12, 0}, v3->width(), v3->height(), s));
+        const QColor c(noMask.pixel(QPoint(int(s.x() * dpr), int(s.y() * dpr))));
+        CHECK(c.red() > c.green() + 30);
+    }
+    // Plano punteado alrededor de la placa (en vista isométrica)
+    v3->viewIsometric();
+    const QImage iso = v3->grab().toImage().convertToFormat(QImage::Format_RGB32);
+    const QRgb bg = theme::viewportBackground().rgb();
+    int dots = 0;
+    for (int y = iso.height() * 3 / 4; y < iso.height(); ++y)
+        for (int x = 0; x < iso.width(); ++x)
+            dots += iso.pixel(x, y) != bg;
+    CHECK(dots > 50);
+    // Cubo de orientación arriba a la derecha, no encima del navegador
+    const QRectF cube = viewcube::area(v3->size());
+    CHECK(cube.right() == doctest::Approx(v3->width() - 8));
+    CHECK(cube.top() < 20);
+    auto click = [v3](QPointF q) {
+        QMouseEvent pr(QEvent::MouseButtonPress, q, v3->mapToGlobal(q), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(v3, &pr);
+        QMouseEvent rl(QEvent::MouseButtonRelease, q, v3->mapToGlobal(q), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(v3, &rl);
+    };
+    const double yaw = v3->camera().yawDeg;
+    click(QPointF(40, 40));
+    CHECK(v3->camera().yawDeg == doctest::Approx(yaw));   // arriba a la izquierda ya no hay cubo
+    const double pitch = v3->camera().pitchDeg;
+    click(cube.center());                                 // allí sí: el cubo coloca la cámara
+    CHECK((v3->camera().yawDeg != doctest::Approx(yaw) || v3->camera().pitchDeg != doctest::Approx(pitch)));
+    // Sin textos largos encima de la vista: la ayuda va en la ayuda emergente
+    CHECK(v3->toolTip().contains("girar"));
+    // Vista desde abajo: la otra cara también es verde
+    v3->viewFromBottom();
+    const QImage below = v3->grab().toImage().convertToFormat(QImage::Format_RGB32);
+    {
+        QPointF s;
+        REQUIRE(v3->camera().project({15, 10, -w.model()->board().thickness}, v3->width(), v3->height(), s));
+        const QColor c(below.pixel(QPoint(int(s.x() * dpr), int(s.y() * dpr))));
+        CHECK(c.green() > c.red() + 30);
+    }
+    w.model()->setModified(false);
+}
+
 // PCB reales (opcional): ADZA_PCB_REALES=<carpeta> con subcarpetas de salidas de CAM
 // (Gerber + Excellon). Cada placa se importa, se genera la secuencia rápida (una o dos
 // caras), se comprueba que el G-code cabe en el material, que la doble cara lleva el
@@ -7476,5 +7575,88 @@ TEST_CASE("Rediseño ronda 2: explicaciones fijas pasadas a la ayuda emergente")
         fixedWidthText = fixedWidthText || (l->isVisible() && l->text().startsWith("Ancho de corte"));
     CHECK_FALSE(fixedWidthText);
     w.model()->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("Rendimiento de los visores con PCB reales: ms por fotograma (ADZA_PCB_REALES)")
+{
+    const auto boards = realBoards();
+    if (boards.isEmpty()) {
+        MESSAGE("ADZA_PCB_REALES no definido: prueba omitida");
+        return;
+    }
+    popup::setAutomaticAnswers(true);
+    for (const RealBoard &rb : boards) {
+        MainWindow w;
+        w.resize(1600, 950);
+        w.show();
+        {
+            QEventLoop loop;
+            QObject::connect(&w, &MainWindow::importFinished, &loop, &QEventLoop::quit);
+            QTimer::singleShot(30000, &loop, &QEventLoop::quit);
+            QStringList all;   // todas las capas (máscara, serigrafía…), como las vería el usuario
+            for (const QFileInfo &f : QDir(rb.dir).entryInfoList(QDir::Files, QDir::Name))
+                all << f.absoluteFilePath();
+            w.importPaths(all);
+            loop.exec();
+        }
+        for (int i = 0; i < w.model()->count(); ++i)
+            w.model()->setVisible(i, true);
+        QApplication::processEvents();
+        auto timeFrames = [](QWidget *v, const std::function<void(int)> &step) {
+            QElapsedTimer t;
+            t.start();
+            constexpr int n = 20;
+            for (int k = 0; k < n; ++k) {
+                step(k);
+                v->grab();
+            }
+            return t.elapsed() / double(n);
+        };
+        auto *v2 = w.viewer();
+        w.setView(MainWindow::View::Top);
+        QApplication::processEvents();
+        const double still2d = timeFrames(v2, [](int) {});
+        const QPointF c(v2->width() / 2.0, v2->height() / 2.0);
+        QMouseEvent press(QEvent::MouseButtonPress, c, v2->mapToGlobal(c), Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
+        QApplication::sendEvent(v2, &press);
+        const double pan2d = timeFrames(v2, [&](int k) {
+            const QPointF q = c + QPointF(6.0 * (k + 1), 3.0 * (k + 1));
+            QMouseEvent mv(QEvent::MouseMove, q, v2->mapToGlobal(q), Qt::NoButton, Qt::MiddleButton, Qt::NoModifier);
+            QApplication::sendEvent(v2, &mv);
+        });
+        QMouseEvent rel(QEvent::MouseButtonRelease, c, v2->mapToGlobal(c), Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(v2, &rel);
+        w.setView(MainWindow::View::ThreeD);
+        QApplication::processEvents();
+        auto *v3 = w.findChild<PcbViewer3D *>();
+        REQUIRE(v3);
+        // Primer fotograma tras cambiar una capa: se recompone la textura de la cara
+        QElapsedTimer rt;
+        rt.start();
+        w.model()->setVisible(0, false);
+        w.model()->setVisible(0, true);
+        v3->grab();
+        const double rebuild3d = static_cast<double>(rt.elapsed());
+        const double still3d = timeFrames(v3, [](int) {});
+        const QPointF c3(v3->width() / 2.0, v3->height() / 2.0);
+        QMouseEvent p3(QEvent::MouseButtonPress, c3, v3->mapToGlobal(c3), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(v3, &p3);
+        const double orbit3d = timeFrames(v3, [&](int k) {
+            const QPointF q = c3 + QPointF(5.0 * (k + 1), 0);
+            QMouseEvent mv(QEvent::MouseMove, q, v3->mapToGlobal(q), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(v3, &mv);
+        });
+        QMouseEvent r3(QEvent::MouseButtonRelease, c3, v3->mapToGlobal(c3), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(v3, &r3);
+        MESSAGE(QFileInfo(rb.dir).fileName().toStdString() << ": 2D quieto " << still2d << " ms, 2D arrastre " << pan2d
+                << " ms, 3D quieto " << still3d << " ms, 3D girando " << orbit3d
+                << " ms por fotograma; 3D tras cambiar una capa " << rebuild3d << " ms");
+        CHECK(still3d < 40);
+        CHECK(rebuild3d < 1000);
+        CHECK(orbit3d < 40);   // 25 fps o más girando en 3D
+        CHECK(pan2d < 40);
+        w.model()->setModified(false);
+    }
     popup::setAutomaticAnswers(false);
 }

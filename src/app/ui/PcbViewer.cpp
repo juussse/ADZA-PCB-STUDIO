@@ -9,6 +9,7 @@
 #include <QThread>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QScopeGuard>
 #include <QPainterPath>
 #include <QRadialGradient>
 #include <QVariantAnimation>
@@ -578,13 +579,18 @@ void PcbViewer::setViewSide(ViewSide s)
 
 void PcbViewer::drawVignette(QPainter &p, const QColor &bg)
 {
-    // Viñeta suave hacia los bordes y luz cenital arriba (estilo grafito y cobre)
-    const QSize sz = size() * devicePixelRatioF();
+    // Fondo con viñeta suave hacia los bordes y luz cenital arriba (estilo grafito y cobre).
+    // Se compone una sola vez en una imagen opaca del tamaño de la vista en píxeles reales y
+    // se copia tal cual en cada fotograma: mezclar una imagen transparente a pantalla completa
+    // costaba ~8 ms por fotograma con escalado de Windows al 150 %.
+    const qreal dpr = devicePixelRatioF();
+    const QSize sz = size() * dpr;
     if (vignette_.size() != sz || vignetteKey_ != bg.rgb()) {
-        vignette_ = QImage(sz, QImage::Format_ARGB32_Premultiplied);
-        vignette_.setDevicePixelRatio(devicePixelRatioF());
-        vignette_.fill(Qt::transparent);
+        vignette_ = QImage(sz, QImage::Format_RGB32);
+        vignette_.setDevicePixelRatio(dpr);
+        vignette_.fill(bg);
         QPainter v(&vignette_);
+        const auto done = qScopeGuard([&] { v.end(); vignette_.setDevicePixelRatio(1); });
         const bool dark = bg.lightness() < 128;
         const QRectF r(QPointF(0, 0), QSizeF(size()));
         QRadialGradient g(r.center(), std::hypot(r.width(), r.height()) * 0.62);
@@ -598,7 +604,12 @@ void PcbViewer::drawVignette(QPainter &p, const QColor &bg)
         v.fillRect(r, z);
         vignetteKey_ = bg.rgb();
     }
-    p.drawImage(QPointF(0, 0), vignette_);
+    // En píxeles reales (sin escalado): así es una copia directa también al 125 % o 150 %
+    p.save();
+    p.setCompositionMode(QPainter::CompositionMode_Source);
+    p.setTransform(QTransform::fromScale(1 / dpr, 1 / dpr));
+    p.drawImage(QPoint(0, 0), vignette_);
+    p.restore();
 }
 
 void PcbViewer::setMachine(const machine::MachineProfile &m)
@@ -698,10 +709,9 @@ void PcbViewer::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
     const QColor bg = theme::viewportBackground();
-    p.fillRect(rect(), bg);
+    drawVignette(p, bg);   // fondo + viñeta, opaco
     if (flipT_ >= 0 && !flipFrom_.isNull() && !flipTo_.isNull()) {
         // Giro: la imagen de antes se estrecha hasta el eje y la de después se abre
-        drawVignette(p, bg);
         const double sx = std::max(0.002, std::fabs(std::cos(3.14159265358979 * flipT_)));
         const QPixmap &img = flipT_ < 0.5 ? flipFrom_ : flipTo_;
         p.save();
@@ -754,7 +764,6 @@ void PcbViewer::paintEvent(QPaintEvent *)
     }
     // Rejilla y área de máquina: líneas rectas, sin suavizado (mucho más rápido)
     p.setRenderHint(QPainter::Antialiasing, false);
-    drawVignette(p, bg);
     if (showGrid_)
         drawGrid(p);
     if (showMachineArea_ && hasMachine_)
@@ -1366,7 +1375,8 @@ void PcbViewer::drawStock(QPainter &p)
     p.drawLine(o + QPointF(0, -10), o + QPointF(0, 10));
     p.drawText(o + QPointF(mirror() > 0 ? 10 : -120, 18), QStringLiteral("X0 Y0 (trabajo)"));
     p.setPen(QColor(220, 200, 150));
-    p.drawText(QRectF(s.left(), s.bottom() + 4, std::max(260.0, s.width()), 18), Qt::AlignLeft | Qt::AlignTop,
+    // A la derecha de «X0 Y0 (trabajo)», que va debajo de la misma esquina
+    p.drawText(QRectF(s.left() + 130, s.bottom() + 4, std::max(260.0, s.width() - 130), 18), Qt::AlignLeft | Qt::AlignTop,
                QStringLiteral("Material %1 × %2 × %3 mm")
                    .arg(b.stockWidth, 0, 'f', 1)
                    .arg(b.stockHeight, 0, 'f', 1)
@@ -1439,9 +1449,12 @@ void PcbViewer::drawOverlay(QPainter &p)
         return;
     // Recuadro de la caja contenedora y sus dimensiones
     const QRectF s = worldToScreen().mapRect(b);
-    p.setPen(QPen(QColor(255, 255, 255, 60), 1, Qt::DotLine));
+    // Sin suavizado: un recuadro punteado suavizado de toda la placa costaba varios ms por fotograma
+    p.setRenderHint(QPainter::Antialiasing, false);
+    p.setPen(QPen(QColor(255, 255, 255, 60), 0, Qt::DotLine));
     p.setBrush(Qt::NoBrush);
     p.drawRect(s);
+    p.setRenderHint(QPainter::Antialiasing, true);
     p.setPen(QColor(230, 230, 230, 200));
     const QString dims = QStringLiteral("%1 × %2 mm").arg(mm(b.width(), 2), mm(b.height(), 2));
     const double room = std::max(40.0, width() / 2.0 - 190 - chipRight);   // sin llegar a la barra de vista
