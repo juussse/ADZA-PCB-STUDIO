@@ -524,9 +524,15 @@ void MainWindow::fillRibbon()
     ribbon_->addGroup(O, QStringLiteral("EXPORTAR"), {QStringLiteral("operaciones.exportar")}, ids(O, QStringLiteral("EXPORTAR")));
     ribbon_->addGroup(S, QStringLiteral("REPRODUCIR"), {QStringLiteral("operaciones.simular")}, ids(S, QStringLiteral("REPRODUCIR")));
     ribbon_->addGroup(S, QStringLiteral("EXPORTAR"), {QStringLiteral("operaciones.exportar")});
-    ribbon_->addGroup(D, QStringLiteral("TRABAJO"), {QStringLiteral("dispositivo.enviar")}, ids(D, QStringLiteral("TRABAJO")));
-    ribbon_->addGroup(D, QStringLiteral("MOVER"), {QStringLiteral("maquina.teclasMovimiento")}, ids(D, QStringLiteral("MOVER")));
-    ribbon_->addGroup(D, QStringLiteral("MÁQUINA"), {QStringLiteral("maquina.perfiles")});
+    ribbon_->addGroup(D, QStringLiteral("TRABAJO"), {QStringLiteral("dispositivo.cargarTrabajo"), QStringLiteral("dispositivo.enviar")},
+                      ids(D, QStringLiteral("TRABAJO")));
+    ribbon_->addGroup(D, QStringLiteral("MOVER"), {QStringLiteral("maquina.home"), QStringLiteral("maquina.teclasMovimiento")},
+                      ids(D, QStringLiteral("MOVER")));
+    ribbon_->addGroup(D, QStringLiteral("CALIBRAR"),
+                      {QStringLiteral("calibracion.mapa"), QStringLiteral("calibracion.fiduciales"), QStringLiteral("calibracion.bordes")},
+                      ids(D, QStringLiteral("CALIBRAR")));
+    ribbon_->addGroup(D, QStringLiteral("MÁQUINA"), {QStringLiteral("maquina.perfiles")},
+                      QStringList{QStringLiteral("maquina.perfiles")} + ids(D, QStringLiteral("MÁQUINA")));
 }
 
 QWidget *MainWindow::buildPreparePage()
@@ -1050,7 +1056,42 @@ void MainWindow::registerCommands()
     c->add({QStringLiteral("maquina.perfiles"), QStringLiteral("Perfiles de máquina"), QStringLiteral("machine"), K(),
             QStringLiteral("preparar"), QStringLiteral("PLACA")},
            [this] { openMachineDialog(); });
-    c->add({QStringLiteral("maquina.teclasMovimiento"), QStringLiteral("Teclas de movimiento"), QString(), K(),
+    // Dispositivo: trabajo, mover, calibrar (abren la pestaña y el panel interno que toca)
+    c->add({QStringLiteral("dispositivo.cargarTrabajo"), QStringLiteral("Cargar el trabajo"), QStringLiteral("load"), K(Qt::CTRL | Qt::Key_L),
+            QStringLiteral("dispositivo"), QStringLiteral("TRABAJO"), QStringLiteral("Genera el trabajo de la secuencia con las correcciones y lo carga")},
+           [this] {
+               showTab(TabCnc);
+               cncPage_->loadProjectJob();
+           });
+    c->add({QStringLiteral("maquina.home"), QStringLiteral("Home de la máquina"), QStringLiteral("homing"), K(Qt::CTRL | Qt::Key_H),
+            QStringLiteral("dispositivo"), QStringLiteral("MOVER"), QStringLiteral("Ciclo de home ($H) con los finales de carrera")},
+           [this] {
+               showTab(TabCnc);
+               cncPage_->homeMachine();
+           });
+    c->add({QStringLiteral("maquina.husillo"), QStringLiteral("Husillo / láser"), QStringLiteral("bolt"), K(),
+            QStringLiteral("dispositivo"), QStringLiteral("MÁQUINA"), QStringLiteral("Encender o apagar a mano")},
+           [this] {
+               showTab(TabCnc);
+               cncPage_->toggleSpindle();
+           });
+    const struct { const char *id, *name, *icon, *tabs, *group; } panels[] = {
+        {"calibracion.mapa", "Mapa de alturas", "grid", "Calibración|Mapa de alturas", "CALIBRAR"},
+        {"calibracion.fiduciales", "Fiduciales", "fiducial", "Calibración|Fiduciales", "CALIBRAR"},
+        {"calibracion.bordes", "Bordes", "probe", "Calibración|Bordes", "CALIBRAR"},
+        {"dispositivo.correcciones", "Correcciones", "sliders", "Correcciones", "CALIBRAR"},
+        {"dispositivo.consola", "Consola", "term", "Consola", "MÁQUINA"},
+    };
+    for (const auto &pd : panels) {
+        const QStringList tabs = QString::fromUtf8(pd.tabs).split(QLatin1Char('|'));
+        c->add({QString::fromLatin1(pd.id), QString::fromUtf8(pd.name), QString::fromLatin1(pd.icon), K(), QStringLiteral("dispositivo"),
+                QString::fromUtf8(pd.group)},
+               [this, tabs] {
+                   showTab(TabCnc);
+                   showInnerTabs(cncPage_, tabs);
+               });
+    }
+    c->add({QStringLiteral("maquina.teclasMovimiento"), QStringLiteral("Teclas de movimiento"), QStringLiteral("move"), K(),
             QStringLiteral("dispositivo"), QStringLiteral("MOVER")},
            [this] {
                showTab(TabCnc);
@@ -2004,6 +2045,16 @@ bool MainWindow::maybeSave()
     if (r == QMessageBox::Save)
         return save();
     return true;
+}
+
+void MainWindow::showInnerTabs(QWidget *root, const QStringList &titles)
+{
+    // Abre, por orden, la pestaña interna con cada título (p. ej. Calibración → Fiduciales)
+    for (const QString &t : titles)
+        for (auto *tw : root->findChildren<QTabWidget *>())
+            for (int i = 0; i < tw->count(); ++i)
+                if (tw->tabText(i).remove(QLatin1Char('&')) == t)
+                    tw->setCurrentIndex(i);
 }
 
 void MainWindow::openShortcutsDialog()

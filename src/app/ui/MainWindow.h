@@ -76,6 +76,8 @@ public:
     bool isHomeVisible() const;
     /// Ayuda → Atajos de teclado (reasignables).
     void openShortcutsDialog();
+    /// Abre, por orden, las pestañas internas de `root` con esos títulos.
+    static void showInnerTabs(QWidget *root, const QStringList &titles);
     class HomePage *homePage() const { return home_; }
     Tab currentTab() const;
     QWidget *page(Tab t) const;

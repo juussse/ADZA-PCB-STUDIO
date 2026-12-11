@@ -89,6 +89,7 @@ const QHash<QString, QString> &defs()
         {"nuevo_zip", "c1;M3 7H9L11 9H21V19H3Z;c2;M12 17V11M9.5 13.5L12 11L14.5 13.5"},
         {"nuevo_gcode", "c1;M6 3H14L18 7V21H6ZM14 3V7H18;c2;M9 11H15M9 14H15M9 17H13"},
         {"nuevo_vacio", "c1;M6 3H14L18 7V21H6ZM14 3V7H18;c2;M12 11V17M9 14H15"},
+        {"homing", "c1;M4 9V4H9M15 20H20V15;c2;M5 5L11 11;o 15 15 3"},
         {"vista_sup", "c1;M4 10V13L12 17L20 13V10;c2;M4 10L12 6L20 10L12 14Z"},
         {"vista_inf", "c1;M4 10L12 6L20 10L12 14ZM4 10V13M20 10V13;c2;M4 13L12 17L20 13"},
         {"pin", "M9 4H15L14 10L17 13H7L10 10ZM12 13V20"},

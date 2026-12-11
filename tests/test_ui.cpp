@@ -32,6 +32,7 @@
 #include "ui/kit/CommandRegistry.h"
 #include "ui/kit/Fields.h"
 #include "ui/kit/ViewBar.h"
+#include "ui/kit/Ribbon.h"
 #include "ui/kit/ShortcutsDialog.h"
 #include "ui/HomePage.h"
 #include "services/RecentProjects.h"
@@ -7147,6 +7148,40 @@ TEST_CASE("Rediseño fase 6: página de inicio con recientes y creación rápida
     dlg.findChild<QLineEdit *>("buscarAtajo")->setText("Ctrl+G");
     CHECK(dlg.rowOf("operaciones.generar") >= 0);
     CHECK(dlg.rowOf("operacion.aislamiento") == -1);
+    w.model()->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("Rediseño fase 5: Dispositivo en la cinta (trabajo, mover, calibrar, máquina)")
+{
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    auto *ribbon = w.ribbon();
+    REQUIRE(ribbon);
+    for (const char *id : {"dispositivo.cargarTrabajo", "dispositivo.enviar", "maquina.home", "maquina.teclasMovimiento",
+                           "calibracion.mapa", "calibracion.fiduciales", "calibracion.bordes", "maquina.perfiles"})
+        CHECK(ribbon->commandButton(QString::fromLatin1(id)));
+    for (const char *id : {"calibracion.mapa", "calibracion.fiduciales", "calibracion.bordes", "maquina.teclasMovimiento"})
+        CHECK_FALSE(w.commands()->action(QString::fromLatin1(id))->icon().isNull());
+    // «Fiduciales» abre Dispositivo → Calibración → Fiduciales
+    w.commands()->action("calibracion.fiduciales")->trigger();
+    CHECK(w.currentTab() == MainWindow::TabCnc);
+    bool calOpen = false, fidOpen = false;
+    for (auto *tw : w.cncPage()->findChildren<QTabWidget *>()) {
+        if (tw->isVisibleTo(w.cncPage()) && tw->tabText(tw->currentIndex()).remove('&') == "Calibración")
+            calOpen = true;
+        if (tw->tabText(tw->currentIndex()).remove('&') == "Fiduciales")
+            fidOpen = true;
+    }
+    CHECK(calOpen);
+    CHECK(fidOpen);
+    w.commands()->action("dispositivo.consola")->trigger();
+    bool console = false;
+    for (auto *tw : w.cncPage()->findChildren<QTabWidget *>())
+        console = console || tw->tabText(tw->currentIndex()).remove('&') == "Consola";
+    CHECK(console);
     w.model()->setModified(false);
     popup::setAutomaticAnswers(false);
 }
