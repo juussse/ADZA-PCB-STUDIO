@@ -604,15 +604,18 @@ void MainWindow::fillRibbon()
     ribbon_->addGroup(O, QStringLiteral("EXPORTAR"), {QStringLiteral("operaciones.exportar")}, ids(O, QStringLiteral("EXPORTAR")));
     ribbon_->addGroup(S, QStringLiteral("REPRODUCIR"), {QStringLiteral("operaciones.simular")}, ids(S, QStringLiteral("REPRODUCIR")));
     ribbon_->addGroup(S, QStringLiteral("EXPORTAR"), {QStringLiteral("operaciones.exportar")});
-    ribbon_->addGroup(D, QStringLiteral("TRABAJO"), {QStringLiteral("dispositivo.cargarTrabajo"), QStringLiteral("dispositivo.enviar")},
-                      ids(D, QStringLiteral("TRABAJO")));
-    ribbon_->addGroup(D, QStringLiteral("MOVER"), {QStringLiteral("maquina.home"), QStringLiteral("maquina.teclasMovimiento")},
+    // Como en A1: CONEXIÓN · MOVER · CALIBRAR · TRABAJO · CONSOLA
+    ribbon_->addGroup(D, QStringLiteral("CONEXIÓN"), {QStringLiteral("dispositivo.conexion"), QStringLiteral("maquina.perfiles")},
+                      QStringList{QStringLiteral("dispositivo.conexion"), QStringLiteral("maquina.perfiles")});
+    ribbon_->addGroup(D, QStringLiteral("MOVER"),
+                      {QStringLiteral("dispositivo.control"), QStringLiteral("maquina.home"), QStringLiteral("maquina.teclasMovimiento")},
                       ids(D, QStringLiteral("MOVER")));
     ribbon_->addGroup(D, QStringLiteral("CALIBRAR"),
                       {QStringLiteral("calibracion.mapa"), QStringLiteral("calibracion.fiduciales"), QStringLiteral("calibracion.bordes")},
                       ids(D, QStringLiteral("CALIBRAR")));
-    ribbon_->addGroup(D, QStringLiteral("MÁQUINA"), {QStringLiteral("maquina.perfiles")},
-                      QStringList{QStringLiteral("maquina.perfiles")} + ids(D, QStringLiteral("MÁQUINA")));
+    ribbon_->addGroup(D, QStringLiteral("TRABAJO"), {QStringLiteral("dispositivo.cargarTrabajo"), QStringLiteral("dispositivo.enviar")},
+                      ids(D, QStringLiteral("TRABAJO")));
+    ribbon_->addGroup(D, QStringLiteral("CONSOLA"), {QStringLiteral("dispositivo.consola")}, ids(D, QStringLiteral("CONSOLA")));
 }
 
 QWidget *MainWindow::buildPreparePage()
@@ -1150,7 +1153,7 @@ void MainWindow::registerCommands()
                cncPage_->homeMachine();
            });
     c->add({QStringLiteral("maquina.husillo"), QStringLiteral("Husillo / láser"), QStringLiteral("bolt"), K(),
-            QStringLiteral("dispositivo"), QStringLiteral("MÁQUINA"), QStringLiteral("Encender o apagar a mano")},
+            QStringLiteral("dispositivo"), QStringLiteral("MOVER"), QStringLiteral("Encender o apagar a mano")},
            [this] {
                showTab(TabCnc);
                cncPage_->toggleSpindle();
@@ -1160,7 +1163,8 @@ void MainWindow::registerCommands()
         {"calibracion.fiduciales", "Fiduciales", "fiducial", "Calibración|Fiduciales", "CALIBRAR"},
         {"calibracion.bordes", "Bordes", "probe", "Calibración|Bordes", "CALIBRAR"},
         {"dispositivo.correcciones", "Correcciones", "sliders", "Correcciones", "CALIBRAR"},
-        {"dispositivo.consola", "Consola", "term", "Consola", "MÁQUINA"},
+        {"dispositivo.consola", "Consola", "term", "Consola", "CONSOLA"},
+        {"dispositivo.programa", "Programa", "code", "Programa", "TRABAJO"},
     };
     for (const auto &pd : panels) {
         const QStringList tabs = QString::fromUtf8(pd.tabs).split(QLatin1Char('|'));
@@ -1171,6 +1175,18 @@ void MainWindow::registerCommands()
                    showInnerTabs(cncPage_, tabs);
                });
     }
+    c->add({QStringLiteral("dispositivo.conexion"), QStringLiteral("Máquinas y conexión"), QStringLiteral("plug"), K(),
+            QStringLiteral("dispositivo"), QStringLiteral("CONEXIÓN")},
+           [this] {
+               showTab(TabCnc);
+               cncPage_->showMachinesWindow();
+           });
+    c->add({QStringLiteral("dispositivo.control"), QStringLiteral("Control"), QStringLiteral("target"), K(),
+            QStringLiteral("dispositivo"), QStringLiteral("MOVER"), QStringLiteral("Estado, posición y movimiento a mano")},
+           [this] {
+               showTab(TabCnc);
+               cncPage_->showControlWindow();
+           });
     c->add({QStringLiteral("maquina.teclasMovimiento"), QStringLiteral("Teclas de movimiento"), QStringLiteral("move"), K(),
             QStringLiteral("dispositivo"), QStringLiteral("MOVER")},
            [this] {

@@ -7411,3 +7411,45 @@ TEST_CASE("Rediseño ronda 2: pestañas de proyectos, navegador flotante y cinta
     w.model()->setModified(false);
     popup::setAutomaticAnswers(false);
 }
+
+TEST_CASE("Rediseño ronda 2: Dispositivo como A1 (visor grande, CONTROL flotante, máquinas en CONEXIÓN)")
+{
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.showTab(MainWindow::TabCnc);
+    QApplication::processEvents();
+    auto *cnc = w.cncPage();
+    auto *control = cnc->controlWindow();
+    REQUIRE(control);
+    CHECK(control->isVisible());
+    // Estado, mover y trabajo dentro de CONTROL
+    CHECK(control->isAncestorOf(cnc->findChild<QWidget *>("estadoCnc")));
+    CHECK(control->isAncestorOf(cnc->findChild<QWidget *>("enviarPrograma")));
+    // El visor ocupa el ancho que deja CONTROL
+    auto *view = cnc->findChild<QWidget *>("visualizadorCnc");
+    REQUIRE(view);
+    CHECK(view->width() > cnc->width() - control->width() - 120);
+    // Máquinas: oculta hasta pedirla desde CONEXIÓN
+    CHECK_FALSE(cnc->machinesWindow()->isVisible());
+    w.commands()->action("dispositivo.conexion")->trigger();
+    CHECK(cnc->machinesWindow()->isVisible());
+    // Programa, consola, calibración y correcciones abajo; «Correcciones» por su título
+    w.commands()->action("dispositivo.correcciones")->trigger();
+    auto *tabs = cnc->findChild<QTabWidget *>("panelCnc");
+    REQUIRE(tabs);
+    CHECK(tabs->tabText(tabs->currentIndex()).remove('&') == "Correcciones");
+    CHECK(tabs->tabText(0).remove('&') == "Programa");
+    // Cerrar CONTROL devuelve el sitio al visor; «Control» de la cinta lo vuelve a abrir
+    const int before = view->width();
+    control->hide();
+    QApplication::processEvents();
+    CHECK(view->width() > before);
+    w.commands()->action("dispositivo.control")->trigger();
+    CHECK(control->isVisible());
+    for (const char *g : {"CONEXIÓN", "MOVER", "CALIBRAR", "TRABAJO", "CONSOLA"})
+        CHECK(w.ribbon()->groupButton("dispositivo", QString::fromUtf8(g)));
+    w.model()->setModified(false);
+    popup::setAutomaticAnswers(false);
+}

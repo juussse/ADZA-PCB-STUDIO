@@ -157,15 +157,15 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
     sender_->setLink(link_);
     calib_ = new CalibrationPage(model_, machineFn_, link_);
 
-    auto *split = new QSplitter(Qt::Horizontal);
-    mainSplit_ = split;
+    // Como en A1: el visualizador ocupa la página; máquinas y control flotan sobre él y abajo
+    // van programa, consola, calibración y correcciones en pestañas
     auto *root = new QHBoxLayout(this);
-    root->setContentsMargins(0, 0, 4, 4);
-    root->addWidget(split);
-    split->addWidget(new FitScrollArea(buildMachines(), 200));
-
-    // --- Izquierda: visualizador y programa ---------------------------------
+    root->setContentsMargins(0, 0, 0, 0);
+    rootLayout_ = root;
     auto *leftSplit = new QSplitter(Qt::Vertical);
+    mainSplit_ = leftSplit;
+    root->addWidget(leftSplit);
+    QWidget *machinesContent = buildMachines();
     {
         auto *w = new QWidget;
         auto *v = new QVBoxLayout(w);
@@ -213,6 +213,7 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         vbar->raise();
         view_->setViewCubeOrigin(QPointF(12 + vbar->width() + 10, 8));
         leftSplit->addWidget(w);
+        viewHost_ = w;
         connect(planBtn_, &QToolButton::toggled, this, [this](bool on) {
             if (on)
                 view_->setMode(SimulationView::Mode::Plan);
@@ -300,8 +301,12 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         row2->addStretch();
         row2->addWidget(new QLabel(QStringLiteral("Simulación:")));
         row2->addWidget(speed_);
-        v->addLayout(row2);
-        v->addLayout(row);
+        // Los botones del envío y el progreso van en la ventana CONTROL (como en A1)
+        jobBox_ = new QGroupBox(QStringLiteral("Trabajo"));
+        jobBox_->setObjectName(QStringLiteral("grupoTrabajo"));
+        auto *jv = new QVBoxLayout(jobBox_);
+        jv->addLayout(row2);
+        jv->addLayout(row);
         bar_ = new QProgressBar;
         bar_->setObjectName(QStringLiteral("barraProgreso"));
         bar_->setRange(0, 1000);
@@ -315,9 +320,9 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         remaining_->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         prow->addWidget(progress_, 1);
         prow->addWidget(remaining_);
-        v->addWidget(bar_);
-        v->addLayout(prow);
-        leftSplit->addWidget(g);
+        jv->addWidget(bar_);
+        jv->addLayout(prow);
+        programBox_ = g;
         connect(bLoad, &QPushButton::clicked, this, &CncPage::loadProjectJob);
         connect(bOpen, &QPushButton::clicked, this, [this] {
             QSettings s;
@@ -353,11 +358,6 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
             pushJobToView();
         });
     }
-    leftSplit->setStretchFactor(0, 3);
-    leftSplit->setStretchFactor(1, 2);
-    leftSplit->setCollapsible(0, false);
-    leftSplit->setCollapsible(1, false);
-    split->addWidget(leftSplit);
 
     // --- Derecha: estado, control y pestañas -----------------------------------
     auto *rightW = new QWidget;
@@ -615,6 +615,9 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
     auto *tabs = new QTabWidget;
     panelTabs_ = tabs;
     tabs->setObjectName(QStringLiteral("panelCnc"));
+    tabs->setDocumentMode(true);
+    programBox_->setTitle(QString());
+    tabs->addTab(programBox_, QStringLiteral("Programa"));
     {
         auto *w = new QWidget;
         auto *v = new QVBoxLayout(w);
@@ -664,30 +667,33 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         tabs->addTab(scroll, QStringLiteral("Calibración"));
     }
     tabs->addTab(new FitScrollArea(buildCorrections(), 80), QStringLiteral("Correcciones"));
-    // Estado y Mover arriba, pestañas abajo: el divisor deja más sitio a la calibración
-    auto *rightSplit = new QSplitter(Qt::Vertical);
-    rightSplit_ = rightSplit;
-    // Si la pantalla no es alta, Estado y Mover se desplazan en vez de encimarse
-    right->addStretch();
-    auto *rightScroll = new FitScrollArea(rightW, 200);
-    rightScroll->setObjectName(QStringLiteral("controlesCnc"));
-    rightSplit->addWidget(rightScroll);
-    rightSplit->addWidget(tabs);
-    rightSplit->setCollapsible(0, false);
-    rightSplit->setCollapsible(1, false);
     tabs->setMinimumHeight(150);
-    rightSplit->setStretchFactor(0, 0);
-    rightSplit->setStretchFactor(1, 1);
-    rightSplit->setMinimumWidth(380);
-    rightSplit->setMaximumWidth(660);
-    split->addWidget(rightSplit);
-    split->setStretchFactor(1, 3);
-    split->setStretchFactor(2, 2);
-    split->setCollapsible(1, false);
-    split->setSizes({250, 900, 560});
-    // Mientras el usuario no mueva los divisores, el reparto se adapta al tamaño de la ventana
-    connect(split, &QSplitter::splitterMoved, this, [this] { userSplit_ = true; });
-    connect(rightSplit, &QSplitter::splitterMoved, this, [this] { userSplit_ = true; });
+    leftSplit->addWidget(tabs);
+    leftSplit->setStretchFactor(0, 3);
+    leftSplit->setStretchFactor(1, 2);
+    leftSplit->setCollapsible(0, false);
+    leftSplit->setCollapsible(1, false);
+    leftSplit->setSizes({640, 240});
+    connect(leftSplit, &QSplitter::splitterMoved, this, [this] { userSplit_ = true; });
+    // Ventanas flotantes sobre el visualizador: MÁQUINAS (izquierda) y CONTROL (derecha)
+    machinesWindow_ = new FloatingPanel(QStringLiteral("Máquinas"), QStringLiteral("plug"), false, viewHost_);
+    machinesWindow_->setObjectName(QStringLiteral("ventanaMaquinas"));
+    machinesWindow_->setContent(machinesContent);
+    machinesWindow_->resize(260, 330);
+    machinesWindow_->placeAt(Qt::TopLeftCorner, 10);
+    machinesWindow_->move(70, 10);   // a la derecha de la barra de vista
+    machinesWindow_->hide();         // se abre con CONEXIÓN; el estado ya está en CONTROL
+    controlWindow_ = new FloatingPanel(QStringLiteral("Control"), QStringLiteral("move"), false, this);
+    controlWindow_->setObjectName(QStringLiteral("ventanaControl"));
+    right->addWidget(jobBox_);
+    right->addStretch();
+    rightW->setObjectName(QStringLiteral("controlesCnc"));
+    controlWindow_->setContent(rightW);
+    controlWindow_->resize(std::max(400, rightW->sizeHint().width() + 34), 520);
+    controlWindow_->setFillHeight(true);
+    controlWindow_->placeAt(Qt::TopRightCorner, 8);
+    controlWindow_->installEventFilter(this);
+    rightSplit_ = nullptr;
 
     // --- Conexiones ------------------------------------------------------------
     {
@@ -728,7 +734,7 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         view_->centerOn(x, y, z);
     });
     connect(calib_, &CalibrationPage::zoomToToolRequested, zoomTool_, &QToolButton::setChecked);
-    connect(calib_, &CalibrationPage::reviewRequested, this, [this] { panelTabs_->setCurrentIndex(2); });
+    connect(calib_, &CalibrationPage::reviewRequested, this, [this] { showPanelTab(QStringLiteral("Correcciones")); });
     connect(model_, &ProjectModel::boardChanged, this, &CncPage::pushJobToView);
     sender_->setSpeed(speed_->currentData().toDouble());
     // La máquina simulada se mueve en el tiempo al mismo ritmo que el ensayo del envío:
@@ -745,6 +751,25 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
 // ---------------------------------------------------------------------------
 // Envío
 // ---------------------------------------------------------------------------
+void CncPage::showPanelTab(const QString &title)
+{
+    for (int i = 0; i < panelTabs_->count(); ++i)
+        if (panelTabs_->tabText(i).remove(QLatin1Char('&')) == title)
+            panelTabs_->setCurrentIndex(i);
+}
+
+void CncPage::showControlWindow()
+{
+    controlWindow_->show();
+    controlWindow_->raise();
+}
+
+void CncPage::showMachinesWindow()
+{
+    machinesWindow_->show();
+    machinesWindow_->raise();
+}
+
 void CncPage::appendConsole(const QString &t)
 {
     console_->appendPlainText(t);
@@ -865,7 +890,7 @@ QWidget *CncPage::buildMachines()
     correctionsMini_->setWordWrap(true);
     v->addWidget(correctionsMini_);
     auto *review = new QPushButton(icons::icon(QStringLiteral("sliders")), QStringLiteral("Revisar"));
-    connect(review, &QPushButton::clicked, this, [this] { panelTabs_->setCurrentIndex(2); });
+    connect(review, &QPushButton::clicked, this, [this] { showPanelTab(QStringLiteral("Correcciones")); });
     v->addWidget(review);
     v->addStretch(1);
     refreshPorts();
@@ -874,6 +899,13 @@ QWidget *CncPage::buildMachines()
 
 bool CncPage::eventFilter(QObject *o, QEvent *e)
 {
+    // CONTROL ocupa todo el alto a la derecha: el visor y las pestañas le dejan su sitio
+    if (o == controlWindow_ && controlWindow_ && rootLayout_
+        && (e->type() == QEvent::Show || e->type() == QEvent::Hide || e->type() == QEvent::Resize)) {
+        const bool docked = controlWindow_->isVisible() && !controlWindow_->isDetached();
+        rootLayout_->setContentsMargins(0, 0, docked ? controlWindow_->width() + 16 : 0, 0);
+        return false;
+    }
     // Al perder el foco la ventana o la aplicación: se suelta todo (nunca queda moviéndose)
     if (jog_ && jog_->active()
         && (e->type() == QEvent::ApplicationDeactivate || e->type() == QEvent::WindowDeactivate
@@ -1008,19 +1040,12 @@ void CncPage::openJogKeysDialog()
 void CncPage::resizeEvent(QResizeEvent *e)
 {
     QWidget::resizeEvent(e);
-    if (userSplit_ || !mainSplit_ || !rightSplit_)
+    if (userSplit_ || !mainSplit_)
         return;
-    // Columna derecha: algo más de un tercio; Estado y Mover, como mucho el 45 % del alto
-    // (se desplazan si no caben): el resto para Consola / Calibración / Correcciones
-    const int W = mainSplit_->width(), H = rightSplit_->height();
-    if (W > 0) {
-        const int machines = 230, right = std::max(400, static_cast<int>(W * 0.36));
-        mainSplit_->setSizes({machines, std::max(300, W - machines - right), right});
-    }
-    if (H > 0) {
-        const int top = std::min(rightSplit_->widget(0)->sizeHint().height(), static_cast<int>(H * 0.45));
-        rightSplit_->setSizes({top, std::max(150, H - top)});
-    }
+    // Mientras no se mueva el divisor: el visualizador, el 70 % del alto
+    const int H = mainSplit_->height();
+    if (H > 0)
+        mainSplit_->setSizes({static_cast<int>(H * 0.7), std::max(150, H - static_cast<int>(H * 0.7))});
 }
 
 void CncPage::hideEvent(QHideEvent *e)

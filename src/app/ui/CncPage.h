@@ -26,6 +26,8 @@
 #include <functional>
 
 class QCheckBox;
+class QHBoxLayout;
+class QGroupBox;
 class QComboBox;
 class QToolButton;
 class QSpinBox;
@@ -81,6 +83,12 @@ public:
     CncPage(ProjectModel *model, MachineFn machine, QWidget *parent = nullptr);
 
     CalibrationPage *calibration() const { return calib_; }
+    /// Ventanas flotantes sobre el visualizador (como en A1) y pestañas de abajo.
+    void showControlWindow();
+    void showMachinesWindow();
+    void showPanelTab(const QString &title);
+    class FloatingPanel *controlWindow() const { return controlWindow_; }
+    class FloatingPanel *machinesWindow() const { return machinesWindow_; }
     /// Máquina simulada (siempre existe; activa salvo con GRBL conectado).
     SimulatedMachineLink *machineLink() const { return simLink_; }
     /// Máquina con la que se trabaja ahora (simulada o GRBL).
@@ -271,6 +279,12 @@ private:
     QLabel *state_, *work_, *machinePos_;
     QLabel *tile_[3];
     QTabWidget *panelTabs_;
+    QWidget *viewHost_ = nullptr;
+    QGroupBox *programBox_ = nullptr;
+    QGroupBox *jobBox_ = nullptr;
+    ::QHBoxLayout *rootLayout_ = nullptr;
+    class FloatingPanel *controlWindow_ = nullptr;
+    class FloatingPanel *machinesWindow_ = nullptr;
     QComboBox *step_;
     QSplitter *mainSplit_ = nullptr, *rightSplit_ = nullptr;
     bool userSplit_ = false;   ///< el usuario movió un divisor: se respeta su reparto
