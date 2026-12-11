@@ -71,6 +71,7 @@ add_library(adza_app_ui STATIC
     ui/kit/ViewBar.h           ui/kit/ViewBar.cpp
     ui/kit/ShortcutsDialog.h   ui/kit/ShortcutsDialog.cpp
     ui/kit/ErrorReportDialog.h ui/kit/ErrorReportDialog.cpp
+    ui/kit/NavigatorPanel.h    ui/kit/NavigatorPanel.cpp
     ui/kit/Ribbon.h            ui/kit/Ribbon.cpp
     ui/HomePage.h              ui/HomePage.cpp
 )

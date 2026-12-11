@@ -68,6 +68,8 @@ public:
     QWidget *operationWindow() const { return editorArea_; }
     /// Icono de dos tonos de un tipo de operación (cam::OperationType).
     static QString operationIconName(int type);
+    /// Ancho que tapa el navegador flotante a la izquierda (para ajustar la vista).
+    void setNavigatorInset(int px) { navInset_ = px; updateOperationWindow(selectedOperation()); }
     /// Añade una pausa justo después de la operación seleccionada.
     int addPause();
     /// Abre el diálogo de exportación de G-code.
@@ -125,6 +127,8 @@ private:
     QWidget *strip_ = nullptr;                   ///< línea de tiempo de la secuencia
     QHBoxLayout *chips_ = nullptr;
     QList<QToolButton *> chipButtons_;
+    QList<QWidget *> chipSeparators_;
+    int navInset_ = 0;
     QLabel *stripTotal_ = nullptr;
     QStringList lastWarnings_;
     void refreshStrip();

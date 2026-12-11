@@ -144,17 +144,19 @@ QMenu::item:disabled { color: @disabled; }
 QMenu::separator { height: 1px; background: @border; margin: 4px 6px; }
 
 QWidget#barraSuperior { background: @top; }
-QWidget#barraAplicacion, QWidget#filaPestanas { background: @top; }
+QWidget#barraAplicacion { background: @top; }
+QWidget#filaPestanas { background: @header; }
 QToolButton#menuAplicacion { color: @topText; border: none; border-radius: 3px; padding: 1px 9px 3px 9px; font-size: 13pt; }
 QToolButton#menuAplicacion:hover, QToolButton[accesoRapido="true"]:hover { background: @topHover; }
 QToolButton[accesoRapido="true"] { border: none; border-radius: 3px; padding: 4px; background: transparent; }
-QToolButton#selectorModo { color: @topText; background: @topButton; border: 1px solid @topBorder; border-radius: 3px;
-    padding: 2px 10px; margin: 3px 0; font-weight: 600; font-size: 8pt; }
+QToolButton#selectorModo { color: @text; background: @panel; border: 1px solid @border2; border-radius: 3px;
+    padding: 2px 12px; margin: 0; font-weight: 700; font-size: 8.5pt; min-width: 96px; }
+QWidget#columnaCinta { background: @header; border-bottom: 1px solid @border; }
 QToolButton#selectorModo:hover { border-color: @tabLine; }
 QPushButton[pestanaCinta="true"] { background: transparent; color: @topMuted; border: none; border-top: 2px solid transparent;
     border-radius: 0; padding: 5px 14px 6px 14px; min-height: 0; font-weight: 600; }
 QPushButton[pestanaCinta="true"]:hover { color: @topText; }
-QPushButton[pestanaCinta="true"]:checked { background: @header; color: @text; border-top: 2px solid @tabLine;
+QPushButton[pestanaCinta="true"]:checked { background: @panel; color: @text; border-top: 2px solid @tabLine;
     border-top-left-radius: 3px; border-top-right-radius: 3px; }
 QStackedWidget#filaGrupos { background: @header; border-bottom: 1px solid @border; }
 QStackedWidget#filaGrupos > QWidget { background: @header; }
@@ -168,6 +170,13 @@ QToolButton#nombreGrupo:hover { color: @text; background: transparent; }
 QFrame#separadorGrupo { background: @border; border: none; margin: 6px 3px; }
 QLabel#nombreAplicacion { color: @topText; font-weight: 700; font-size: 11pt; padding: 0 18px 0 6px; }
 QLabel#nombreProyecto { color: @topMuted; padding: 0 10px; }
+QTabBar#pestanasDocumentos { background: transparent; }
+QTabBar#pestanasDocumentos::tab { background: transparent; color: @topMuted; border: none; border-top: 2px solid transparent;
+    padding: 6px 4px 7px 10px; margin: 0 1px 0 0; min-width: 90px; max-width: 220px; }
+QTabBar#pestanasDocumentos::tab:selected { background: @header; color: @text; border-top: 2px solid @tabLine; }
+QTabBar#pestanasDocumentos::tab:hover:!selected { color: @topText; background: @topHover; }
+QToolButton[cerrarDocumento="true"] { border: none; background: transparent; padding: 2px; border-radius: 2px; }
+QToolButton[cerrarDocumento="true"]:hover { background: @topHover; }
 QPushButton[pestana="true"] { background: transparent; color: @topMuted; border: none; border-bottom: 3px solid transparent;
     border-radius: 0; padding: 0 18px; min-height: 44px; font-weight: 600; }
 QPushButton[pestana="true"]:hover { color: @topText; }
@@ -214,14 +223,27 @@ QToolButton[riel="true"]:checked { background: @sel; color: #FFFFFF; }
 QWidget#barraHerramientas { background: @panel; border-bottom: 1px solid @border; }
 QToolButton[menuVista="true"] { border: 1px solid @border2; padding: 4px 10px; }
 QWidget#barraVista { background: @header; border-bottom: 1px solid @border; }
+QFrame#navegador, QFrame#navegadorPreparar, QFrame#navegadorOperaciones { background: transparent; border: none; }
+QWidget#cabeceraNavegador { background: @panel; border: 1px solid @border2; border-left: 2px solid @tabLine; border-radius: 3px; }
+QLabel#tituloNavegador { color: @text; font-weight: 600; font-size: 8pt; letter-spacing: 1px; }
+QTreeWidget#arbolNavegador { background: transparent; border: none; color: @text; outline: none; }
+QTreeWidget#arbolNavegador::item { padding: 2px 4px; border: none; }
+QToolButton[ojoNavegador="true"] { border: none; background: transparent; padding: 0; }
+QToolButton[ojoNavegador="true"]:hover { background: @selLight; }
+QTreeWidget#arbolNavegador::item:hover { background: @selLight; }
+QTreeWidget#arbolNavegador::item:selected { background: @selLight; color: @text; }
+QWidget#barraVista[flotante="true"] { background: @panel; border: 1px solid @border2; border-radius: 4px; }
 QWidget#paginaInicio, QWidget#inicioPrincipal { background: @ground; }
 QWidget#lineaTiempo { background: @header; border-top: 1px solid @border; }
 QWidget#pasosHost, QScrollArea#pasosLineaTiempo { background: transparent; }
-QToolButton[chipPaso="true"] { background: @panel; border: 1px solid @border; border-radius: 14px; padding: 3px 12px 3px 8px; color: @text; text-align: left; }
+QToolButton[chipPaso="true"] { background: @panel; border: 1px solid @border; border-radius: 0; padding: 4px 8px; color: @text; }
 QToolButton[chipPaso="true"]:hover { border-color: @border2; background: @selLight; }
-QToolButton[chipPaso="true"]:checked { border: 1px solid @sel; background: @selLight; color: @accent; }
-QToolButton[chipPaso="true"][pausa="true"] { background: transparent; border-style: dashed; padding: 3px 8px; color: @muted; }
-QToolButton[chipPaso="true"][desactivado="true"] { color: @muted; }
+QToolButton[chipPaso="true"]:checked { border: 1px solid @accent; background: @selLight; }
+QToolButton[chipPaso="true"][pausa="true"] { background: transparent; border-color: transparent; padding: 4px 4px; }
+QToolButton[chipPaso="true"][desactivado="true"] { background: transparent; }
+QFrame#separadorPaso { background: @border2; border: none; }
+QToolButton[botonLineaTiempo="true"] { border: none; border-radius: 0; padding: 4px; background: transparent; }
+QToolButton[botonLineaTiempo="true"]:hover { background: @selLight; }
 QPushButton[botonLineaTiempo="true"] { padding: 0; }
 QLabel#totalLineaTiempo { color: @text; padding: 0 8px; }
 QWidget#detalleSecuencia { background: @ground; border-top: 1px solid @border; }

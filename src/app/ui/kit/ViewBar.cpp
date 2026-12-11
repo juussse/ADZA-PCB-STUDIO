@@ -5,6 +5,7 @@
 
 #include <QAction>
 #include <QButtonGroup>
+#include <QEvent>
 #include <QFont>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -144,6 +145,39 @@ void ViewBar::setCoordinates(const QPointF &w)
 void ViewBar::clearCoordinates()
 {
     coords_->setText(QStringLiteral("X —   Y —"));
+}
+
+void ViewBar::floatOver(QWidget *host, int bottomMargin)
+{
+    host_ = host;
+    bottomMargin_ = bottomMargin;
+    setParent(host);
+    setProperty("flotante", true);
+    if (coords_)
+        coords_->hide();
+    lay_->setContentsMargins(4, 3, 4, 3);
+    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    host->installEventFilter(this);
+    placeOverHost();
+    show();
+    raise();
+}
+
+void ViewBar::placeOverHost()
+{
+    if (!host_)
+        return;
+    adjustSize();
+    move((host_->width() - width()) / 2, host_->height() - height() - bottomMargin_);
+}
+
+bool ViewBar::eventFilter(QObject *o, QEvent *e)
+{
+    if (o == host_ && (e->type() == QEvent::Resize || e->type() == QEvent::Show)) {
+        placeOverHost();
+        raise();
+    }
+    return QWidget::eventFilter(o, e);
 }
 
 } // namespace adza::app

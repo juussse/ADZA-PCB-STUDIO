@@ -1408,7 +1408,7 @@ QString PcbViewer::measurementText() const
 
 void PcbViewer::drawOverlay(QPainter &p)
 {
-    double chipRight = 0;
+    double chipRight = 0, chipTop = height() - 30.0, chipHeight = 22;
     // Indicador de la cara vista: etiqueta grafito con filete del color de acento
     {
         const QString txt = side_ == ViewSide::Top ? QStringLiteral("CARA SUPERIOR")
@@ -1419,8 +1419,8 @@ void PcbViewer::drawOverlay(QPainter &p)
         f.setLetterSpacing(QFont::PercentageSpacing, 106);
         p.setFont(f);
         QFontMetrics fm(f);
-        // Arriba a la izquierda: a la derecha suele estar la ventana flotante
-        const QRectF box(8, 8, fm.horizontalAdvance(txt) + 20, fm.height() + 8);
+        // Abajo a la izquierda: arriba están el navegador y la ventana flotante
+        const QRectF box(10, height() - fm.height() - 18, fm.horizontalAdvance(txt) + 20, fm.height() + 8);
         p.setPen(Qt::NoPen);
         const bool dark = theme::viewportBackground().lightness() < 128;
         p.setBrush(dark ? QColor(44, 46, 51, 225) : QColor(255, 255, 255, 230));
@@ -1431,6 +1431,8 @@ void PcbViewer::drawOverlay(QPainter &p)
         p.drawText(box.adjusted(4, 0, 0, 0), Qt::AlignCenter, txt);
         p.setFont(font());
         chipRight = box.right();
+        chipTop = box.top();
+        chipHeight = box.height();
     }
     const QRectF b = model_->visibleBounds();
     if (b.isNull() || b.width() <= 0)
@@ -1441,11 +1443,9 @@ void PcbViewer::drawOverlay(QPainter &p)
     p.setBrush(Qt::NoBrush);
     p.drawRect(s);
     p.setPen(QColor(230, 230, 230, 200));
-    const QString dims = QStringLiteral("%1 × %2 mm   (X %3 … %4, Y %5 … %6)")
-                             .arg(mm(b.width(), 2), mm(b.height(), 2), mm(b.left(), 2), mm(b.right(), 2),
-                                  mm(b.top(), 2), mm(b.bottom(), 2));
-    const double room = width() - chipRight - 24;
-    p.drawText(QRectF(chipRight + 12, 8, room, 22), Qt::AlignLeft | Qt::AlignVCenter,
+    const QString dims = QStringLiteral("%1 × %2 mm").arg(mm(b.width(), 2), mm(b.height(), 2));
+    const double room = std::max(40.0, width() / 2.0 - 190 - chipRight);   // sin llegar a la barra de vista
+    p.drawText(QRectF(chipRight + 10, chipTop, room, chipHeight), Qt::AlignLeft | Qt::AlignVCenter,
                QFontMetrics(font()).elidedText(dims, Qt::ElideRight, static_cast<int>(room)));
 }
 

@@ -5,6 +5,7 @@
 #include "board/WorkMaterial.h"
 #include "machine/MachineProfile.h"
 #include "services/ImportService.h"
+#include "services/ProjectModel.h"
 
 #include <QElapsedTimer>
 #include <QFutureWatcher>
@@ -24,6 +25,7 @@ class QPushButton;
 class QSplitter;
 class QToolButton;
 class QVBoxLayout;
+class QTabBar;
 class QTabWidget;
 class QTableWidget;
 class QStackedWidget;
@@ -77,6 +79,17 @@ public:
     bool isHomeVisible() const;
     /// Ayuda → Atajos de teclado (reasignables).
     void openShortcutsDialog();
+    // ----- Pestañas de proyectos (varios archivos abiertos, como en Fusion) -----
+    int documentCount() const;
+    int currentDocument() const { return activeDoc_; }
+    /// Pasa a otra pestaña; no se puede mientras se envía a la CNC o se generan trayectorias.
+    bool switchDocument(int index);
+    /// Pestaña nueva con un proyecto vacío (en el modo de trabajo actual) y pasa a ella.
+    int addDocument();
+    /// Cierra una pestaña (pregunta si guardar). La última se queda como proyecto vacío.
+    bool closeDocument(int index);
+    QTabBar *documentTabs() const { return docTabs_; }
+    class NavigatorPanel *navigator(Tab t) const { return t == TabOperations ? navOps_ : navPrep_; }
     /// «Reportar error»: toma la hora y una captura en el acto y pide la descripción. Con
     /// `description` no vacía guarda sin preguntar (pruebas). Devuelve el reporte guardado.
     QJsonObject reportError(const QString &description = QString());
@@ -217,6 +230,13 @@ private:
     void createFromHome(const QString &kind);
     QList<QPushButton *> tabButtons_;
     QLabel *projectLabel_ = nullptr;
+    QTabBar *docTabs_ = nullptr;
+    class NavigatorPanel *navPrep_ = nullptr;
+    class NavigatorPanel *navOps_ = nullptr;
+    QList<ProjectDocument> docs_;   ///< la activa (activeDoc_) vive en model_; su entrada no se usa
+    int activeDoc_ = 0;
+    void refreshDocumentTabs();
+    bool documentSwitchBlocked();
     class Ribbon *ribbon_ = nullptr;
     QToolButton *appMenuButton_ = nullptr;   ///< menú ≡ con los menús de siempre
     QToolButton *modeSelector_ = nullptr;    ///< Fresado PCB / Sender G-code

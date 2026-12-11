@@ -37,6 +37,7 @@
 #include "HomePage.h"
 #include "kit/ShortcutsDialog.h"
 #include "kit/ErrorReportDialog.h"
+#include "kit/NavigatorPanel.h"
 #include "services/RecentProjects.h"
 
 #include <QAction>
@@ -78,6 +79,7 @@
 #include <QUrl>
 #include <QTreeWidget>
 #include <QStatusBar>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QToolBar>
@@ -402,6 +404,25 @@ MainWindow::MainWindow(QWidget *parent)
     bugBtn->setDefaultAction(commands_->action(QStringLiteral("ayuda.reportarError")));
     bugBtn->setIconSize(QSize(14, 14));
     statusBar()->addPermanentWidget(bugBtn);
+    // Navegador flotante (como A1) sobre el visor de Preparar y el de Operaciones
+    navPrep_ = new NavigatorPanel(model_, viewArea_);
+    navPrep_->setObjectName(QStringLiteral("navegadorPreparar"));
+    navOps_ = new NavigatorPanel(model_, opsPage_->viewer()->parentWidget());
+    navOps_->setObjectName(QStringLiteral("navegadorOperaciones"));
+    viewer_->setFitInsets(QMargins(navPrep_->width() + 20, 0, 0, 50));
+    opsPage_->setNavigatorInset(navOps_->width() + 20);
+    for (auto *nav : {navPrep_, navOps_}) {
+        nav->setMachineName(QString::fromStdString(machine_.name));
+        connect(nav, &NavigatorPanel::sectionRequested, this, [this](const QString &key) {
+            showTab(TabPrepare);
+            if (floatingSection() != key)
+                toggleFloatingSection(key);
+        });
+        connect(nav, &NavigatorPanel::operationRequested, this, [this](int i) {
+            showTab(TabOperations);
+            opsPage_->selectOperation(i);
+        });
+    }
     if (store_->ensureDefault())
         messages_->addMessage(Severity::Info, QString(),
                               QStringLiteral("Se creó el perfil de máquina «Genmitsu 3020-PRO MAX V2» en %1")
@@ -411,8 +432,9 @@ MainWindow::MainWindow(QWidget *parent)
     updateTitle();
     setExpertMode(QSettings().value(QStringLiteral("interfaz/experto"), true).toBool());
     applyWorkMode(false);
-    if (QSettings().value(QStringLiteral("interfaz/panelContraido"), false).toBool())
-        setSidebarCollapsed(true);
+    // Como en A1: sin panel lateral fijo; el navegador abre cada sección en una ventana flotante
+    setSidebarCollapsed(true);
+    sideStack_->hide();
 
     QSettings s;
     restoreGeometry(s.value(QStringLiteral("ventana/geometria")).toByteArray());
@@ -453,11 +475,41 @@ QWidget *MainWindow::buildTopBar()
     quickBar_ = new QHBoxLayout;
     quickBar_->setSpacing(0);
     app->addLayout(quickBar_);
+    // Pestañas de proyectos abiertos: nombre y «*» si hay cambios sin guardar
+    docs_.resize(1);
+    docTabs_ = new QTabBar;
+    docTabs_->setObjectName(QStringLiteral("pestanasDocumentos"));
+    docTabs_->setDocumentMode(true);
+    docTabs_->setMovable(false);
+    docTabs_->setExpanding(false);
+    docTabs_->setElideMode(Qt::ElideMiddle);
+    docTabs_->setDrawBase(false);
+    docTabs_->setUsesScrollButtons(true);
+    docTabs_->addTab(QStringLiteral("Sin título"));
+    connect(docTabs_, &QTabBar::currentChanged, this, [this](int i) {
+        if (i >= 0 && i != activeDoc_ && !switchDocument(i)) {
+            const QSignalBlocker block(docTabs_);
+            docTabs_->setCurrentIndex(activeDoc_);
+        }
+    });
+    app->addSpacing(12);
+    app->addWidget(docTabs_, 0, Qt::AlignBottom);
+    auto *addDoc = new QToolButton;
+    addDoc->setObjectName(QStringLiteral("nuevaPestana"));
+    addDoc->setIcon(icons::icon(QStringLiteral("plus")));
+    addDoc->setIconSize(QSize(14, 14));
+    addDoc->setProperty("accesoRapido", true);
+    addDoc->setToolTip(QStringLiteral("Nuevo proyecto en otra pestaña (Ctrl+N)"));
+    addDoc->setAutoRaise(true);
+    connect(addDoc, &QToolButton::clicked, this, [this] {
+        addDocument();
+        showWork();
+    });
+    app->addWidget(addDoc);
     app->addStretch(1);
-    projectLabel_ = new QLabel;
+    projectLabel_ = new QLabel;   // el nombre ya está en la pestaña; queda para el título de la ventana
     projectLabel_->setObjectName(QStringLiteral("nombreProyecto"));
-    app->addWidget(projectLabel_);
-    app->addStretch(1);
+    projectLabel_->hide();
     // Recuperación de mapas de alturas (solo un icono con su menú)
     {
         auto *rec = new QToolButton;
@@ -478,7 +530,8 @@ QWidget *MainWindow::buildTopBar()
     modeSelector_->setPopupMode(QToolButton::InstantPopup);
     modeSelector_->setToolButtonStyle(Qt::ToolButtonTextOnly);
     modeSelector_->setToolTip(QStringLiteral("Modo de trabajo"));
-    ribbon_->tabLead()->addWidget(modeSelector_);
+    modeSelector_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+    ribbon_->leadColumn()->addWidget(modeSelector_);
 
     const QStringList keys = {QStringLiteral("preparar"), QStringLiteral("operaciones"), QStringLiteral("simular"),
                               QStringLiteral("dispositivo")};
@@ -514,8 +567,10 @@ void MainWindow::fillRibbon()
     homeBtn->setObjectName(QStringLiteral("inicioPestanas"));
     homeBtn->setDefaultAction(c->action(QStringLiteral("aplicacion.inicio")));
     homeBtn->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    homeBtn->setIconSize(QSize(18, 18));
-    ribbon_->tabLead()->addWidget(homeBtn);
+    homeBtn->setIconSize(QSize(16, 16));
+    homeBtn->setProperty("accesoRapido", true);
+    // Como en A1: en la barra de la aplicación, justo antes de las pestañas de proyectos
+    ribbon_->appBar()->insertWidget(ribbon_->appBar()->indexOf(docTabs_), homeBtn);
     auto *modeMenu = new QMenu(modeSelector_);
     modeMenu->addAction(c->action(QStringLiteral("modo.pcb")));
     modeMenu->addAction(c->action(QStringLiteral("modo.sender")));
@@ -524,14 +579,17 @@ void MainWindow::fillRibbon()
     auto ids = [c](const QString &tab, const QString &group) { return c->ids(tab, group); };
     const QString P = QStringLiteral("preparar"), O = QStringLiteral("operaciones"), S = QStringLiteral("simular"),
                   D = QStringLiteral("dispositivo");
-    ribbon_->addGroup(P, QStringLiteral("ARCHIVOS"), {QStringLiteral("archivos.importar"), QStringLiteral("seccion.programa")},
-                      ids(P, QStringLiteral("ARCHIVOS")));
+    // Como en A1: IMPORTAR · CAPAS · MÁQUINA · PLACA · COLOCAR · INSPECCIONAR
+    ribbon_->addGroup(P, QStringLiteral("IMPORTAR"),
+                      {QStringLiteral("archivos.importar"), QStringLiteral("archivos.importarZip"), QStringLiteral("seccion.programa")},
+                      ids(P, QStringLiteral("IMPORTAR")));
+    ribbon_->addGroup(P, QStringLiteral("CAPAS"), {QStringLiteral("seccion.capas"), QStringLiteral("seccion.archivos")},
+                      ids(P, QStringLiteral("CAPAS")));
+    ribbon_->addGroup(P, QStringLiteral("MÁQUINA"), {QStringLiteral("seccion.maquina")}, ids(P, QStringLiteral("MÁQUINA")));
     ribbon_->addGroup(P, QStringLiteral("PLACA"),
-                      {QStringLiteral("seccion.maquina"), QStringLiteral("seccion.placa"), QStringLiteral("seccion.material")},
+                      {QStringLiteral("seccion.placa"), QStringLiteral("seccion.material"), QStringLiteral("seccion.secciones")},
                       ids(P, QStringLiteral("PLACA")));
-    ribbon_->addGroup(P, QStringLiteral("DISEÑO"), {QStringLiteral("seccion.capas"), QStringLiteral("seccion.colocacion")},
-                      ids(P, QStringLiteral("DISEÑO")));
-    ribbon_->addGroup(P, QStringLiteral("SECCIONES"), {QStringLiteral("seccion.secciones")}, ids(P, QStringLiteral("SECCIONES")));
+    ribbon_->addGroup(P, QStringLiteral("COLOCAR"), {QStringLiteral("seccion.colocacion")}, ids(P, QStringLiteral("COLOCAR")));
     ribbon_->addGroup(P, QStringLiteral("INSPECCIONAR"), {QStringLiteral("vista.medir"), QStringLiteral("vista.ajustar")},
                       {QStringLiteral("vista.medir"), QStringLiteral("vista.ajustar"), QStringLiteral("vista.acercar"),
                        QStringLiteral("vista.alejar"), QStringLiteral("vista.superior"), QStringLiteral("vista.inferior"),
@@ -807,7 +865,6 @@ QWidget *MainWindow::buildViewerPane()
     viewBar_->moreMenu()->addAction(actGrid);
     viewBar_->moreMenu()->addAction(actArea);
     toolbarCoords_ = viewBar_->coordinatesLabel();
-    vl->addWidget(viewBar_);
 
     // --- Visor, con sitio para la ventana flotante -----------------------------------
     viewArea_ = new QWidget;
@@ -818,6 +875,7 @@ QWidget *MainWindow::buildViewerPane()
     viewStack_->addWidget(viewer3d_);
     al->addWidget(viewStack_);
     vl->addWidget(viewArea_, 1);
+    viewBar_->floatOver(viewArea_);   // píldora flotante abajo al centro, como en A1
     floatPanel_ = new FloatingPanel(QString(), QString(), false, viewArea_);
     floatPanel_->resize(400, 420);
     floatPanel_->hide();
@@ -919,7 +977,7 @@ void MainWindow::toggleFloatingSection(const QString &key)
     const int want = std::max(400, sec.widget->sizeHint().width() + 34);
     const int wantH = sec.widget->sizeHint().height() + 70;
     floatPanel_->resize(std::min(want, viewArea_->width() - 24), std::min(wantH, viewArea_->height() - 24));
-    floatPanel_->placeAt(Qt::TopLeftCorner);
+    floatPanel_->placeAt(Qt::TopRightCorner);   // a la izquierda está el navegador
     floatPanel_->show();
     floatPanel_->raise();
     if (sec.railButton)
@@ -980,16 +1038,16 @@ void MainWindow::registerCommands()
     c->add({QStringLiteral("proyecto.guardarComo"), QStringLiteral("Guardar proyecto como"), QString(), K(K::SaveAs), g, QStringLiteral("PROYECTO")},
            [this] { saveAs(); });
     actImport_ = c->add({QStringLiteral("archivos.importar"), QStringLiteral("Importar archivos de fabricación"), QStringLiteral("load"),
-                         K(Qt::CTRL | Qt::Key_I), QStringLiteral("preparar"), QStringLiteral("ARCHIVOS")},
+                         K(Qt::CTRL | Qt::Key_I), QStringLiteral("preparar"), QStringLiteral("IMPORTAR")},
                         [this] { chooseFiles(); });
     actImportZip_ = c->add({QStringLiteral("archivos.importarZip"), QStringLiteral("Importar ZIP"), QString(), K(),
-                            QStringLiteral("preparar"), QStringLiteral("ARCHIVOS")},
+                            QStringLiteral("preparar"), QStringLiteral("IMPORTAR")},
                            [this] { chooseZip(); });
     c->add({QStringLiteral("archivos.recargarGcode"), QStringLiteral("Recargar G-code"), QStringLiteral("refresh"), K(Qt::CTRL | Qt::Key_R),
-            QStringLiteral("preparar"), QStringLiteral("ARCHIVOS")},
+            QStringLiteral("preparar"), QStringLiteral("IMPORTAR")},
            [this] { reloadGcodeInteractive(); });
     c->add({QStringLiteral("archivos.quitarCapas"), QStringLiteral("Quitar todas las capas"), QStringLiteral("trash"), K(),
-            QStringLiteral("preparar"), QStringLiteral("ARCHIVOS")},
+            QStringLiteral("preparar"), QStringLiteral("IMPORTAR")},
            [this] { model_->clear(); });
     c->add({QStringLiteral("aplicacion.salir"), QStringLiteral("Salir"), QString(), K(K::Quit), g, QStringLiteral("PROYECTO")},
            [this] { close(); });
@@ -1076,7 +1134,7 @@ void MainWindow::registerCommands()
             QStringLiteral("operaciones"), QStringLiteral("HERRAMIENTAS")},
            [this] { openToolLibrary(); });
     c->add({QStringLiteral("maquina.perfiles"), QStringLiteral("Perfiles de máquina"), QStringLiteral("machine"), K(),
-            QStringLiteral("preparar"), QStringLiteral("PLACA")},
+            QStringLiteral("preparar"), QStringLiteral("MÁQUINA")},
            [this] { openMachineDialog(); });
     // Dispositivo: trabajo, mover, calibrar (abren la pestaña y el panel interno que toca)
     c->add({QStringLiteral("dispositivo.cargarTrabajo"), QStringLiteral("Cargar el trabajo"), QStringLiteral("load"), K(Qt::CTRL | Qt::Key_L),
@@ -1122,6 +1180,15 @@ void MainWindow::registerCommands()
     c->add({QStringLiteral("ayuda.exportarReporteUso"), QStringLiteral("Exportar reporte de uso"), QStringLiteral("export"), K(), g,
             QStringLiteral("AYUDA")},
            [this] { exportUsageReport(); });
+    c->add({QStringLiteral("documento.cerrar"), QStringLiteral("Cerrar pestaña"), QStringLiteral("x"), K(Qt::CTRL | Qt::Key_W), g,
+            QStringLiteral("PROYECTO")},
+           [this] { closeDocument(activeDoc_); });
+    c->add({QStringLiteral("documento.siguiente"), QStringLiteral("Siguiente pestaña"), QString(), K(Qt::CTRL | Qt::Key_Tab), g,
+            QStringLiteral("PROYECTO")},
+           [this] {
+               if (docs_.size() > 1)
+                   switchDocument((activeDoc_ + 1) % int(docs_.size()));
+           });
     c->add({QStringLiteral("ayuda.reportarError"), QStringLiteral("Reportar error"), QStringLiteral("bug"),
             K(Qt::CTRL | Qt::SHIFT | Qt::Key_E), g, QStringLiteral("AYUDA"),
             QStringLiteral("Describir un error en el momento en que ocurre (se guarda con lo que se hizo justo antes)")},
@@ -1148,12 +1215,14 @@ void MainWindow::registerCommands()
     // Secciones de Preparar: cada una abre su ventana flotante sobre el visor
     for (const auto &sec : sections_) {
         QString group = QStringLiteral("PLACA");
-        if (sec.key == QLatin1String("archivos") || sec.key == QLatin1String("programa"))
-            group = QStringLiteral("ARCHIVOS");
-        else if (sec.key == QLatin1String("capas") || sec.key == QLatin1String("colocacion"))
-            group = QStringLiteral("DISEÑO");
-        else if (sec.key == QLatin1String("secciones"))
-            group = QStringLiteral("SECCIONES");
+        if (sec.key == QLatin1String("programa"))
+            group = QStringLiteral("IMPORTAR");
+        else if (sec.key == QLatin1String("capas") || sec.key == QLatin1String("archivos"))
+            group = QStringLiteral("CAPAS");
+        else if (sec.key == QLatin1String("colocacion"))
+            group = QStringLiteral("COLOCAR");
+        else if (sec.key == QLatin1String("maquina"))
+            group = QStringLiteral("MÁQUINA");
         const QString key = sec.key;
         c->add({QStringLiteral("seccion.") + key, sec.title, sec.icon, K(), QStringLiteral("preparar"), group},
                [this, key] {
@@ -1769,6 +1838,9 @@ void MainWindow::setActiveMachine(const QString &name)
     }
     store_->setActiveName(name);
     machine_ = p;
+    for (auto *nav : {navPrep_, navOps_})
+        if (nav)
+            nav->setMachineName(name);
     if (auto *cal = calibrationPage())
         cal->refresh();   // sondas del perfil en Dispositivo → Calibración
     viewer_->setMachine(p);
@@ -1973,9 +2045,16 @@ void MainWindow::closeEvent(QCloseEvent *e)
         }
         cncPage_->stopJob();
     }
-    if (!maybeSave()) {
-        e->ignore();
-        return;
+    // Cada pestaña con cambios: se pasa a ella y se pregunta
+    for (int i = 0; i < docs_.size(); ++i) {
+        const bool mod = i == activeDoc_ ? model_->isModified() : docs_[i].modified;
+        if (!mod)
+            continue;
+        if (!switchDocument(i) || !maybeSave()) {
+            e->ignore();
+            return;
+        }
+        model_->setModified(false);
     }
     usage(QStringLiteral("operacion"), {{QStringLiteral("nombre"), QStringLiteral("salir")}});
     QSettings s;
@@ -2058,6 +2137,151 @@ void MainWindow::updateTitle()
     setWindowTitle(QStringLiteral("%1%2 — Adza PCB Studio").arg(name, model_->isModified() ? "*" : ""));
     if (projectLabel_)
         projectLabel_->setText(name + (model_->isModified() ? QStringLiteral(" (sin guardar)") : QString()));
+    refreshDocumentTabs();
+    for (auto *nav : {navPrep_, navOps_})
+        if (nav)
+            nav->setDocumentName(name);
+}
+
+// ----- Pestañas de proyectos ------------------------------------------------
+namespace {
+QString documentName(const QString &path)
+{
+    if (path.isEmpty())
+        return QStringLiteral("Sin título");
+    QString n = QFileInfo(path).fileName();
+    for (const char *ext : {".adza.zip", ".adza"})
+        if (n.endsWith(QLatin1String(ext), Qt::CaseInsensitive))
+            n.chop(int(qstrlen(ext)));
+    return n;
+}
+} // namespace
+
+int MainWindow::documentCount() const
+{
+    return int(docs_.size());
+}
+
+void MainWindow::refreshDocumentTabs()
+{
+    if (!docTabs_)
+        return;
+    const QSignalBlocker block(docTabs_);
+    while (docTabs_->count() < docs_.size())
+        docTabs_->addTab(QString());
+    while (docTabs_->count() > docs_.size())
+        docTabs_->removeTab(docTabs_->count() - 1);
+    for (int i = 0; i < docs_.size(); ++i) {
+        const bool active = i == activeDoc_;
+        const QString path = active ? model_->filePath() : docs_[i].filePath;
+        const bool mod = active ? model_->isModified() && !model_->isEmptyDocument() : docs_[i].modified;
+        docTabs_->setTabText(i, documentName(path) + (mod ? QStringLiteral(" *") : QString()));
+        docTabs_->setTabIcon(i, icons::icon(QStringLiteral("file")));
+        if (!docTabs_->tabButton(i, QTabBar::RightSide) || !docTabs_->tabButton(i, QTabBar::RightSide)->property("cerrarDocumento").toBool()) {
+            auto *x = new QToolButton;
+            x->setProperty("cerrarDocumento", true);
+            x->setIcon(icons::icon(QStringLiteral("x")));
+            x->setIconSize(QSize(10, 10));
+            x->setAutoRaise(true);
+            x->setToolTip(QStringLiteral("Cerrar (Ctrl+W)"));
+            connect(x, &QToolButton::clicked, this, [this, x] {
+                for (int k = 0; k < docTabs_->count(); ++k)
+                    if (docTabs_->tabButton(k, QTabBar::RightSide) == x) {
+                        closeDocument(k);
+                        return;
+                    }
+            });
+            docTabs_->setTabButton(i, QTabBar::RightSide, x);
+        }
+        docTabs_->setTabToolTip(i, path.isEmpty() ? QStringLiteral("Proyecto sin guardar") : QDir::toNativeSeparators(path));
+    }
+    docTabs_->setCurrentIndex(activeDoc_);
+}
+
+bool MainWindow::documentSwitchBlocked()
+{
+    QString why;
+    if (cncPage_->sender()->busy())
+        why = QStringLiteral("Se está enviando un programa a la CNC.");
+    else if (opsPage_->isBusy())
+        why = QStringLiteral("Se están generando trayectorias.");
+    else if (watcher_.isRunning())
+        why = QStringLiteral("Se están importando archivos.");
+    if (why.isEmpty())
+        return false;
+    notifications_->notify(Severity::Warning, QStringLiteral("Cambiar de proyecto"), why + QStringLiteral(" Espere a que termine."));
+    return true;
+}
+
+bool MainWindow::switchDocument(int index)
+{
+    if (index < 0 || index >= docs_.size())
+        return false;
+    if (index == activeDoc_)
+        return true;
+    if (documentSwitchBlocked())
+        return false;
+    usage(QStringLiteral("operacion"), {{QStringLiteral("nombre"), QStringLiteral("cambiar_pestana")}});
+    docs_[activeDoc_] = model_->takeDocument();
+    activeDoc_ = index;
+    model_->loadDocument(docs_[index]);
+    docs_[index] = ProjectDocument();   // vive en el modelo mientras esté activa
+    messages_->clear();
+    viewer_->fitToContent();
+    viewer3d_->fitToBoard();
+    updateTitle();
+    return true;
+}
+
+int MainWindow::addDocument()
+{
+    if (documentSwitchBlocked())
+        return -1;
+    ProjectDocument blank;
+    blank.mode = model_->workMode();
+    docs_.append(blank);
+    const int i = int(docs_.size()) - 1;
+    refreshDocumentTabs();
+    if (!switchDocument(i)) {
+        docs_.removeLast();
+        refreshDocumentTabs();
+        return -1;
+    }
+    showTab(TabPrepare);
+    return i;
+}
+
+bool MainWindow::closeDocument(int index)
+{
+    if (index < 0 || index >= docs_.size())
+        return false;
+    if (index != activeDoc_ && !switchDocument(index))
+        return false;
+    if (!maybeSave())
+        return false;
+    if (docs_.size() == 1) {
+        // La última: se queda como proyecto vacío
+        model_->reset({}, board::BoardSetup{}, {}, {}, {}, calib::ProjectCalibration(), model_->workMode());
+        model_->setFilePath({});
+        messages_->clear();
+        updateTitle();
+        return true;
+    }
+    if (documentSwitchBlocked())
+        return false;
+    // Se carga la vecina y se quita esta
+    const int next = index > 0 ? index - 1 : 1;
+    activeDoc_ = next;
+    model_->loadDocument(docs_[next]);
+    docs_[next] = ProjectDocument();
+    docs_.removeAt(index);
+    if (activeDoc_ > index)
+        --activeDoc_;
+    messages_->clear();
+    viewer_->fitToContent();
+    viewer3d_->fitToBoard();
+    updateTitle();
+    return true;
 }
 
 bool MainWindow::maybeSave()
@@ -2121,16 +2345,14 @@ bool MainWindow::isHomeVisible() const
 void MainWindow::createFromHome(const QString &kind)
 {
     usage(QStringLiteral("operacion"), {{QStringLiteral("nombre"), QStringLiteral("crear_desde_inicio")}, {QStringLiteral("tipo"), kind}});
+    newProject();   // en otra pestaña si ya hay algo abierto
+    if (!model_->isEmptyDocument() || !model_->filePath().isEmpty())
+        return;   // no se pudo abrir otra pestaña (envío a la CNC, generación en curso)
     if (kind == QLatin1String("gcode")) {
         setWorkMode(board::WorkMode::Standard, false);
     } else if (model_->isStandardMode()) {
         setWorkMode(board::WorkMode::Pcb, false);
     }
-    const QString path = model_->filePath();
-    newProject();
-    if (model_->count() > 0 || model_->filePath() != QString())
-        return;   // «Cancelar» al preguntar si se guardaba el anterior
-    Q_UNUSED(path);
     showWork();
     if (kind == QLatin1String("gerber"))
         chooseFiles();
@@ -2142,9 +2364,12 @@ void MainWindow::createFromHome(const QString &kind)
 
 void MainWindow::newProject()
 {
-    if (!maybeSave())
-        return;
     usage(QStringLiteral("operacion"), {{QStringLiteral("nombre"), QStringLiteral("nuevo_proyecto")}});
+    // Con algo abierto, el proyecto nuevo va en otra pestaña
+    if (!model_->isEmptyDocument() || !model_->filePath().isEmpty()) {
+        addDocument();
+        return;
+    }
     // El proyecto nuevo sigue en el modo de trabajo en que se estaba
     model_->reset({}, board::BoardSetup{}, {}, {}, {}, calib::ProjectCalibration(), model_->workMode());
     model_->setFilePath({});
@@ -2155,8 +2380,6 @@ void MainWindow::newProject()
 
 void MainWindow::chooseOpenProject()
 {
-    if (!maybeSave())
-        return;
     QSettings s;
     const QString f = QFileDialog::getOpenFileName(this, QStringLiteral("Abrir proyecto"),
                                                    s.value(QStringLiteral("rutas/proyectos")).toString(),
@@ -2169,6 +2392,23 @@ void MainWindow::chooseOpenProject()
 
 bool MainWindow::openProject(const QString &path)
 {
+    // Ya abierto en una pestaña: se pasa a ella
+    const QString canon = QFileInfo(path).absoluteFilePath();
+    for (int i = 0; i < docs_.size(); ++i) {
+        const QString p = i == activeDoc_ ? model_->filePath() : docs_[i].filePath;
+        if (!p.isEmpty() && QFileInfo(p).absoluteFilePath() == canon) {
+            const bool ok = switchDocument(i);
+            showWork();
+            return ok;
+        }
+    }
+    // Con algo abierto, en una pestaña nueva
+    int added = -1;
+    if (!model_->isEmptyDocument() || !model_->filePath().isEmpty() || model_->isModified()) {
+        added = addDocument();
+        if (added < 0)
+            return false;
+    }
     QApplication::setOverrideCursor(Qt::BusyCursor);
     QElapsedTimer loadClock;
     loadClock.start();
@@ -2180,6 +2420,8 @@ bool MainWindow::openProject(const QString &path)
                                         {QStringLiteral("capas"), static_cast<qint64>(r.layers.size())},
                                         {QStringLiteral("duracion_ms"), loadClock.elapsed()}});
     if (!r.ok) {
+        if (added >= 0)
+            closeDocument(added);
         QMessageBox::warning(this, QStringLiteral("Abrir proyecto"), r.error);
         return false;
     }

@@ -16,6 +16,7 @@
 #include <QWidget>
 
 class QHBoxLayout;
+class QVBoxLayout;
 class QPushButton;
 class QStackedWidget;
 class QToolButton;
@@ -34,6 +35,8 @@ public:
     QHBoxLayout *appBar() const { return appBar_; }
     /// Lado izquierdo de la fila de pestañas (selector de modo de trabajo).
     QHBoxLayout *tabLead() const { return tabLead_; }
+    /// Columna a la izquierda que abarca pestañas y grupos (el selector de modo, como en A1).
+    QVBoxLayout *leadColumn() const { return leadColumn_; }
 
     /// Añade una pestaña; devuelve su botón (el texto se muestra en mayúsculas).
     QPushButton *addTab(const QString &key, const QString &title);
@@ -57,6 +60,7 @@ private:
     CommandRegistry *commands_;
     QHBoxLayout *appBar_;
     QHBoxLayout *tabLead_;
+    QVBoxLayout *leadColumn_ = nullptr;
     QHBoxLayout *tabRow_;
     QStackedWidget *groups_;
     QButtonGroup *tabGroup_;

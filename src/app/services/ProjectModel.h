@@ -98,6 +98,15 @@ struct ProjectSnapshot {
     gcode::JobTransform jobTransform;
 };
 
+/// Un proyecto abierto en una pestaña (rediseño v0.14.3): su estado completo, con las
+/// trayectorias ya calculadas, para cambiar de pestaña sin volver a generar.
+struct ProjectDocument {
+    ProjectSnapshot snap;
+    board::WorkMode mode = board::WorkMode::Pcb;
+    QString filePath;
+    bool modified = false;
+};
+
 class ProjectModel : public QObject {
     Q_OBJECT
 public:
@@ -247,6 +256,12 @@ public:
     /// Deshacer: copia del estado y vuelta a él (las operaciones conservan sus trayectorias).
     ProjectSnapshot snapshot() const;
     void restore(const ProjectSnapshot &s);
+    /// Estado completo del documento (pestañas de proyectos).
+    ProjectDocument takeDocument() const;
+    /// Carga un documento guardado con takeDocument(): como abrirlo (borra el deshacer).
+    void loadDocument(const ProjectDocument &d);
+    /// Sin capas, operaciones ni programas.
+    bool isEmptyDocument() const { return layers_.isEmpty() && ops_.isEmpty() && gcode_.isEmpty(); }
     void reset(const QList<LayerItem> &layers, const board::BoardSetup &b,
                const board::DesignPlacement &placement = {}, const QList<cam::OperationSpec> &ops = {},
                const SequenceSettings &settings = {}, const calib::ProjectCalibration &calibration = calib::ProjectCalibration(),
@@ -275,6 +290,7 @@ signals:
 
 private:
     void recomputePlacedBounds();
+    void applySnapshot(const ProjectSnapshot &s);
     void invalidateOperations();
     /// Pone al día las pausas automáticas (si están activadas). Devuelve true
     /// si cambió la estructura de la secuencia (y emite operationsChanged).

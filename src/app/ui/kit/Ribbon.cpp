@@ -39,10 +39,27 @@ Ribbon::Ribbon(CommandRegistry *commands, QWidget *parent)
     tabLead_->setContentsMargins(0, 0, 10, 0);
     tabRow_->addLayout(tabLead_);
     tabRow_->addStretch(1);
-    v->addWidget(tabs);
-
+    // Como en A1: una columna a la izquierda que ocupa las pestañas y los grupos (selector de modo)
+    auto *body = new QWidget;
+    body->setObjectName(QStringLiteral("cuerpoCinta"));
+    auto *bh = new QHBoxLayout(body);
+    bh->setContentsMargins(0, 0, 0, 0);
+    bh->setSpacing(0);
+    auto *lead = new QWidget;
+    lead->setObjectName(QStringLiteral("columnaCinta"));
+    lead->setAttribute(Qt::WA_StyledBackground, true);
+    leadColumn_ = new QVBoxLayout(lead);
+    leadColumn_->setContentsMargins(8, 6, 6, 6);
+    leadColumn_->setSpacing(0);
+    bh->addWidget(lead);
+    auto *right = new QVBoxLayout;
+    right->setContentsMargins(0, 0, 0, 0);
+    right->setSpacing(0);
+    right->addWidget(tabs);
     groups_->setObjectName(QStringLiteral("filaGrupos"));
-    v->addWidget(groups_);
+    right->addWidget(groups_);
+    bh->addLayout(right, 1);
+    v->addWidget(body);
     tabGroup_->setExclusive(true);
     connect(tabGroup_, &QButtonGroup::idClicked, this, [this](int i) {
         setCurrentTab(i);
@@ -85,8 +102,9 @@ QWidget *Ribbon::addGroup(const QString &tabKey, const QString &name, const QStr
     if (!row)
         return nullptr;
     // Separador entre grupos
+    QFrame *sep = nullptr;
     if (row->count() > 1) {
-        auto *sep = new QFrame;
+        sep = new QFrame;
         sep->setObjectName(QStringLiteral("separadorGrupo"));
         sep->setFrameShape(QFrame::VLine);
         sep->setFixedWidth(1);
@@ -132,6 +150,24 @@ QWidget *Ribbon::addGroup(const QString &tabKey, const QString &name, const QStr
     gv->addWidget(label, 0, Qt::AlignHCenter);
     row->insertWidget(row->count() - 1, g);
     groupButtons_.insert(tabKey + QLatin1Char('/') + name, label);
+    // Un grupo sin ningún botón visible (todos de otro modo de trabajo) no se muestra
+    QList<QAction *> bigActions;
+    for (const QString &id : big)
+        if (QAction *a = commands_->action(id))
+            bigActions << a;
+    if (!bigActions.isEmpty()) {
+        auto refresh = [g, sep, bigActions] {
+            bool any = false;
+            for (auto *a : bigActions)
+                any = any || a->isVisible();
+            g->setVisible(any);
+            if (sep)
+                sep->setVisible(any);
+        };
+        refresh();
+        for (auto *a : bigActions)
+            connect(a, &QAction::changed, g, refresh);
+    }
     return g;
 }
 

@@ -259,7 +259,6 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     vbar->addTool(aFit);
     vbar->addTool(aOnly);
     vbar->addTool(aWidth);
-    rv->addWidget(vbar);
     viewer_ = new PcbViewer(model_);
     viewer_->setShowMachineArea(false);
     viewer_->setLayerDimming(0.45); // las trayectorias destacan sobre el cobre
@@ -269,6 +268,7 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     vh->setContentsMargins(0, 0, 0, 0);
     vh->addWidget(viewer_);
     rv->addWidget(viewHost, 1);
+    vbar->floatOver(viewHost);   // píldora flotante abajo al centro, como en A1
     split->addWidget(center);
     split->addWidget(drawer_);
     split->setCollapsible(0, false);
@@ -340,16 +340,43 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     strip_->setObjectName(QStringLiteral("lineaTiempo"));
     strip_->setAttribute(Qt::WA_StyledBackground, true);
     auto *stl = new QHBoxLayout(strip_);
-    stl->setContentsMargins(8, 5, 8, 5);
-    stl->setSpacing(6);
+    stl->setContentsMargins(8, 4, 8, 4);
+    stl->setSpacing(4);
+    // Como en A1: navegación por los pasos a la izquierda, solo iconos; añadir está en CREAR
+    btnAdd->hide();
     stl->addWidget(btnAdd);
+    auto navButton = [this, stl](const char *name, const char *icon, const QString &tip, auto fn) {
+        auto *b = new QToolButton;
+        b->setObjectName(QLatin1String(name));
+        b->setProperty("botonLineaTiempo", true);
+        b->setIcon(icons::icon(QLatin1String(icon)));
+        b->setIconSize(QSize(14, 14));
+        b->setToolTip(tip);
+        b->setAutoRaise(true);
+        connect(b, &QToolButton::clicked, this, fn);
+        stl->addWidget(b);
+        return b;
+    };
+    auto stepTo = [this](int delta, bool absolute) {
+        const int n = model_->operationCount();
+        if (n == 0)
+            return;
+        int i = absolute ? (delta < 0 ? 0 : n - 1) : std::clamp(selectedOperation() + delta, 0, n - 1);
+        selectOperation(i);
+    };
+    navButton("pasoPrimero", "prev", QStringLiteral("Primer paso"), [stepTo] { stepTo(-1, true); });
+    navButton("pasoAnterior", "left", QStringLiteral("Paso anterior"), [stepTo] { stepTo(-1, false); });
+    navButton("simularLineaTiempo", "play", QStringLiteral("Simular (F5)"), [this] { btnSim_->click(); });
+    navButton("pasoSiguiente", "right", QStringLiteral("Paso siguiente"), [stepTo] { stepTo(1, false); });
+    navButton("pasoUltimo", "next", QStringLiteral("Último paso"), [stepTo] { stepTo(1, true); });
+    stl->addSpacing(14);
     auto *chipScroll = new QScrollArea;
     chipScroll->setObjectName(QStringLiteral("pasosLineaTiempo"));
     chipScroll->setWidgetResizable(true);
     chipScroll->setFrameShape(QFrame::NoFrame);
     chipScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     chipScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-    chipScroll->setFixedHeight(54);
+    chipScroll->setFixedHeight(36);
     auto *chipHost = new QWidget;
     chipHost->setObjectName(QStringLiteral("pasosHost"));
     chips_ = new QHBoxLayout(chipHost);
@@ -371,12 +398,15 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     btnGenAll_->setIcon(icons::icon(QStringLiteral("refresh")));
     compact(btnSim_, QStringLiteral("Simular (F5)"));
     compact(btnExport_, QStringLiteral("Exportar G-code (Ctrl+E)"));
-    stl->addWidget(btnGenAll_);
-    stl->addWidget(btnSim_);
-    stl->addWidget(btnExport_);
+    // Generar, simular y exportar están en la cinta (GENERAR, EXPORTAR) y en el botón de reproducir
+    for (auto *b : {btnGenAll_, btnSim_, btnExport_}) {
+        stl->addWidget(b);
+        b->hide();
+    }
+    stripTotal_->hide();
     auto *detail = new QToolButton;
     detail->setObjectName(QStringLiteral("verDetalleSecuencia"));
-    detail->setIcon(icons::icon(QStringLiteral("expand")));
+    detail->setIcon(icons::icon(QStringLiteral("cog")));
     detail->setToolTip(QStringLiteral("Detalle de la secuencia y resumen"));
     detail->setCheckable(true);
     detail->setAutoRaise(true);
@@ -757,6 +787,11 @@ void OperationsPage::refreshStrip()
         c->deleteLater();
     }
     chipButtons_.clear();
+    for (auto *sep : chipSeparators_) {
+        chips_->removeWidget(sep);
+        sep->deleteLater();
+    }
+    chipSeparators_.clear();
     const int sel = selectedOperation();
     double total = 0;
     int pending = 0;
@@ -770,7 +805,7 @@ void OperationsPage::refreshStrip()
         b->setCheckable(true);
         b->setChecked(i == sel);
         b->setAutoRaise(true);
-        b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        b->setToolButtonStyle(Qt::ToolButtonIconOnly);
         b->setIcon(icons::icon(operationIconName(static_cast<int>(sp.type)), operationAccent(sp.type)));
         b->setIconSize(QSize(18, 18));
         QString t;
@@ -788,13 +823,27 @@ void OperationsPage::refreshStrip()
                 + (ready ? minutes(op.result->stats.estimatedSeconds) : QStringLiteral("sin generar"));
         }
         b->setText(t);
-        b->setToolTip(QStringLiteral("Paso %1 · %2").arg(i + 1).arg(QString::fromStdString(sp.isPause() ? sp.pauseMessage : sp.name)));
+        b->setToolTip(QStringLiteral("Paso %1 · %2").arg(i + 1).arg(t.replace(QLatin1Char('\n'), QStringLiteral(" · "))));
+        if (sp.isPause()) {   // las pausas, entre separadores
+            auto *sep = new QFrame;
+            sep->setObjectName(QStringLiteral("separadorPaso"));
+            sep->setFixedSize(1, 18);
+            chips_->insertWidget(chips_->count() - 1, sep);
+            chipSeparators_ << sep;
+        }
         b->setEnabled(true);
         if (!sp.enabled)
             b->setProperty("desactivado", true);
         connect(b, &QToolButton::clicked, this, [this, i] { selectOperation(i); });
         chips_->insertWidget(chips_->count() - 1, b);
         chipButtons_ << b;
+        if (sp.isPause()) {
+            auto *sep = new QFrame;
+            sep->setObjectName(QStringLiteral("separadorPaso"));
+            sep->setFixedSize(1, 18);
+            chips_->insertWidget(chips_->count() - 1, sep);
+            chipSeparators_ << sep;
+        }
     }
     stripTotal_->setText(model_->operationCount() == 0
                              ? QString()
@@ -1065,7 +1114,8 @@ void OperationsPage::updateOperationWindow(int i)
     if (!opWindow_)
         return;
     const bool show = !simple_ && i >= 0 && i < model_->operationCount();
-    viewer_->setFitInsets(show ? QMargins(0, 0, opWindow_->width() + 20, 0) : QMargins());
+    // Libres: el navegador (izquierda), la ventana de la operación (derecha) y la barra de vista (abajo)
+    viewer_->setFitInsets(QMargins(navInset_, 0, show ? opWindow_->width() + 20 : 0, 50));
     if (show) {
         const auto &s = model_->operation(i).spec;
         opWindow_->setTitle(QString::fromStdString(s.name), operationIconName(static_cast<int>(s.type)));

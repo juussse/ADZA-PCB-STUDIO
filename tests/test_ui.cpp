@@ -35,6 +35,7 @@
 #include "ui/kit/Ribbon.h"
 #include "ui/kit/ShortcutsDialog.h"
 #include "ui/kit/ErrorReportDialog.h"
+#include "ui/kit/NavigatorPanel.h"
 #include "ui/HomePage.h"
 #include "services/RecentProjects.h"
 #include "ui/Icons.h"
@@ -62,6 +63,7 @@
 #include <QComboBox>
 #include <QMenu>
 #include <QTreeWidget>
+#include <QTabBar>
 
 #include <QApplication>
 #include <QElapsedTimer>
@@ -2894,14 +2896,16 @@ TEST_CASE("0.10.0: interruptor PCB / Sender estándar, degradado verde y botones
     auto *boardPanel = w.findChild<BoardSetupPanel *>();
     REQUIRE(material);
     REQUIRE(boardPanel);
+    // Las secciones viven en el panel lateral oculto (se abren flotantes desde el navegador):
+    // cuenta si cada una está marcada como oculta por el modo
     // Modo PCB (por defecto): sin velo, con Operaciones y la placa
     CHECK(m->workMode() == board::WorkMode::Pcb);
     CHECK(pcbBtn->isChecked());
     CHECK_FALSE(veil->isVisible());
     CHECK(opsTab->isVisible());
     CHECK(gen->isEnabled());
-    CHECK(boardPanel->isVisible());
-    CHECK_FALSE(material->isVisible());
+    CHECK_FALSE(boardPanel->isHidden());
+    CHECK(material->isHidden());
 
     // Al pasar a Sender estándar el degradado aparece poco a poco
     w.showTab(MainWindow::TabOperations);
@@ -2921,13 +2925,13 @@ TEST_CASE("0.10.0: interruptor PCB / Sender estándar, degradado verde y botones
     // Sin Operaciones ni Generar; Preparar muestra el material y no la placa
     REQUIRE(QTest_wait([&] { return !opsTab->isVisible() && !gen->isEnabled(); }, 3000));
     CHECK(w.currentTab() == MainWindow::TabPrepare);
-    CHECK(material->isVisible());
-    CHECK_FALSE(boardPanel->isVisible());
+    CHECK_FALSE(material->isHidden());
+    CHECK(boardPanel->isHidden());
     // El modo experto no vuelve a mostrar las secciones de PCB
     w.setExpertMode(false);
     w.setExpertMode(true);
-    CHECK_FALSE(boardPanel->isVisible());
-    CHECK(material->isVisible());
+    CHECK(boardPanel->isHidden());
+    CHECK_FALSE(material->isHidden());
     // El panel cambia el material del proyecto y la simulación lo usa
     auto *type = w.findChild<QComboBox *>("tipoMaterial");
     auto *thick = w.findChild<QDoubleSpinBox *>("alturaMaterialBase");
@@ -2950,8 +2954,8 @@ TEST_CASE("0.10.0: interruptor PCB / Sender estándar, degradado verde y botones
     CHECK(veil->isAnimating());
     REQUIRE(QTest_wait([&] { return !veil->isVisible(); }, 3000));
     REQUIRE(QTest_wait([&] { return opsTab->isVisible() && gen->isEnabled(); }, 3000));
-    CHECK(boardPanel->isVisible());
-    CHECK_FALSE(material->isVisible());
+    CHECK_FALSE(boardPanel->isHidden());
+    CHECK(material->isHidden());
 
     // Botones sin redondeo
     theme::apply(*qApp, theme::current());
@@ -3553,6 +3557,10 @@ TEST_CASE("0.10.7: Preparar: caché con margen, franja al instante al salir de e
     w.importGcode({arcs});
     w.showTab(MainWindow::TabPrepare);
     auto *viewer = w.viewer();
+    // Encuadre centrado en todo el visor (sin descontar el navegador flotante): las cuentas de
+    // los arrastres de abajo suponen que el programa sobra por los cuatro lados
+    viewer->setFitInsets(QMargins());
+    viewer->fitToContent();
     viewer->grab();
     MESSAGE("primer dibujo en el acto (solo lo visible): " << viewer->standardDragStats().lastSyncMs << " ms");
     REQUIRE(QTest_wait([&] { QApplication::processEvents(); return !viewer->standardRenderRunning(); }));
@@ -7308,5 +7316,98 @@ TEST_CASE("Rediseño ronda 2: «Reportar error» guarda la hora, la captura y lo
     const QByteArray bytes = z.readAll();
     CHECK(bytes.contains("reportes_error.jsonl"));
     CHECK(bytes.contains("reportes/"));
+    popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("Rediseño ronda 2: pestañas de proyectos, navegador flotante y cinta como A1")
+{
+    popup::setAutomaticAnswers(true);
+    QTemporaryDir tmp;
+    auto write = [](const QString &p, const QByteArray &c) {
+        QFile o(p);
+        REQUIRE(o.open(QIODevice::WriteOnly));
+        o.write(c);
+    };
+    const QString bot = tmp.path() + "/p-B_Cu.gbr", edge = tmp.path() + "/p-Edge_Cuts.gbr";
+    write(bot, "%TF.FileFunction,Copper,L2,Bot*%\n%FSLAX26Y26*%\n%MOMM*%\n%ADD10R,2X2*%\n%ADD11C,0.4*%\nD10*\n"
+               "X8000000Y10000000D03*\nX22000000Y10000000D03*\nD11*\nX8000000Y10000000D02*\nX22000000Y10000000D01*\nM02*\n");
+    write(edge, "%TF.FileFunction,Profile,NP*%\n%FSLAX26Y26*%\n%MOMM*%\n%ADD10C,0.1*%\nD10*\nG01*\nX0Y0D02*\n"
+                "X30000000Y0D01*\nX30000000Y20000000D01*\nX0Y20000000D01*\nX0Y0D01*\nM02*\n");
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    QEventLoop loop;
+    QObject::connect(&w, &MainWindow::importFinished, &loop, &QEventLoop::quit);
+    QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+    w.importPaths({bot, edge});
+    loop.exec();
+    auto *m = w.model();
+    REQUIRE(m->count() == 2);
+    auto *tabs = w.documentTabs();
+    REQUIRE(tabs);
+    CHECK(tabs->count() == 1);
+    CHECK(tabs->tabText(0).endsWith(" *"));   // sin guardar
+    // Navegador: capas con ojo; el ojo oculta la capa
+    auto *nav = w.navigator(MainWindow::TabPrepare);
+    REQUIRE(nav);
+    CHECK(nav->isVisible());
+    CHECK(nav->item("maquina"));
+    REQUIRE(nav->item("capa_0"));
+    auto *eye = nav->tree()->findChild<QToolButton *>("ojoCapa_0");
+    REQUIRE(eye);
+    eye->click();
+    CHECK_FALSE(m->at(0).visible);
+    eye->click();
+    CHECK(m->at(0).visible);
+    // Un clic en «Placa» abre su sección flotante en Preparar
+    emit nav->tree()->itemClicked(nav->item("placa"), 0);
+    CHECK(w.floatingSection() == "placa");
+    // Operación: aparece en el navegador de Operaciones y la selecciona
+    w.operationsPage()->addOperation(adza::cam::OperationType::Contour);
+    QApplication::processEvents();
+    auto *navOps = w.navigator(MainWindow::TabOperations);
+    REQUIRE(navOps->item("operacion_0"));
+    emit navOps->tree()->itemClicked(navOps->item("operacion_0"), 0);
+    CHECK(w.currentTab() == MainWindow::TabOperations);
+    CHECK(w.operationsPage()->selectedOperation() == 0);
+    // Pestaña nueva: proyecto vacío; al volver, el primero sigue con sus capas y su operación
+    const int opsBefore = m->operationCount();
+    CHECK(w.addDocument() == 1);
+    CHECK(tabs->count() == 2);
+    CHECK(w.currentDocument() == 1);
+    CHECK(m->count() == 0);
+    CHECK(tabs->tabText(1) == "Sin título");
+    CHECK(w.switchDocument(0));
+    CHECK(m->count() == 2);
+    CHECK(m->operationCount() == opsBefore);
+    CHECK(m->isModified());
+    // Guardar: el asterisco desaparece y el nombre es el del archivo
+    const QString path = tmp.path() + "/placa_demo.adza";
+    REQUIRE(w.saveProjectAs(path));
+    CHECK(tabs->tabText(0) == "placa_demo");
+    // Abrir el mismo archivo pasa a su pestaña en vez de duplicarla
+    CHECK(w.switchDocument(1));
+    CHECK(w.openProject(path));
+    CHECK(w.currentDocument() == 0);
+    CHECK(tabs->count() == 2);
+    // Cerrar la vacía deja una sola pestaña con el proyecto guardado
+    CHECK(w.closeDocument(1));
+    CHECK(tabs->count() == 1);
+    CHECK(m->filePath() == path);
+    // Cinta de Preparar con los grupos de A1 y el selector de modo en su columna
+    for (const char *g : {"IMPORTAR", "CAPAS", "MÁQUINA", "PLACA", "COLOCAR", "INSPECCIONAR"})
+        CHECK(w.ribbon()->groupButton("preparar", QString::fromUtf8(g)));
+    CHECK(w.findChild<QWidget *>("columnaCinta")->isAncestorOf(w.findChild<QToolButton *>("selectorModo")));
+    // Barra de vista flotante (sin fila propia) y línea de tiempo solo con iconos
+    auto *vbar = w.findChild<ViewBar *>();
+    REQUIRE(vbar);
+    CHECK(vbar->isFloating());
+    w.showTab(MainWindow::TabOperations);
+    QApplication::processEvents();
+    auto *chip = w.operationsPage()->findChild<QToolButton *>("paso_0");
+    REQUIRE(chip);
+    CHECK(chip->toolButtonStyle() == Qt::ToolButtonIconOnly);
+    CHECK_FALSE(w.operationsPage()->findChild<QWidget *>("anadirOperacion")->isVisible());
+    w.model()->setModified(false);
     popup::setAutomaticAnswers(false);
 }

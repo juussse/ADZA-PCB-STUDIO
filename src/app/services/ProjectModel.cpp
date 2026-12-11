@@ -905,6 +905,29 @@ ProjectSnapshot ProjectModel::snapshot() const
 
 void ProjectModel::restore(const ProjectSnapshot &s)
 {
+    applySnapshot(s);
+    setModified(true);
+}
+
+ProjectDocument ProjectModel::takeDocument() const
+{
+    return {snapshot(), mode_, filePath_, modified_};
+}
+
+void ProjectModel::loadDocument(const ProjectDocument &d)
+{
+    const bool modeChanged = d.mode != mode_;
+    mode_ = d.mode;
+    applySnapshot(d.snap);
+    if (modeChanged)
+        emit workModeChanged(mode_);
+    setFilePath(d.filePath);
+    emit documentReset();
+    setModified(d.modified);
+}
+
+void ProjectModel::applySnapshot(const ProjectSnapshot &s)
+{
     layers_ = s.layers;
     board_ = s.board;
     placement_ = s.placement;
@@ -933,7 +956,6 @@ void ProjectModel::restore(const ProjectSnapshot &s)
     emit gcodeChanged();
     emit jobTransformChanged();
     emit sectionsChanged();
-    setModified(true);
 }
 
 void ProjectModel::setFiducials(const board::FiducialSet &f)

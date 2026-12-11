@@ -44,6 +44,13 @@ public:
     void setCoordinates(const QPointF &w);
     void clearCoordinates();
     QLabel *coordinatesLabel() const { return coords_; }
+    /// Como en A1: barra flotante (píldora) centrada abajo sobre `host`, sin coordenadas
+    /// (van en la barra de estado). Se recoloca sola al cambiar el tamaño de `host`.
+    void floatOver(QWidget *host, int bottomMargin = 14);
+    bool isFloating() const { return host_ != nullptr; }
+
+protected:
+    bool eventFilter(QObject *o, QEvent *e) override;
 
 signals:
     void viewRequested(int v);
@@ -55,6 +62,9 @@ private:
     QToolButton *more_ = nullptr;
     QLabel *coords_ = nullptr;
     int view_ = Top;
+    QWidget *host_ = nullptr;
+    int bottomMargin_ = 14;
+    void placeOverHost();
 };
 
 } // namespace adza::app
