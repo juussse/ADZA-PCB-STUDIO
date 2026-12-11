@@ -33,6 +33,7 @@ namespace adza::app {
 class UndoHistory;
 class CommandRegistry;
 class Ribbon;
+class ViewBar;
 class NotificationCenter;
 
 class BoardSetupPanel;
@@ -172,7 +173,6 @@ private:
     void refreshSections();
     void chooseGcodeFiles();
     void returnFloatingSection();
-    void updateViewMenuText();
     QWidget *buildPlaceholder(const QString &title, const QString &stage, const QString &body);
     QWidget *buildOperationsPage();
     void refreshToolSummary();
@@ -229,7 +229,7 @@ private:
     FloatingPanel *floatPanel_ = nullptr;
     QWidget *viewArea_ = nullptr;
     int floating_ = -1;
-    QToolButton *viewMenuButton_ = nullptr;
+    ViewBar *viewBar_ = nullptr;
     QLabel *toolbarCoords_ = nullptr;
     bool expert_ = true;
     PcbViewer *viewer_;

@@ -150,6 +150,7 @@ int main(int argc, char *argv[])
     const QStringList files = cli.positionalArguments();
 
     if (cli.isSet(shot)) {
+        adza::app::PcbViewer::setAnimationsEnabled(false);   // la captura, sin transiciones
         const QString out = cli.value(shot);
         const int t = cli.value(tab).toInt();
         w.resize(1400, 900);

@@ -10,6 +10,8 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QRadialGradient>
+#include <QVariantAnimation>
 #include <QWheelEvent>
 #include <QtConcurrent/QtConcurrentMap>
 #include <QtConcurrent/QtConcurrentRun>
@@ -54,6 +56,7 @@ double snapScale(double s, bool down = false)
 constexpr int kTile = 256;           // lado de un mosaico (píxeles de dispositivo)
 constexpr int kMaxTiles = 360;       // ~90 MB como mucho
 constexpr int kOverviewPx = 1536;    // lado mayor de la vista general
+bool g_animations = true;
 } // namespace
 
 PcbViewer::PcbViewer(ProjectModel *model, QWidget *parent)
@@ -523,16 +526,79 @@ void PcbViewer::setShowToolWidth(bool on)
     invalidateScene();
 }
 
+void PcbViewer::setAnimationsEnabled(bool on)
+{
+    g_animations = on;
+}
+
+bool PcbViewer::animationsEnabled()
+{
+    return g_animations;
+}
+
 void PcbViewer::setViewSide(ViewSide s)
 {
     if (s == side_)
         return;
+    // La placa gira sobre el eje vertical que pasa por el centro de la vista
+    const bool animate = g_animations && isVisible() && width() > 0 && height() > 0 && everPainted_;
+    if (flipAnim_)
+        flipAnim_->stop();
+    flipT_ = -1;
+    if (animate)
+        flipFrom_ = grab();
     // Conservar el punto del mundo que está en el centro de la pantalla
     const QPointF c = toWorld(QPointF(width() / 2.0, height() / 2.0));
     side_ = s;
     origin_.setX(width() / 2.0 - mirror() * c.x() * scale_);
     emit viewSideChanged(s);
     invalidateScene();   // cambia el orden de las capas
+    if (!animate)
+        return;
+    flipTo_ = grab();
+    if (!flipAnim_) {
+        flipAnim_ = new QVariantAnimation(this);
+        flipAnim_->setDuration(340);
+        flipAnim_->setStartValue(0.0);
+        flipAnim_->setEndValue(1.0);
+        flipAnim_->setEasingCurve(QEasingCurve::InOutCubic);
+        connect(flipAnim_, &QVariantAnimation::valueChanged, this, [this](const QVariant &v) {
+            flipT_ = v.toDouble();
+            update();
+        });
+        connect(flipAnim_, &QVariantAnimation::finished, this, [this] {
+            flipT_ = -1;
+            flipFrom_ = flipTo_ = QPixmap();
+            update();
+        });
+    }
+    flipT_ = 0;
+    flipAnim_->start();
+}
+
+void PcbViewer::drawVignette(QPainter &p, const QColor &bg)
+{
+    // Viñeta suave hacia los bordes y luz cenital arriba (estilo grafito y cobre)
+    const QSize sz = size() * devicePixelRatioF();
+    if (vignette_.size() != sz || vignetteKey_ != bg.rgb()) {
+        vignette_ = QImage(sz, QImage::Format_ARGB32_Premultiplied);
+        vignette_.setDevicePixelRatio(devicePixelRatioF());
+        vignette_.fill(Qt::transparent);
+        QPainter v(&vignette_);
+        const bool dark = bg.lightness() < 128;
+        const QRectF r(QPointF(0, 0), QSizeF(size()));
+        QRadialGradient g(r.center(), std::hypot(r.width(), r.height()) * 0.62);
+        g.setColorAt(0.0, QColor(0, 0, 0, 0));
+        g.setColorAt(0.55, QColor(0, 0, 0, 0));
+        g.setColorAt(1.0, QColor(0, 0, 0, dark ? 80 : 26));
+        v.fillRect(r, g);
+        QRadialGradient z(QPointF(r.center().x(), -r.height() * 0.15), r.width() * 0.55);
+        z.setColorAt(0.0, QColor(255, 255, 255, dark ? 16 : 40));
+        z.setColorAt(1.0, QColor(255, 255, 255, 0));
+        v.fillRect(r, z);
+        vignetteKey_ = bg.rgb();
+    }
+    p.drawImage(QPointF(0, 0), vignette_);
 }
 
 void PcbViewer::setMachine(const machine::MachineProfile &m)
@@ -627,6 +693,26 @@ void PcbViewer::paintEvent(QPaintEvent *)
     QPainter p(this);
     const QColor bg = theme::viewportBackground();
     p.fillRect(rect(), bg);
+    if (flipT_ >= 0 && !flipFrom_.isNull() && !flipTo_.isNull()) {
+        // Giro: la imagen de antes se estrecha hasta el eje y la de después se abre
+        drawVignette(p, bg);
+        const double sx = std::max(0.002, std::fabs(std::cos(3.14159265358979 * flipT_)));
+        const QPixmap &img = flipT_ < 0.5 ? flipFrom_ : flipTo_;
+        p.save();
+        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        p.translate(width() / 2.0, 0);
+        p.scale(sx, 1.0);
+        p.translate(-width() / 2.0, 0);
+        p.drawPixmap(QPointF(0, 0), img);
+        p.restore();
+        // Sombra en el canto y línea de cobre en el eje cuando la placa está de canto
+        p.fillRect(QRectF(width() / 2.0 - width() * sx / 2, 0, width() * sx, height()),
+                   QColor(0, 0, 0, static_cast<int>(110 * (1 - sx))));
+        QColor edge = theme::accent();
+        edge.setAlphaF(0.9 * (1 - sx));
+        p.fillRect(QRectF(width() / 2.0 - 1, 0, 2, height()), edge);
+        return;
+    }
     // Fondos del área de máquina y del material: colores ya mezclados con el fondo
     // (opacos: rellenar es copiar; mezclar con transparencia toda la vista era lo que más costaba)
     {
@@ -662,6 +748,7 @@ void PcbViewer::paintEvent(QPaintEvent *)
     }
     // Rejilla y área de máquina: líneas rectas, sin suavizado (mucho más rápido)
     p.setRenderHint(QPainter::Antialiasing, false);
+    drawVignette(p, bg);
     if (showGrid_)
         drawGrid(p);
     if (showMachineArea_ && hasMachine_)
@@ -741,7 +828,7 @@ void PcbViewer::drawGrid(QPainter &p)
         bool found = false;
         for (double b : bases) {
             const double s = b * std::pow(10.0, k);
-            if (s * scale_ >= 12) {
+            if (s * scale_ >= 14) {
                 step = s;
                 found = true;
                 break;
@@ -761,17 +848,28 @@ void PcbViewer::drawGrid(QPainter &p)
     const double y0 = std::floor(br.y() / step) * step, y1 = tl.y();
     const auto t = worldToScreen();
 
-    // Líneas de 1 px como rectángulos: rellenar es mucho más rápido que trazar
+    // Fondo punteado: un punto en cada cruce de la rejilla menor y uno mayor en la mayor
+    // (rectángulos de 1-2 px: rellenar es mucho más rápido que trazar)
+    const bool dark = theme::viewportBackground().lightness() < 128;
+    const QColor dotMinor = dark ? QColor(255, 255, 255, 78) : QColor(0, 0, 0, 60);
+    const QColor dotMajor = dark ? QColor(255, 255, 255, 120) : QColor(0, 0, 0, 100);
+    std::vector<int> xs, ys;
+    std::vector<char> xMaj, yMaj;
     for (double x = x0; x <= x1; x += step) {
-        const bool isMajor = std::fabs(std::remainder(x, major)) < step * 0.01;
-        const int sx = static_cast<int>(std::round(t.map(QPointF(x, 0)).x()));
-        p.fillRect(QRect(sx, 0, 1, height()), isMajor ? kGridMajor : kGridMinor);
+        xs.push_back(static_cast<int>(std::round(t.map(QPointF(x, 0)).x())));
+        xMaj.push_back(std::fabs(std::remainder(x, major)) < step * 0.01);
     }
     for (double y = y0; y <= y1; y += step) {
-        const bool isMajor = std::fabs(std::remainder(y, major)) < step * 0.01;
-        const int sy = static_cast<int>(std::round(t.map(QPointF(0, y)).y()));
-        p.fillRect(QRect(0, sy, width(), 1), isMajor ? kGridMajor : kGridMinor);
+        ys.push_back(static_cast<int>(std::round(t.map(QPointF(0, y)).y())));
+        yMaj.push_back(std::fabs(std::remainder(y, major)) < step * 0.01);
     }
+    for (size_t j = 0; j < ys.size(); ++j)
+        for (size_t i = 0; i < xs.size(); ++i) {
+            if (xMaj[i] && yMaj[j])
+                p.fillRect(QRect(xs[i] - 1, ys[j] - 1, 2, 2), dotMajor);
+            else
+                p.fillRect(QRect(xs[i], ys[j], 1, 1), dotMinor);
+        }
     // Ejes del origen de coordenadas de los archivos
     const QPointF o = t.map(QPointF(0, 0));
     p.setPen(QPen(kAxisX, 1.5));
@@ -1290,17 +1388,28 @@ QString PcbViewer::measurementText() const
 
 void PcbViewer::drawOverlay(QPainter &p)
 {
-    // Indicador de la cara vista
+    double chipLeft = width();
+    // Indicador de la cara vista: etiqueta grafito con filete del color de acento
     {
-        const QString txt = side_ == ViewSide::Top ? QStringLiteral("VISTA SUPERIOR")
-                                                   : QStringLiteral("VISTA INFERIOR (espejada, como vista desde abajo)");
-        QFontMetrics fm(font());
-        const QRectF box(width() - fm.horizontalAdvance(txt) - 24, 6, fm.horizontalAdvance(txt) + 16, fm.height() + 6);
+        const QString txt = side_ == ViewSide::Top ? QStringLiteral("CARA SUPERIOR")
+                                                   : QStringLiteral("CARA INFERIOR · espejada");
+        QFont f = font();
+        f.setPointSizeF(f.pointSizeF() * 0.9);
+        f.setBold(true);
+        f.setLetterSpacing(QFont::PercentageSpacing, 106);
+        p.setFont(f);
+        QFontMetrics fm(f);
+        const QRectF box(width() - fm.horizontalAdvance(txt) - 30, 8, fm.horizontalAdvance(txt) + 20, fm.height() + 8);
         p.setPen(Qt::NoPen);
-        p.setBrush(side_ == ViewSide::Top ? QColor(0, 120, 70, 200) : QColor(40, 90, 190, 200));
+        const bool dark = theme::viewportBackground().lightness() < 128;
+        p.setBrush(dark ? QColor(44, 46, 51, 225) : QColor(255, 255, 255, 230));
         p.drawRoundedRect(box, 4, 4);
-        p.setPen(Qt::white);
-        p.drawText(box, Qt::AlignCenter, txt);
+        p.setBrush(theme::accent());
+        p.drawRoundedRect(QRectF(box.left(), box.top(), 3, box.height()), 1.5, 1.5);
+        p.setPen(dark ? QColor(212, 214, 217) : QColor(42, 43, 47));
+        p.drawText(box.adjusted(4, 0, 0, 0), Qt::AlignCenter, txt);
+        p.setFont(font());
+        chipLeft = box.left();
     }
     const QRectF b = model_->visibleBounds();
     if (b.isNull() || b.width() <= 0)
@@ -1311,10 +1420,12 @@ void PcbViewer::drawOverlay(QPainter &p)
     p.setBrush(Qt::NoBrush);
     p.drawRect(s);
     p.setPen(QColor(230, 230, 230, 200));
-    p.drawText(QRectF(8, 6, width() - 16, 20), Qt::AlignLeft | Qt::AlignVCenter,
-               QStringLiteral("Capas visibles: %1 × %2 mm   (X %3 … %4, Y %5 … %6)")
-                   .arg(mm(b.width(), 2), mm(b.height(), 2), mm(b.left(), 2), mm(b.right(), 2),
-                        mm(b.top(), 2), mm(b.bottom(), 2)));
+    const QString dims = QStringLiteral("%1 × %2 mm   (X %3 … %4, Y %5 … %6)")
+                             .arg(mm(b.width(), 2), mm(b.height(), 2), mm(b.left(), 2), mm(b.right(), 2),
+                                  mm(b.top(), 2), mm(b.bottom(), 2));
+    const double room = chipLeft - 20;
+    p.drawText(QRectF(8, 8, room, 22), Qt::AlignLeft | Qt::AlignVCenter,
+               QFontMetrics(font()).elidedText(dims, Qt::ElideRight, static_cast<int>(room)));
 }
 
 // ---------------------------------------------------------------------------

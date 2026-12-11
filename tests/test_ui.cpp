@@ -31,6 +31,7 @@
 #include "ui/UsageMonitor.h"
 #include "ui/kit/CommandRegistry.h"
 #include "ui/kit/Fields.h"
+#include "ui/kit/ViewBar.h"
 #include "ui/Icons.h"
 #include "services/UsageLog.h"
 #include "calib/DoubleSide.h"
@@ -6718,4 +6719,74 @@ TEST_CASE("0.12.4: plan de corte en Preparar: tabla, flechas, orden automático,
     CHECK(loaded.calibration.sections.strategy == calib::SectionPlan::Strategy::BySection);
     m->setModified(false);
     popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("Rediseño fase 3: barra de vista estándar, fondo punteado con viñeta y giro entre caras")
+{
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    QApplication::processEvents();
+    w.setThemeMode(true);
+    // La misma barra de vista en Preparar y en Operaciones
+    const auto bars = w.findChildren<ViewBar *>();
+    REQUIRE(bars.size() >= 2);
+    for (auto *b : bars) {
+        REQUIRE(b->viewButton(ViewBar::Top));
+        REQUIRE(b->viewButton(ViewBar::Bottom));
+        CHECK(b->viewButton(ViewBar::Top)->iconSize() == bars.first()->viewButton(ViewBar::Top)->iconSize());
+        CHECK_FALSE(b->viewButton(ViewBar::Top)->accessibleName().isEmpty());   // nombre accesible, sin etiqueta visible
+        CHECK(b->viewButton(ViewBar::Top)->toolButtonStyle() == Qt::ToolButtonIconOnly);
+    }
+    ViewBar *prep = nullptr;
+    for (auto *b : bars)
+        if (b->viewButton(ViewBar::ThreeD))
+            prep = b;
+    REQUIRE(prep);
+    CHECK(prep->viewButton(ViewBar::Bottom)->toolTip().contains("Alt+2"));
+
+    // Clic en «cara inferior»: la vista gira (transición animada) y la acción del registro se marca
+    auto *viewer = w.viewer();
+    w.showTab(MainWindow::TabPrepare);
+    QApplication::processEvents();
+    REQUIRE(QTest_wait([&] { viewer->repaint(); return viewer->isVisible(); }, 2000));
+    viewer->repaint();
+    PcbViewer::setAnimationsEnabled(true);
+    prep->viewButton(ViewBar::Bottom)->click();
+    CHECK(viewer->viewSide() == PcbViewer::ViewSide::Bottom);
+    CHECK(w.commands()->action("vista.inferior")->isChecked());
+    CHECK(viewer->isFlipping());
+    if (qEnvironmentVariableIsSet("ADZA_CAPTURAS")) {
+        QTest_wait([] { return false; }, 120);
+        w.grab().save(qEnvironmentVariable("ADZA_CAPTURAS") + "/fase3_giro.png");
+    }
+    REQUIRE(QTest_wait([&] { return !viewer->isFlipping(); }, 3000));
+    // El atajo (acción del registro) mueve también la barra
+    w.commands()->action("vista.superior")->trigger();
+    CHECK(prep->view() == ViewBar::Top);
+    CHECK(viewer->viewSide() == PcbViewer::ViewSide::Top);
+    REQUIRE(QTest_wait([&] { return !viewer->isFlipping(); }, 3000));
+    // Sin animaciones el cambio es inmediato
+    PcbViewer::setAnimationsEnabled(false);
+    w.commands()->action("vista.inferior")->trigger();
+    CHECK_FALSE(viewer->isFlipping());
+    w.commands()->action("vista.superior")->trigger();
+    PcbViewer::setAnimationsEnabled(true);
+
+    // Fondo: viñeta (esquinas más oscuras que el centro) y puntos de la rejilla
+    viewer->setShowGrid(false);
+    QImage img = viewer->grab().toImage();
+    const QColor center = img.pixelColor(img.width() / 2, img.height() / 2 + 40);
+    const QColor corner = img.pixelColor(img.width() - 3, img.height() - 3);
+    CHECK(corner.lightness() < center.lightness());
+    viewer->setShowGrid(true);
+    img = viewer->grab().toImage();
+    int bright = 0;
+    for (int y = img.height() / 3; y < img.height() * 2 / 3; ++y)
+        for (int x = img.width() / 3; x < img.width() * 2 / 3; ++x)
+            if (img.pixelColor(x, y).lightness() > center.lightness() + 12)
+                ++bright;
+    CHECK(bright > 20);   // hay puntos
+    CHECK(bright < img.width() * img.height() / 30);   // y no líneas continuas
+    w.setThemeMode(false);
 }

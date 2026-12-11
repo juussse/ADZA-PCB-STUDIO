@@ -19,6 +19,8 @@
 #include <QThreadPool>
 #include <QTransform>
 #include <QWidget>
+#include <QPixmap>
+class QVariantAnimation;
 
 #include <atomic>
 #include <memory>
@@ -83,6 +85,10 @@ public:
     void setShowMachineArea(bool on);
     void setTool(Tool t);
     void setViewSide(ViewSide s);
+    /// Transición animada al cambiar de cara (giro de la placa); se desactiva en las pruebas.
+    static void setAnimationsEnabled(bool on);
+    static bool animationsEnabled();
+    bool isFlipping() const { return flipT_ >= 0; }
     /// Trayectorias de las operaciones
     void setShowOperations(bool on);
     void setSelectedOperation(int index);
@@ -297,6 +303,14 @@ private:
     quint64 overviewGen_ = 0;
     bool overviewBusy_ = false;
     bool everPainted_ = false;
+    // Transición superior ↔ inferior: imagen antes / después y avance (−1 = sin transición)
+    QPixmap flipFrom_, flipTo_;
+    double flipT_ = -1;
+    ::QVariantAnimation *flipAnim_ = nullptr;
+    // Viñeta y luz cenital del fondo (caché por tamaño y color)
+    QImage vignette_;
+    QRgb vignetteKey_ = 0;
+    void drawVignette(QPainter &p, const QColor &bg);
 
     enum class MeasureState { Idle, Dragging, Fixed } measure_ = MeasureState::Idle;
     QPointF m0_, m1_;             // mm

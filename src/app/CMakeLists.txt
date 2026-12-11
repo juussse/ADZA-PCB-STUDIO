@@ -67,6 +67,7 @@ add_library(adza_app_ui STATIC
     ui/UsageMonitor.h          ui/UsageMonitor.cpp
     ui/kit/CommandRegistry.h   ui/kit/CommandRegistry.cpp
     ui/kit/Fields.h            ui/kit/Fields.cpp
+    ui/kit/ViewBar.h           ui/kit/ViewBar.cpp
     ui/kit/Ribbon.h            ui/kit/Ribbon.cpp
 )
 target_link_libraries(adza_app_ui PUBLIC adza_app_services Qt6::Widgets Qt6::Concurrent)

@@ -85,6 +85,8 @@ const QHash<QString, QString> &defs()
         {"contour", "c2;M6 6H18V18H6Z;c1;M12 3V6M12 18V21M3 12H6M18 12H21"},
         {"laser", "c1;M9 3H15V8H9Z;c2;M12 8V17M8 20L12 17L16 20;c1;M5 20H19"},
         {"clear", "c1;M4 4H20V20H4Z;c2;M8 8H16M8 12H16M8 16H16"},
+        {"vista_sup", "c1;M4 10V13L12 17L20 13V10;c2;M4 10L12 6L20 10L12 14Z"},
+        {"vista_inf", "c1;M4 10L12 6L20 10L12 14ZM4 10V13M20 10V13;c2;M4 13L12 17L20 13"},
         {"pin", "M9 4H15L14 10L17 13H7L10 10ZM12 13V20"},
         {"edit", "M4 20H8L20 8L16 4L4 16ZM14 6L18 10"},
         {"bolt", "M13 3L5 14H11L10 21L18 10H12Z"},

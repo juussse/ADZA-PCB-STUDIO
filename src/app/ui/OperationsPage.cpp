@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "OperationsPage.h"
+#include "kit/ViewBar.h"
 #include "Controls.h"
 
 #include "OperationEditor.h"
@@ -248,35 +249,20 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     auto *rv = new QVBoxLayout(center);
     rv->setContentsMargins(0, 0, 0, 0);
     rv->setSpacing(0);
-    auto *tbw = new QWidget;
-    tbw->setObjectName(QStringLiteral("barraHerramientas"));
-    tbw->setAttribute(Qt::WA_StyledBackground, true);
-    auto *tbl = new QHBoxLayout(tbw);
-    tbl->setContentsMargins(8, 5, 12, 5);
-    tbl->setSpacing(4);
-    auto *grp = new QActionGroup(tbw);
-    auto tbAction = [this, tbl](const QString &icon, const QString &text, bool checkable, bool textToo) {
-        auto *a = new QAction(icon.isEmpty() ? QIcon() : icons::icon(icon), text, this);
-        a->setCheckable(checkable);
-        auto *b = new QToolButton;
-        b->setDefaultAction(a);
-        b->setToolButtonStyle(textToo ? (icon.isEmpty() ? Qt::ToolButtonTextOnly : Qt::ToolButtonTextBesideIcon)
-                                      : Qt::ToolButtonIconOnly);
-        tbl->addWidget(b);
-        return a;
-    };
-    auto *aTop = tbAction(QString(), QStringLiteral("Superior"), true, true);
-    auto *aBot = tbAction(QString(), QStringLiteral("Inferior"), true, true);
-    for (auto *a : {aTop, aBot})
-        grp->addAction(a);
-    aTop->setChecked(true);
-    tbl->addSpacing(10);
-    auto *aOnly = tbAction(QStringLiteral("target"), QStringLiteral("Solo la seleccionada"), true, true);
-    auto *aWidth = tbAction(QStringLiteral("tool"), QStringLiteral("Ancho de herramienta"), true, true);
-    aWidth->setToolTip(QStringLiteral("Dibuja el ancho real que barre la herramienta"));
-    auto *aFit = tbAction(QStringLiteral("fit"), QStringLiteral("Ajustar a la vista"), false, false);
-    tbl->addStretch(1);
-    rv->addWidget(tbw);
+    // Barra de vista estándar (la misma que en Preparar)
+    auto *vbar = new ViewBar(false);
+    auto *aOnly = new QAction(icons::icon(QStringLiteral("target")), QStringLiteral("Solo la seleccionada"), this);
+    aOnly->setObjectName(QStringLiteral("soloSeleccionada"));
+    aOnly->setCheckable(true);
+    auto *aWidth = new QAction(icons::icon(QStringLiteral("tool")), QStringLiteral("Ancho de herramienta"), this);
+    aWidth->setObjectName(QStringLiteral("anchoHerramienta"));
+    aWidth->setCheckable(true);
+    aWidth->setToolTip(QStringLiteral("Ancho de herramienta\nDibuja el ancho real que barre la herramienta"));
+    auto *aFit = new QAction(icons::icon(QStringLiteral("fit")), QStringLiteral("Ajustar a la vista"), this);
+    vbar->addTool(aFit);
+    vbar->addTool(aOnly);
+    vbar->addTool(aWidth);
+    rv->addWidget(vbar);
     viewer_ = new PcbViewer(model_);
     viewer_->setShowMachineArea(false);
     viewer_->setLayerDimming(0.45); // las trayectorias destacan sobre el cobre
@@ -339,11 +325,13 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     split->setCollapsible(1, false);
     split->setSizes({420, 900, 380});
 
-    connect(viewer_, &PcbViewer::viewSideChanged, this, [aTop, aBot](PcbViewer::ViewSide sd) {
-        (sd == PcbViewer::ViewSide::Top ? aTop : aBot)->setChecked(true);
+    connect(viewer_, &PcbViewer::viewSideChanged, vbar, [vbar](PcbViewer::ViewSide sd) {
+        vbar->setView(sd == PcbViewer::ViewSide::Top ? ViewBar::Top : ViewBar::Bottom);
     });
-    connect(aTop, &QAction::triggered, this, [this] { viewer_->setViewSide(PcbViewer::ViewSide::Top); });
-    connect(aBot, &QAction::triggered, this, [this] { viewer_->setViewSide(PcbViewer::ViewSide::Bottom); });
+    connect(vbar, &ViewBar::viewRequested, this, [this](int v) {
+        viewer_->setViewSide(v == ViewBar::Bottom ? PcbViewer::ViewSide::Bottom : PcbViewer::ViewSide::Top);
+    });
+    connect(viewer_, &PcbViewer::cursorMoved, vbar, &ViewBar::setCoordinates);
     connect(aOnly, &QAction::toggled, viewer_, &PcbViewer::setOnlySelectedOperation);
     connect(aWidth, &QAction::toggled, viewer_, &PcbViewer::setShowToolWidth);
     connect(aFit, &QAction::triggered, viewer_, &PcbViewer::fitToContent);

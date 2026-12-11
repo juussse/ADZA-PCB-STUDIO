@@ -213,6 +213,18 @@ QToolButton[riel="true"]:hover { background: @topHover; color: @topText; }
 QToolButton[riel="true"]:checked { background: @sel; color: #FFFFFF; }
 QWidget#barraHerramientas { background: @panel; border-bottom: 1px solid @border; }
 QToolButton[menuVista="true"] { border: 1px solid @border2; padding: 4px 10px; }
+QWidget#barraVista { background: @header; border-bottom: 1px solid @border; }
+QWidget#segmentoVista { border: 1px solid @border2; border-radius: 4px; background: @input; }
+QToolButton[botonVista="true"] { border: none; border-radius: 0; padding: 3px 7px; background: transparent; }
+QToolButton[botonVista="true"]:hover { background: @selLight; }
+QToolButton[botonVista="true"]:checked { background: @selLight; border-bottom: 2px solid @tabLine; }
+QToolButton[herramientaVista="true"] { border: 1px solid transparent; border-radius: 3px; padding: 3px; background: transparent; }
+QToolButton[herramientaVista="true"]:hover { background: @selLight; border-color: @border2; }
+QToolButton[herramientaVista="true"]:checked { background: @selLight; border-color: @sel; }
+QToolButton#masVista { border: none; padding: 2px 8px; font-size: 15px; background: transparent; }
+QToolButton#masVista::menu-indicator { image: none; }
+QFrame#separadorVista { color: @border2; }
+QLabel#coordenadasVista { color: @muted; }
 QToolButton::menu-indicator { image: none; width: 0; }
 QToolButton#cabeceraSeccion, QToolButton#cabeceraSeccion:checked, QToolButton#cabeceraSeccion:hover {
     background: transparent; color: @text; font-weight: 700; border: none; border-bottom: 1px solid @border;

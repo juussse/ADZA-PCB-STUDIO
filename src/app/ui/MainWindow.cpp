@@ -33,6 +33,7 @@
 #include "services/UsageLog.h"
 #include "kit/CommandRegistry.h"
 #include "kit/Ribbon.h"
+#include "kit/ViewBar.h"
 
 #include <QAction>
 #include <QActionGroup>
@@ -700,112 +701,64 @@ QWidget *MainWindow::buildViewerPane()
     vl->setContentsMargins(0, 0, 0, 0);
     vl->setSpacing(0);
 
-    // --- Barra de herramientas: Importar, menú de vista, herramientas e info -----
-    auto *bar = new QWidget;
-    bar->setObjectName(QStringLiteral("barraHerramientas"));
-    bar->setAttribute(Qt::WA_StyledBackground, true);
-    auto *bl = new QHBoxLayout(bar);
-    bl->setContentsMargins(8, 5, 12, 5);
-    bl->setSpacing(4);
-
-    auto *imp = new QToolButton;
-    imp->setObjectName(QStringLiteral("menuImportar"));
-    imp->setText(QStringLiteral("Importar  ▾"));
-    imp->setIcon(icons::icon(QStringLiteral("plus")));
-    imp->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    imp->setPopupMode(QToolButton::InstantPopup);
-    imp->setProperty("menuVista", true);
-    auto *impMenu = new QMenu(imp);
-    actMenuFab_ = impMenu->addAction(icons::icon(QStringLiteral("file")), QStringLiteral("Archivos de fabricación…"), this,
-                                     &MainWindow::chooseFiles);
-    actMenuZip_ = impMenu->addAction(icons::icon(QStringLiteral("folder")), QStringLiteral("ZIP de fabricación…"), this,
-                                     &MainWindow::chooseZip);
-    actMenuGcode_ = impMenu->addAction(icons::icon(QStringLiteral("code")), QStringLiteral("Programa G-code…"), this,
-                                       &MainWindow::chooseGcodeFiles);
-    imp->setMenu(impMenu);
-    bl->addWidget(imp);
-    auto sep = [bl] {
-        auto *s = new QFrame;
-        s->setFrameShape(QFrame::VLine);
-        s->setStyleSheet(QStringLiteral("color: rgba(127,140,160,.35);"));
-        bl->addSpacing(4);
-        bl->addWidget(s);
-        bl->addSpacing(4);
-    };
-    sep();
-
+    // --- Barra de vista estándar (kit/ViewBar): cara, herramientas, «⋯» y coordenadas ---
+    viewBar_ = new ViewBar(true);
     auto *viewGrp = new QActionGroup(this);
-    actViewTop_ = new QAction(QStringLiteral("Superior"), this);
-    actViewBottom_ = new QAction(QStringLiteral("Inferior (espejada)"), this);
+    actViewTop_ = new QAction(icons::icon(QStringLiteral("vista_sup")), QStringLiteral("Cara superior"), this);
+    actViewBottom_ = new QAction(icons::icon(QStringLiteral("vista_inf")), QStringLiteral("Cara inferior (espejada)"), this);
     actView3D_ = new QAction(icons::icon(QStringLiteral("cube")), QStringLiteral("3D"), this);
     for (auto *a : {actViewTop_, actViewBottom_, actView3D_}) {
         a->setCheckable(true);
         viewGrp->addAction(a);
     }
     actViewTop_->setChecked(true);
-    commands_->adopt(actViewTop_, {QStringLiteral("vista.superior"), QStringLiteral("Superior"), QString(),
+    commands_->adopt(actViewTop_, {QStringLiteral("vista.superior"), QStringLiteral("Cara superior"), QStringLiteral("vista_sup"),
                                    QKeySequence(Qt::ALT | Qt::Key_1), QStringLiteral("global"), QStringLiteral("VISTA")});
-    commands_->adopt(actViewBottom_, {QStringLiteral("vista.inferior"), QStringLiteral("Inferior (espejada)"), QString(),
-                                      QKeySequence(Qt::ALT | Qt::Key_2), QStringLiteral("global"), QStringLiteral("VISTA")});
+    commands_->adopt(actViewBottom_, {QStringLiteral("vista.inferior"), QStringLiteral("Cara inferior (espejada)"),
+                                      QStringLiteral("vista_inf"), QKeySequence(Qt::ALT | Qt::Key_2), QStringLiteral("global"),
+                                      QStringLiteral("VISTA")});
     commands_->adopt(actView3D_, {QStringLiteral("vista.3d"), QStringLiteral("3D"), QStringLiteral("cube"),
                                   QKeySequence(Qt::ALT | Qt::Key_3), QStringLiteral("global"), QStringLiteral("VISTA")});
     connect(actViewTop_, &QAction::triggered, this, [this] { setView(View::Top); });
     connect(actViewBottom_, &QAction::triggered, this, [this] { setView(View::Bottom); });
     connect(actView3D_, &QAction::triggered, this, [this] { setView(View::ThreeD); });
-    auto *actGrid = new QAction(icons::icon(QStringLiteral("grid")), QStringLiteral("Rejilla"), this);
-    actGrid->setCheckable(true);
-    actGrid->setChecked(true);
-    auto *actArea = new QAction(icons::icon(QStringLiteral("machine")), QStringLiteral("Área de máquina"), this);
-    actArea->setCheckable(true);
-    actArea->setChecked(true);
-    viewMenuButton_ = new QToolButton;
-    viewMenuButton_->setObjectName(QStringLiteral("menuVista"));
-    viewMenuButton_->setProperty("menuVista", true);
-    viewMenuButton_->setPopupMode(QToolButton::InstantPopup);
-    viewMenuButton_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    viewMenuButton_->setIcon(icons::icon(QStringLiteral("eye")));
-    viewMenuButton_->setToolTip(QStringLiteral("Cara que se ve, 3D y capas de ayuda del visor"));
-    auto *vm = new QMenu(viewMenuButton_);
-    vm->addAction(actViewTop_);
-    vm->addAction(actViewBottom_);
-    vm->addAction(actView3D_);
-    vm->addSeparator();
-    vm->addAction(actGrid);
-    vm->addAction(actArea);
-    viewMenuButton_->setMenu(vm);
-    bl->addWidget(viewMenuButton_);
-    updateViewMenuText();
+    viewBar_->setViewTip(ViewBar::Top, commands_->action(QStringLiteral("vista.superior"))->toolTip());
+    viewBar_->setViewTip(ViewBar::Bottom, commands_->action(QStringLiteral("vista.inferior"))->toolTip());
+    viewBar_->setViewTip(ViewBar::ThreeD, commands_->action(QStringLiteral("vista.3d"))->toolTip());
+    connect(viewBar_, &ViewBar::viewRequested, this, [this](int v) {
+        setView(v == ViewBar::ThreeD ? View::ThreeD : v == ViewBar::Bottom ? View::Bottom : View::Top);
+    });
 
-    auto tool = [this, bl](const QString &icon, const QString &tip, bool checkable) {
-        auto *a = new QAction(icons::icon(icon), tip, this);
-        a->setCheckable(checkable);
-        auto *b = new QToolButton;
-        b->setDefaultAction(a);
-        b->setToolButtonStyle(Qt::ToolButtonIconOnly);
-        b->setToolTip(tip);
-        bl->addWidget(b);
-        return a;
-    };
-    auto *actFit = tool(QStringLiteral("fit"), QStringLiteral("Ajustar a la vista (F)"), false);
+    auto *actFit = new QAction(icons::icon(QStringLiteral("fit")), QStringLiteral("Ajustar a la vista"), this);
     commands_->adopt(actFit, {QStringLiteral("vista.ajustar"), QStringLiteral("Ajustar a la vista"), QStringLiteral("fit"),
                               QKeySequence(Qt::Key_F), QStringLiteral("global"), QStringLiteral("VISTA")});
     auto *grp = new QActionGroup(this);
-    auto *actPan = tool(QStringLiteral("hand"), QStringLiteral("Desplazar: arrastrar con el botón izquierdo o central; rueda para zoom"), true);
-    auto *actMeasure = tool(QStringLiteral("ruler"), QStringLiteral("Medir (M): clic en el inicio y en el final; Esc para borrar"), true);
+    auto *actPan = new QAction(icons::icon(QStringLiteral("hand")), QStringLiteral("Desplazar"), this);
+    actPan->setObjectName(QStringLiteral("desplazar"));
+    actPan->setToolTip(QStringLiteral("Desplazar\nArrastrar con el botón izquierdo o central; rueda para acercar"));
+    actPan->setCheckable(true);
+    auto *actMeasure = new QAction(icons::icon(QStringLiteral("ruler")), QStringLiteral("Medir"), this);
+    actMeasure->setCheckable(true);
     commands_->adopt(actMeasure, {QStringLiteral("vista.medir"), QStringLiteral("Medir"), QStringLiteral("ruler"),
                                   QKeySequence(Qt::Key_M), QStringLiteral("preparar"), QStringLiteral("INSPECCIONAR"),
                                   QStringLiteral("Clic en el inicio y en el final; Esc para borrar"), true});
     grp->addAction(actPan);
     grp->addAction(actMeasure);
     actPan->setChecked(true);
-    bl->addStretch(1);
-    toolbarCoords_ = new QLabel(QStringLiteral("X —  Y —"));
-    toolbarCoords_->setObjectName(QStringLiteral("textoSecundario"));
-    QFont mono(QStringLiteral("monospace"));
-    mono.setStyleHint(QFont::Monospace);
-    toolbarCoords_->setFont(mono);
-    bl->addWidget(toolbarCoords_);
-    vl->addWidget(bar);
+    viewBar_->addTool(actFit);
+    viewBar_->addTool(actPan);
+    viewBar_->addTool(actMeasure);
+    // Lo secundario, en «⋯»
+    auto *actGrid = new QAction(icons::icon(QStringLiteral("grid")), QStringLiteral("Rejilla"), this);
+    actGrid->setCheckable(true);
+    actGrid->setChecked(true);
+    auto *actArea = new QAction(icons::icon(QStringLiteral("machine")), QStringLiteral("Área de máquina"), this);
+    actArea->setCheckable(true);
+    actArea->setChecked(true);
+    viewBar_->moreMenu()->addAction(actGrid);
+    viewBar_->moreMenu()->addAction(actArea);
+    toolbarCoords_ = viewBar_->coordinatesLabel();
+    vl->addWidget(viewBar_);
 
     // --- Visor, con sitio para la ventana flotante -----------------------------------
     viewArea_ = new QWidget;
@@ -833,19 +786,9 @@ QWidget *MainWindow::buildViewerPane()
     connect(actGrid, &QAction::toggled, viewer_, &PcbViewer::setShowGrid);
     connect(actArea, &QAction::toggled, viewer_, &PcbViewer::setShowMachineArea);
     connect(viewer_, &PcbViewer::cursorMoved, this, [this](const QPointF &w) {
-        toolbarCoords_->setText(QStringLiteral("X %1  Y %2").arg(w.x(), 0, 'f', 2).arg(w.y(), 0, 'f', 2));
+        viewBar_->setCoordinates(w);
     });
     return viewBox;
-}
-
-void MainWindow::updateViewMenuText()
-{
-    if (!viewMenuButton_)
-        return;
-    const QString v = actView3D_->isChecked() ? QStringLiteral("3D")
-                      : actViewBottom_->isChecked() ? QStringLiteral("Inferior")
-                                                    : QStringLiteral("Superior");
-    viewMenuButton_->setText(QStringLiteral("Vista: %1  ▾").arg(v));
 }
 
 bool MainWindow::isSidebarCollapsed() const
@@ -2002,7 +1945,8 @@ void MainWindow::setView(View v)
         viewStack_->setCurrentWidget(viewer_);
         (v == View::Top ? actViewTop_ : actViewBottom_)->setChecked(true);
     }
-    updateViewMenuText();
+    if (viewBar_)
+        viewBar_->setView(v == View::ThreeD ? ViewBar::ThreeD : v == View::Bottom ? ViewBar::Bottom : ViewBar::Top);
     for (auto *a : actions2D_)
         a->setEnabled(v != View::ThreeD);
 }
