@@ -1216,3 +1216,32 @@ TEST_CASE("Registro de uso: sesión anterior sin cerrar, resumen y reporte ZIP")
     CHECK(names.contains("sesiones/sesion_20260101_100000.jsonl"));
     CHECK(names.size() == 4);
 }
+
+TEST_CASE("Importación: aviso de capas exportadas en espejo respecto al contorno")
+{
+    auto layer = [](const char *name, layers::LayerFunction f, QRectF b) {
+        ImportedLayer l;
+        l.name = QString::fromLatin1(name);
+        l.detected.function = f;
+        l.bounds = b;
+        l.centerlineBounds = b;
+        return l;
+    };
+    using F = layers::LayerFunction;
+    QList<ImportedLayer> ls{layer("profile.gbr", F::BoardOutline, QRectF(0, 0, 80, 40)),
+                            layer("copper_top.gbr", F::TopCopper, QRectF(1, 1, 75, 37)),
+                            layer("copper_bottom.gbr", F::BottomCopper, QRectF(-77, 1, 76.8, 37)),   // reflejada
+                            layer("drill.xln", F::Drill, QRectF(-67, 2, 63, 34))};                      // reflejada
+    const auto msgs = mirroredLayerMessages(ls);
+    REQUIRE(msgs.size() == 2);
+    CHECK(msgs[0].file == "copper_bottom.gbr");
+    CHECK(msgs[1].file == "drill.xln");
+    CHECK(msgs[0].severity == Severity::Warning);
+    CHECK(msgs[0].text.contains("espejo"));
+    // Sin contorno, o con todo dentro, no avisa
+    ls[2].bounds = QRectF(1, 1, 76, 37);
+    ls[3].bounds = QRectF(4, 2, 63, 34);
+    CHECK(mirroredLayerMessages(ls).isEmpty());
+    ls.removeFirst();
+    CHECK(mirroredLayerMessages(ls).isEmpty());
+}

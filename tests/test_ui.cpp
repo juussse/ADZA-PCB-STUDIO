@@ -71,6 +71,9 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QDir>
+#include "services/ImportService.h"
+#include "calib/GcodeCorrector.h"
 #include <QStandardPaths>
 #include <QTableWidget>
 #include <QLocale>
@@ -6830,5 +6833,245 @@ TEST_CASE("Rediseño fase 4: ventana flotante por operación sobre el visor")
     CHECK(win->isVisible());
     CHECK(OperationsPage::operationIconName(static_cast<int>(cam::OperationType::Drilling)) == "drill");
     w.model()->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+// ---------------------------------------------------------------------------
+// PCB reales (opcional): ADZA_PCB_REALES=<carpeta> con subcarpetas de salidas de CAM
+// (Gerber + Excellon). Cada placa se importa, se genera la secuencia rápida (una o dos
+// caras), se comprueba que el G-code cabe en el material, que la doble cara lleva el
+// volteo, el láser y la nivelación con un mapa de alturas inclinado.
+namespace {
+struct RealBoard {
+    QString dir;
+    QStringList files;
+    bool mirroredExport = false;
+};
+
+QList<RealBoard> realBoards()
+{
+    QList<RealBoard> out;
+    const QString root = qEnvironmentVariable("ADZA_PCB_REALES");
+    if (root.isEmpty())
+        return out;
+    for (const QFileInfo &d : QDir(root).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+        RealBoard b;
+        b.dir = d.absoluteFilePath();
+        for (const QFileInfo &f : QDir(b.dir).entryInfoList(QDir::Files, QDir::Name)) {
+            const QString n = f.fileName().toLower();
+            if (n.startsWith("copper_") || n.startsWith("profile") || n.endsWith(".xln") || n.endsWith(".drl"))
+                b.files << f.absoluteFilePath();
+        }
+        if (!b.files.isEmpty())
+            out << b;
+    }
+    return out;
+}
+
+/// X/Y extremos de los movimientos de corte (G1/G2/G3 por debajo de Z 0,5) de un G-code.
+QRectF cuttingBounds(const std::string &text)
+{
+    QRectF r;
+    double x = 0, y = 0, z = 10;
+    int mode = 0;
+    const QRegularExpression word(QStringLiteral("([GXYZ])(-?[0-9.]+)"));
+    for (const QString &raw : QString::fromStdString(text).split('\n')) {
+        const QString line = raw.section(';', 0, 0).section('(', 0, 0).toUpper();
+        auto it = word.globalMatch(line);
+        bool moved = false;
+        while (it.hasNext()) {
+            const auto m = it.next();
+            const double v = m.captured(2).toDouble();
+            switch (m.captured(1)[0].toLatin1()) {
+            case 'G': if (v <= 3) mode = static_cast<int>(v); break;
+            case 'X': x = v; moved = true; break;
+            case 'Y': y = v; moved = true; break;
+            case 'Z': z = v; break;
+            }
+        }
+        if (moved && mode >= 1 && z < 0.5) {
+            const QRectF p(x, y, 0, 0);
+            r = r.isNull() ? QRectF(x, y, 1e-6, 1e-6) : r.united(QRectF(x, y, 1e-6, 1e-6));
+        }
+    }
+    return r;
+}
+} // namespace
+
+TEST_CASE("PCB reales: una cara, doble cara, láser y nivelación (ADZA_PCB_REALES)")
+{
+    const auto boards = realBoards();
+    if (boards.isEmpty()) {
+        MESSAGE("ADZA_PCB_REALES no definido: prueba omitida");
+        return;
+    }
+    popup::setAutomaticAnswers(true);
+    for (const RealBoard &rb : boards) {
+        CAPTURE(rb.dir.toStdString());
+        // Importación: aviso de capas en espejo solo si las hay
+        const ImportResult imp = importFiles(rb.files);
+        int mirrorWarnings = 0;
+        for (const auto &msg : imp.messages)
+            if (msg.text.contains("espejo"))
+                ++mirrorWarnings;
+        const bool mirrored = mirrorWarnings > 0;
+        MESSAGE(QFileInfo(rb.dir).fileName().toStdString() << ": " << mirrorWarnings << " capa(s) en espejo");
+
+        for (const bool twoSides : {false, true}) {
+            if (mirrored && twoSides)
+                continue;   // las capas inferiores no encajan: solo se comprueba el aviso
+            MainWindow w;
+            w.resize(1400, 900);
+            w.show();
+            {
+                QEventLoop loop;
+                QObject::connect(&w, &MainWindow::importFinished, &loop, &QEventLoop::quit);
+                QTimer::singleShot(30000, &loop, &QEventLoop::quit);
+                w.importPaths(rb.files);
+                loop.exec();
+            }
+            auto *m = w.model();
+            REQUIRE(m->count() == rb.files.size());
+            auto b = m->board();
+            b.sides = twoSides ? board::Sides::Double : board::Sides::Single;
+            b.singleSidedCopper = board::CopperSide::Bottom;
+            geo::BBox d;
+            d.extend(geo::Point(m->designBounds().left(), m->designBounds().top()));
+            d.extend(geo::Point(m->designBounds().right(), m->designBounds().bottom()));
+            b.margin = 5;
+            b.fitStockTo(d);
+            m->setBoard(b);
+            auto *page = w.operationsPage();
+            {
+                QEventLoop loop;
+                QObject::connect(page, &OperationsPage::generationFinished, &loop, &QEventLoop::quit);
+                QTimer::singleShot(120000, &loop, &QEventLoop::quit);
+                CHECK(page->createQuickSequence(twoSides ? OperationsPage::QuickPlan::DoubleSide
+                                                         : OperationsPage::QuickPlan::SingleSide, 1) > 0);
+                loop.exec();
+            }
+            // Broca que falta en la biblioteca (p. ej. vías de 0,508 mm): se añade como haría el
+            // operador y se vuelve a generar
+            {
+                std::vector<double> missing;
+                const QRegularExpression rx(QStringLiteral("No hay broca para Ø ([0-9.]+) mm"));
+                for (int i = 0; i < m->operationCount(); ++i)
+                    if (m->operation(i).result)
+                        for (const auto &dg : m->operation(i).result->diagnostics) {
+                            const auto mm = rx.match(QString::fromStdString(dg.message));
+                            if (mm.hasMatch())
+                                missing.push_back(mm.captured(1).toDouble());
+                        }
+                if (!missing.empty()) {
+                    ToolLibraryStore store;
+                    auto lib = store.load();
+                    tools::Tool base;
+                    for (const auto &t : lib)
+                        if (t.type == tools::ToolType::Drill)
+                            base = t;
+                    for (double dia : missing) {
+                        MESSAGE("falta la broca de " << dia << " mm: se añade a la biblioteca");
+                        tools::Tool t = base;
+                        t.type = tools::ToolType::Drill;
+                        t.id = "prueba_broca_" + std::to_string(static_cast<int>(dia * 1000));
+                        t.name = "Broca " + std::to_string(dia) + " mm (prueba)";
+                        t.diameter = dia;
+                        lib.push_back(t);
+                    }
+                    REQUIRE(store.save(lib));
+                    QEventLoop loop;
+                    QObject::connect(page, &OperationsPage::generationFinished, &loop, &QEventLoop::quit);
+                    QTimer::singleShot(120000, &loop, &QEventLoop::quit);
+                    page->generateAll();
+                    loop.exec();
+                }
+            }
+            const auto r = buildGcode(*m, machine::genmitsu3020ProMaxV2(), QStringLiteral("real"));
+            for (const auto &dg : r.diagnostics)
+                if (dg.severity == Severity::Error)
+                    MESSAGE("error: " << dg.message);
+            for (int i = 0; i < m->operationCount(); ++i)
+                if (m->operation(i).result)
+                    for (const auto &dg : m->operation(i).result->diagnostics)
+                        if (dg.severity == Severity::Error)
+                            MESSAGE("  paso " << i + 1 << ": " << dg.message);
+            if (mirrored) {
+                // Con el cobre inferior en espejo, el aislamiento cae fuera del material
+                bool outside = false;
+                for (const auto &f : r.files) {
+                    const QRectF cb = cuttingBounds(f.text);
+                    outside = outside || (!cb.isNull() && (cb.left() < -1 || cb.right() > b.stockWidth + 1));
+                }
+                CHECK((outside || !r.ok()));
+                continue;
+            }
+            REQUIRE(r.ok());
+            bool top = false, bottom = false;
+            for (const auto &f : r.files) {
+                CAPTURE(f.name);
+                const QRectF cb = cuttingBounds(f.text);
+                if (cb.isNull())
+                    continue;
+                CHECK(cb.left() >= -1.0);
+                CHECK(cb.bottom() <= b.stockHeight + 1.0);
+                CHECK(cb.right() <= b.stockWidth + 1.0);
+                CHECK(cb.top() >= -1.0);
+                (f.side == board::MachiningSide::Top ? top : bottom) = true;
+            }
+            CHECK(bottom);
+            CHECK(top == twoSides);
+            if (twoSides)
+                CHECK(r.pauses >= 1);   // volteo
+
+            // Nivelación: mapa inclinado 0,2 mm a lo largo de X sobre el material
+            calib::HeightGrid g;
+            g.x0 = 0;
+            g.y0 = 0;
+            g.nx = 4;
+            g.ny = 3;
+            g.dx = b.stockWidth / 3;
+            g.dy = b.stockHeight / 2;
+            for (int j = 0; j < g.ny; ++j)
+                for (int i = 0; i < g.nx; ++i)
+                    g.z.push_back(0.2 * i / 3.0);
+            g.valid.assign(g.z.size(), 1);
+            calib::Corrections c;
+            c.heightMap = &g;
+            const auto cp = calib::applyCorrections(r.files.front().text, c);
+            CHECK(cp.ok());
+            CHECK(cp.maxDz - cp.minDz > 0.05);
+            CHECK(cp.maxDz <= 0.2 + 1e-6);
+
+            // Láser sobre la cara del cobre: archivo propio con el láser encendido (M3/M4 con S)
+            if (!twoSides) {
+                QEventLoop loop;
+                QObject::connect(page, &OperationsPage::generationFinished, &loop, &QEventLoop::quit);
+                QTimer::singleShot(120000, &loop, &QEventLoop::quit);
+                const int li = page->addOperation(cam::OperationType::LaserExpose);
+                REQUIRE(li >= 0);
+                page->generateAll();
+                loop.exec();
+                const auto rl = buildGcode(*m, machine::genmitsu3020ProMaxV2(), QStringLiteral("real"));
+                bool laser = false;
+                for (const auto &f : rl.files)
+                    if (f.hasOperation && f.operation == cam::OperationType::LaserExpose) {
+                        laser = true;
+                        CHECK(QString::fromStdString(f.text).contains(QRegularExpression(QStringLiteral("M[34][^\\n]*S[0-9]|S[0-9][^\\n]*M[34]"))));
+                        const QRectF cb = cuttingBounds(f.text);
+                        Q_UNUSED(cb);
+                    }
+                CHECK(laser);
+            }
+            if (qEnvironmentVariableIsSet("ADZA_CAPTURAS")) {
+                w.showTab(MainWindow::TabOperations);
+                page->selectOperation(0);
+                page->viewer()->fitToContent();
+                QTest_wait([] { return false; }, 1500);
+                w.grab().save(qEnvironmentVariable("ADZA_CAPTURAS") + "/real_" + QFileInfo(rb.dir).fileName()
+                              + (twoSides ? "_doble" : "_una") + ".png");
+            }
+            m->setModified(false);
+        }
+    }
     popup::setAutomaticAnswers(false);
 }

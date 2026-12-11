@@ -62,6 +62,9 @@ struct ImportResult {
 /// abortar entre archivos.
 ImportResult importFiles(const QStringList &paths, const std::atomic_bool *cancel = nullptr);
 
+/// Avisos de capas exportadas en espejo respecto al contorno (reflejadas en X = 0).
+QList<ImportMessage> mirroredLayerMessages(const QList<ImportedLayer> &layers);
+
 /// Interpreta contenidos ya leídos (p. ej. desde un archivo de proyecto).
 ImportResult importSources(const QList<SourceFile> &files, const std::atomic_bool *cancel = nullptr);
 

@@ -1388,7 +1388,7 @@ QString PcbViewer::measurementText() const
 
 void PcbViewer::drawOverlay(QPainter &p)
 {
-    double chipLeft = width();
+    double chipRight = 0;
     // Indicador de la cara vista: etiqueta grafito con filete del color de acento
     {
         const QString txt = side_ == ViewSide::Top ? QStringLiteral("CARA SUPERIOR")
@@ -1399,7 +1399,8 @@ void PcbViewer::drawOverlay(QPainter &p)
         f.setLetterSpacing(QFont::PercentageSpacing, 106);
         p.setFont(f);
         QFontMetrics fm(f);
-        const QRectF box(width() - fm.horizontalAdvance(txt) - 30, 8, fm.horizontalAdvance(txt) + 20, fm.height() + 8);
+        // Arriba a la izquierda: a la derecha suele estar la ventana flotante
+        const QRectF box(8, 8, fm.horizontalAdvance(txt) + 20, fm.height() + 8);
         p.setPen(Qt::NoPen);
         const bool dark = theme::viewportBackground().lightness() < 128;
         p.setBrush(dark ? QColor(44, 46, 51, 225) : QColor(255, 255, 255, 230));
@@ -1409,7 +1410,7 @@ void PcbViewer::drawOverlay(QPainter &p)
         p.setPen(dark ? QColor(212, 214, 217) : QColor(42, 43, 47));
         p.drawText(box.adjusted(4, 0, 0, 0), Qt::AlignCenter, txt);
         p.setFont(font());
-        chipLeft = box.left();
+        chipRight = box.right();
     }
     const QRectF b = model_->visibleBounds();
     if (b.isNull() || b.width() <= 0)
@@ -1423,8 +1424,8 @@ void PcbViewer::drawOverlay(QPainter &p)
     const QString dims = QStringLiteral("%1 × %2 mm   (X %3 … %4, Y %5 … %6)")
                              .arg(mm(b.width(), 2), mm(b.height(), 2), mm(b.left(), 2), mm(b.right(), 2),
                                   mm(b.top(), 2), mm(b.bottom(), 2));
-    const double room = chipLeft - 20;
-    p.drawText(QRectF(8, 8, room, 22), Qt::AlignLeft | Qt::AlignVCenter,
+    const double room = width() - chipRight - 24;
+    p.drawText(QRectF(chipRight + 12, 8, room, 22), Qt::AlignLeft | Qt::AlignVCenter,
                QFontMetrics(font()).elidedText(dims, Qt::ElideRight, static_cast<int>(room)));
 }
 

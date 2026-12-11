@@ -82,7 +82,43 @@ ImportResult importFiles(const QStringList &paths, const std::atomic_bool *cance
             break;
         }
     }
+    if (!r.cancelled)
+        r.messages.append(mirroredLayerMessages(r.layers));
     return r;
+}
+
+QList<ImportMessage> mirroredLayerMessages(const QList<ImportedLayer> &layers)
+{
+    // Capas exportadas «en espejo» desde el CAM (p. ej. Eagle con Mirror en las capas
+    // inferiores y los taladros): quedan reflejadas en X = 0 respecto al contorno.
+    QRectF outline;
+    for (const auto &l : layers)
+        if (l.detected.function == layers::LayerFunction::BoardOutline) {
+            const QRectF b = l.centerlineBounds.isValid() && !l.centerlineBounds.isEmpty() ? l.centerlineBounds : l.bounds;
+            outline = outline.isNull() ? b : outline.united(b);
+        }
+    QList<ImportMessage> out;
+    if (outline.isNull() || outline.width() <= 0 || outline.height() <= 0)
+        return out;
+    auto area = [](const QRectF &r) { return r.isValid() ? r.width() * r.height() : 0.0; };
+    for (const auto &l : layers) {
+        using F = layers::LayerFunction;
+        const F f = l.detected.function;
+        const bool relevant = f == F::TopCopper || f == F::BottomCopper || f == F::Drill || f == F::DrillPlated
+                              || f == F::DrillNonPlated || f == F::BottomSolderMask || f == F::BottomSilkscreen;
+        const QRectF b = l.bounds;
+        if (!relevant || area(b) <= 0)
+            continue;
+        const QRectF mirrored(-b.right(), b.top(), b.width(), b.height());
+        const double inside = area(b.intersected(outline)) / area(b);
+        const double insideMirrored = area(mirrored.intersected(outline)) / area(b);
+        if (inside < 0.2 && insideMirrored > 0.8)
+            out.append({Severity::Warning, l.name, 0,
+                        QStringLiteral("Esta capa parece exportada en espejo (reflejada en X = 0): queda fuera del "
+                                       "contorno de la placa y su reflejo encaja en él. Vuelva a exportarla sin la "
+                                       "opción «Mirror» en el CAM (Eagle / Fusion).")});
+    }
+    return out;
 }
 
 ImportResult importSources(const QList<SourceFile> &files, const std::atomic_bool *cancel)
