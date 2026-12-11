@@ -144,6 +144,28 @@ QMenu::item:disabled { color: @disabled; }
 QMenu::separator { height: 1px; background: @border; margin: 4px 6px; }
 
 QWidget#barraSuperior { background: @top; }
+QWidget#barraAplicacion, QWidget#filaPestanas { background: @top; }
+QToolButton#menuAplicacion { color: @topText; border: none; border-radius: 3px; padding: 1px 9px 3px 9px; font-size: 13pt; }
+QToolButton#menuAplicacion:hover, QToolButton[accesoRapido="true"]:hover { background: @topHover; }
+QToolButton[accesoRapido="true"] { border: none; border-radius: 3px; padding: 4px; background: transparent; }
+QToolButton#selectorModo { color: @topText; background: @topButton; border: 1px solid @topBorder; border-radius: 3px;
+    padding: 2px 10px; margin: 3px 0; font-weight: 600; font-size: 8pt; }
+QToolButton#selectorModo:hover { border-color: @tabLine; }
+QPushButton[pestanaCinta="true"] { background: transparent; color: @topMuted; border: none; border-top: 2px solid transparent;
+    border-radius: 0; padding: 5px 14px 6px 14px; min-height: 0; font-weight: 600; }
+QPushButton[pestanaCinta="true"]:hover { color: @topText; }
+QPushButton[pestanaCinta="true"]:checked { background: @header; color: @text; border-top: 2px solid @tabLine;
+    border-top-left-radius: 3px; border-top-right-radius: 3px; }
+QStackedWidget#filaGrupos { background: @header; border-bottom: 1px solid @border; }
+QStackedWidget#filaGrupos > QWidget { background: @header; }
+QToolButton[botonCinta="true"] { border: 1px solid transparent; border-radius: 3px; padding: 3px; background: transparent; }
+QToolButton[botonCinta="true"]:hover { background: @selLight; border-color: @border2; }
+QToolButton[botonCinta="true"]:checked { background: @selLight; border-color: @sel; }
+QToolButton[botonCinta="true"]:disabled { background: transparent; }
+QToolButton#nombreGrupo { color: @muted; border: none; padding: 0 4px 2px 4px; font-size: 7.5pt; font-weight: 600;
+    background: transparent; }
+QToolButton#nombreGrupo:hover { color: @text; background: transparent; }
+QFrame#separadorGrupo { background: @border; border: none; margin: 6px 3px; }
 QLabel#nombreAplicacion { color: @topText; font-weight: 700; font-size: 11pt; padding: 0 18px 0 6px; }
 QLabel#nombreProyecto { color: @topMuted; padding: 0 10px; }
 QPushButton[pestana="true"] { background: transparent; color: @topMuted; border: none; border-bottom: 3px solid transparent;

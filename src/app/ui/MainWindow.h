@@ -14,6 +14,7 @@
 #include <memory>
 
 class QAction;
+class QHBoxLayout;
 class QColor;
 class QDockWidget;
 class QComboBox;
@@ -31,6 +32,7 @@ namespace adza::app {
 
 class UndoHistory;
 class CommandRegistry;
+class Ribbon;
 class NotificationCenter;
 
 class BoardSetupPanel;
@@ -134,6 +136,7 @@ public:
     UndoHistory *history() const { return history_; }
     /// Registro único de comandos (id, nombre, icono, atajo, acción).
     CommandRegistry *commands() const { return commands_; }
+    Ribbon *ribbon() const { return ribbon_; }
     NotificationCenter *notifications() const { return notifications_; }
     /// Abre en Operaciones la operación «Agujeros fiduciales» (posiciones de los fiduciales).
     void editFiducials();
@@ -154,6 +157,8 @@ private:
     /// Ayuda → Registro de uso → Exportar reporte: ZIP con el resumen y las sesiones.
     void exportUsageReport();
     QWidget *buildTopBar();
+    /// Rellena los grupos de la cinta (después de registrar los comandos).
+    void fillRibbon();
     QWidget *buildPreparePage();
     QWidget *buildViewerPane();
     QWidget *buildRail();
@@ -196,9 +201,10 @@ private:
     QStackedWidget *pages_;
     QList<QPushButton *> tabButtons_;
     QLabel *projectLabel_ = nullptr;
-    QPushButton *btnSimple_ = nullptr, *btnExpert_ = nullptr;
-    QPushButton *btnPcb_ = nullptr, *btnStandard_ = nullptr;
-    QPushButton *btnGenerate_ = nullptr;
+    class Ribbon *ribbon_ = nullptr;
+    QToolButton *appMenuButton_ = nullptr;   ///< menú ≡ con los menús de siempre
+    QToolButton *modeSelector_ = nullptr;    ///< Fresado PCB / Sender G-code
+    QHBoxLayout *quickBar_ = nullptr;  ///< accesos rápidos (guardar, deshacer, rehacer)
     QToolButton *railImport_ = nullptr;
     GradientVeil *veil_ = nullptr;
     GcodeJobPanel *gcodePanel_ = nullptr;

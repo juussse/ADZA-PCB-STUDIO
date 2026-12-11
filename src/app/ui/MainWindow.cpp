@@ -32,6 +32,7 @@
 #include "services/UndoHistory.h"
 #include "services/UsageLog.h"
 #include "kit/CommandRegistry.h"
+#include "kit/Ribbon.h"
 
 #include <QAction>
 #include <QActionGroup>
@@ -403,116 +404,107 @@ MainWindow::~MainWindow()
 // ---------------------------------------------------------------------------
 QWidget *MainWindow::buildTopBar()
 {
-    auto *bar = new QWidget;
-    bar->setObjectName(QStringLiteral("barraSuperior"));
-    bar->setAttribute(Qt::WA_StyledBackground, true);
-    auto *h = new QHBoxLayout(bar);
-    h->setContentsMargins(10, 0, 12, 0);
-    h->setSpacing(4);
-    auto *name = new QLabel(QStringLiteral("Adza PCB Studio"));
-    name->setObjectName(QStringLiteral("nombreAplicacion"));
-    h->addWidget(name);
-    const QStringList titles = {QStringLiteral("Preparar"), QStringLiteral("Operaciones"), QStringLiteral("Simular"),
-                                QStringLiteral("Dispositivo")};
-    const QStringList tips = {
-        QStringLiteral("Capas del diseño, máquina, placa y material, y la colocación del diseño."),
-        QStringLiteral("Secuencia de fabricación, parámetros y trayectorias."),
-        QStringLiteral("Reproduce el G-code con los tiempos del planificador."),
-        QStringLiteral("Control de la CNC: envío, calibración, correcciones y consola.")};
-    // Grupos exclusivos separados: las pestañas y los modos están en la misma barra
-    auto *tabGroup = new QButtonGroup(bar);
-    auto *modeGroup = new QButtonGroup(bar);
-    for (int i = 0; i < titles.size(); ++i) {
-        auto *b = new QPushButton(titles[i]);
-        b->setObjectName(QStringLiteral("pestana%1").arg(i));
-        b->setProperty("pestana", true);
-        b->setCheckable(true);
-        tabGroup->addButton(b, i);
-        b->setToolTip(tips[i]);
-        b->setCursor(Qt::PointingHandCursor);
-        connect(b, &QPushButton::clicked, this, [this, i] { showTab(static_cast<Tab>(i)); });
-        tabButtons_ << b;
-        h->addWidget(b);
-    }
-    tabButtons_.first()->setChecked(true);
-    h->addStretch(1);
+    // Cinta (rediseño v0.13): barra de aplicación, pestañas y grupos de comandos. Los grupos se
+    // rellenan en fillRibbon(), cuando ya están registrados los comandos.
+    ribbon_ = new Ribbon(commands_);
+    auto *app = ribbon_->appBar();
+    appMenuButton_ = new QToolButton;
+    appMenuButton_->setObjectName(QStringLiteral("menuAplicacion"));
+    appMenuButton_->setText(QStringLiteral("\u2261"));
+    appMenuButton_->setToolTip(QStringLiteral("Menú"));
+    appMenuButton_->setPopupMode(QToolButton::InstantPopup);
+    appMenuButton_->setMenu(new QMenu(appMenuButton_));
+    app->addWidget(appMenuButton_);
+    quickBar_ = new QHBoxLayout;
+    quickBar_->setSpacing(0);
+    app->addLayout(quickBar_);
+    app->addStretch(1);
     projectLabel_ = new QLabel;
     projectLabel_->setObjectName(QStringLiteral("nombreProyecto"));
-    h->addWidget(projectLabel_);
-
-    // Recuperación de mapas de alturas (pequeño: solo un icono con su menú)
+    app->addWidget(projectLabel_);
+    app->addStretch(1);
+    // Recuperación de mapas de alturas (solo un icono con su menú)
     {
         auto *rec = new QToolButton;
         rec->setObjectName(QStringLiteral("recuperarMapas"));
         rec->setIcon(icons::icon(QStringLiteral("history"), Qt::white));
-        rec->setIconSize(QSize(18, 18));
-        rec->setToolTip(QStringLiteral("Recuperación de mapas de alturas: los mapas medidos se guardan y se pueden volver a "
-                                       "usar si se borraron o se midió otro encima por error"));
+        rec->setIconSize(QSize(16, 16));
+        rec->setToolTip(QStringLiteral("Recuperar un mapa de alturas"));
         rec->setPopupMode(QToolButton::InstantPopup);
         auto *menu = new QMenu(rec);
         menu->setObjectName(QStringLiteral("menuRecuperarMapas"));
         rec->setMenu(menu);
         connect(menu, &QMenu::aboutToShow, this, [this, menu] { fillHeightMapRecovery(menu); });
-        h->addWidget(rec);
-        h->addSpacing(4);
+        app->addWidget(rec);
     }
-    // Modo de trabajo: PCB o Sender estándar
-    auto *workGroup = new QButtonGroup(bar);
-    btnPcb_ = new QPushButton(QStringLiteral("PCB"));
-    btnStandard_ = new QPushButton(QStringLiteral("Sender estándar"));
-    btnPcb_->setObjectName(QStringLiteral("modoPcb"));
-    btnStandard_->setObjectName(QStringLiteral("modoSender"));
-    btnPcb_->setToolTip(QStringLiteral("Modo PCB: capas Gerber y Excellon, placa, operaciones y trayectorias."));
-    btnStandard_->setToolTip(QStringLiteral(
-        "Modo Sender estándar: G-code ya generado (Fusion y similares) sobre un material base de madera, metal o plástico,\n"
-        "con la misma calibración, nivelación, simulación y envío."));
-    for (auto *b : {btnPcb_, btnStandard_}) {
-        b->setCheckable(true);
-        workGroup->addButton(b);
-        theme::setRole(b, theme::Role::TopBar);
-        h->addWidget(b);
-    }
-    h->addSpacing(10);
-    connect(btnPcb_, &QPushButton::clicked, this, [this] { setWorkMode(board::WorkMode::Pcb); });
-    connect(btnStandard_, &QPushButton::clicked, this, [this] { setWorkMode(board::WorkMode::Standard); });
+    // Selector del modo de trabajo, a la izquierda de las pestañas
+    modeSelector_ = new QToolButton;
+    modeSelector_->setObjectName(QStringLiteral("selectorModo"));
+    modeSelector_->setPopupMode(QToolButton::InstantPopup);
+    modeSelector_->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    modeSelector_->setToolTip(QStringLiteral("Modo de trabajo"));
+    ribbon_->tabLead()->addWidget(modeSelector_);
 
-    btnSimple_ = new QPushButton(QStringLiteral("Simple"));
-    btnExpert_ = new QPushButton(QStringLiteral("Experto"));
-    btnSimple_->setObjectName(QStringLiteral("modoSimple"));
-    btnExpert_->setObjectName(QStringLiteral("modoExperto"));
-    btnSimple_->setToolTip(QStringLiteral("Solo lo esencial: asistente de secuencia y ajustes básicos."));
-    btnExpert_->setToolTip(QStringLiteral("Todos los ajustes."));
-    for (auto *b : {btnSimple_, btnExpert_}) {
-        b->setCheckable(true);
-        modeGroup->addButton(b);
-        theme::setRole(b, theme::Role::TopBar);
-        h->addWidget(b);
+    const QStringList keys = {QStringLiteral("preparar"), QStringLiteral("operaciones"), QStringLiteral("simular"),
+                              QStringLiteral("dispositivo")};
+    const QStringList titles = {QStringLiteral("Preparar"), QStringLiteral("Operaciones"), QStringLiteral("Simular"),
+                                QStringLiteral("Dispositivo")};
+    const QStringList tips = {QStringLiteral("Diseño, máquina, placa y material"), QStringLiteral("Secuencia de fabricación"),
+                              QStringLiteral("Simulación del G-code"), QStringLiteral("Control de la CNC y calibración")};
+    for (int i = 0; i < titles.size(); ++i) {
+        QPushButton *b = ribbon_->addTab(keys[i], titles[i]);
+        b->setObjectName(QStringLiteral("pestana%1").arg(i));
+        b->setToolTip(QStringLiteral("%1 (Ctrl+%2)").arg(tips[i]).arg(i + 1));
+        connect(b, &QPushButton::clicked, this, [this, i] { showTab(static_cast<Tab>(i)); });
+        tabButtons_ << b;
     }
-    h->addSpacing(10);
-    connect(btnSimple_, &QPushButton::clicked, this, [this] { setExpertMode(false); });
-    connect(btnExpert_, &QPushButton::clicked, this, [this] { setExpertMode(true); });
+    return ribbon_;
+}
 
-    auto *gen = new QPushButton(icons::icon(QStringLiteral("play"), Qt::white), QStringLiteral("Generar"));
-    btnGenerate_ = gen;
-    gen->setObjectName(QStringLiteral("generarBarra"));
-    gen->setToolTip(QStringLiteral("Generar trayectorias: genera todas las operaciones activas de la secuencia."));
-    theme::setRole(gen, theme::Role::Primary);
-    auto *send = new QPushButton(icons::icon(QStringLiteral("send"), Qt::white), QStringLiteral("Enviar"));
-    send->setObjectName(QStringLiteral("enviarBarra"));
-    send->setToolTip(QStringLiteral("Enviar a la CNC: prepara el trabajo con las correcciones y abre el diálogo de envío."));
-    theme::setRole(send, theme::Role::TopBar);
-    h->addWidget(gen);
-    h->addWidget(send);
-    connect(gen, &QPushButton::clicked, this, [this] {
-        showTab(TabOperations);
-        if (model_->operationCount() == 0) {
-            statusBar()->showMessage(QStringLiteral("La secuencia está vacía: añada operaciones o use el asistente rápido."), 8000);
-            return;
-        }
-        opsPage_->generateAll();
-    });
-    connect(send, &QPushButton::clicked, this, &MainWindow::openSendDialog);
-    return bar;
+void MainWindow::fillRibbon()
+{
+    auto *c = commands_;
+    for (const char *id : {"proyecto.guardar", "edicion.deshacer", "edicion.rehacer"}) {
+        auto *b = new QToolButton;
+        b->setObjectName(QStringLiteral("rapido_") + QLatin1String(id));
+        b->setProperty("accesoRapido", true);
+        b->setDefaultAction(c->action(QLatin1String(id)));
+        b->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        b->setIconSize(QSize(16, 16));
+        quickBar_->addWidget(b);
+    }
+    c->action(QStringLiteral("proyecto.guardar"))->setIcon(icons::icon(QStringLiteral("load")));
+    auto *modeMenu = new QMenu(modeSelector_);
+    modeMenu->addAction(c->action(QStringLiteral("modo.pcb")));
+    modeMenu->addAction(c->action(QStringLiteral("modo.sender")));
+    modeSelector_->setMenu(modeMenu);
+
+    auto ids = [c](const QString &tab, const QString &group) { return c->ids(tab, group); };
+    const QString P = QStringLiteral("preparar"), O = QStringLiteral("operaciones"), S = QStringLiteral("simular"),
+                  D = QStringLiteral("dispositivo");
+    ribbon_->addGroup(P, QStringLiteral("ARCHIVOS"), {QStringLiteral("archivos.importar"), QStringLiteral("seccion.programa")},
+                      ids(P, QStringLiteral("ARCHIVOS")));
+    ribbon_->addGroup(P, QStringLiteral("PLACA"),
+                      {QStringLiteral("seccion.maquina"), QStringLiteral("seccion.placa"), QStringLiteral("seccion.material")},
+                      ids(P, QStringLiteral("PLACA")));
+    ribbon_->addGroup(P, QStringLiteral("DISEÑO"), {QStringLiteral("seccion.capas"), QStringLiteral("seccion.colocacion")},
+                      ids(P, QStringLiteral("DISEÑO")));
+    ribbon_->addGroup(P, QStringLiteral("SECCIONES"), {QStringLiteral("seccion.secciones")}, ids(P, QStringLiteral("SECCIONES")));
+    ribbon_->addGroup(P, QStringLiteral("INSPECCIONAR"), {QStringLiteral("vista.medir"), QStringLiteral("vista.ajustar")},
+                      {QStringLiteral("vista.medir"), QStringLiteral("vista.ajustar"), QStringLiteral("vista.acercar"),
+                       QStringLiteral("vista.alejar"), QStringLiteral("vista.superior"), QStringLiteral("vista.inferior"),
+                       QStringLiteral("vista.3d")});
+    ribbon_->addGroup(O, QStringLiteral("CREAR"),
+                      {QStringLiteral("operacion.aislamiento"), QStringLiteral("operacion.perforacion"), QStringLiteral("operacion.contorno")},
+                      ids(O, QStringLiteral("CREAR")));
+    ribbon_->addGroup(O, QStringLiteral("HERRAMIENTAS"), {QStringLiteral("herramientas.biblioteca")}, ids(O, QStringLiteral("HERRAMIENTAS")));
+    ribbon_->addGroup(O, QStringLiteral("GENERAR"), {QStringLiteral("operaciones.generar")}, ids(O, QStringLiteral("GENERAR")));
+    ribbon_->addGroup(O, QStringLiteral("EXPORTAR"), {QStringLiteral("operaciones.exportar")}, ids(O, QStringLiteral("EXPORTAR")));
+    ribbon_->addGroup(S, QStringLiteral("REPRODUCIR"), {QStringLiteral("operaciones.simular")}, ids(S, QStringLiteral("REPRODUCIR")));
+    ribbon_->addGroup(S, QStringLiteral("EXPORTAR"), {QStringLiteral("operaciones.exportar")});
+    ribbon_->addGroup(D, QStringLiteral("TRABAJO"), {QStringLiteral("dispositivo.enviar")}, ids(D, QStringLiteral("TRABAJO")));
+    ribbon_->addGroup(D, QStringLiteral("MOVER"), {QStringLiteral("maquina.teclasMovimiento")}, ids(D, QStringLiteral("MOVER")));
+    ribbon_->addGroup(D, QStringLiteral("MÁQUINA"), {QStringLiteral("maquina.perfiles")});
 }
 
 QWidget *MainWindow::buildPreparePage()
@@ -1100,6 +1092,38 @@ void MainWindow::registerCommands()
     c->add({QStringLiteral("ayuda.exportarReporteUso"), QStringLiteral("Exportar reporte de uso"), QStringLiteral("export"), K(), g,
             QStringLiteral("AYUDA")},
            [this] { exportUsageReport(); });
+    // Modo de trabajo (selector a la izquierda de las pestañas) y nivel de detalle
+    auto *modeGroup = new QActionGroup(this);
+    for (auto [id, name, mode, tip] :
+         {std::tuple{"modo.pcb", "Fresado PCB", board::WorkMode::Pcb, "Gerber y Excellon, placa, operaciones y trayectorias"},
+          std::tuple{"modo.sender", "Sender G-code", board::WorkMode::Standard,
+                     "G-code ya generado sobre un material base, con la misma calibración, simulación y envío"}}) {
+        QAction *a = c->add({QLatin1String(id), QString::fromUtf8(name), QString(), K(), g, QStringLiteral("MODO"),
+                             QString::fromUtf8(tip), true},
+                            [this, mode = mode] { setWorkMode(mode); });
+        modeGroup->addAction(a);
+    }
+    c->action(QStringLiteral("modo.pcb"))->setChecked(true);
+    QAction *expert = c->add({QStringLiteral("vista.modoExperto"), QStringLiteral("Modo experto"), QString(), K(), g,
+                              QStringLiteral("VISTA"), QStringLiteral("Muestra todos los ajustes"), true});
+    expert->setChecked(expert_);
+    connect(expert, &QAction::triggered, this, [this](bool on) { setExpertMode(on); });
+    // Secciones de Preparar: cada una abre su ventana flotante sobre el visor
+    for (const auto &sec : sections_) {
+        QString group = QStringLiteral("PLACA");
+        if (sec.key == QLatin1String("archivos") || sec.key == QLatin1String("programa"))
+            group = QStringLiteral("ARCHIVOS");
+        else if (sec.key == QLatin1String("capas") || sec.key == QLatin1String("colocacion"))
+            group = QStringLiteral("DISEÑO");
+        else if (sec.key == QLatin1String("secciones"))
+            group = QStringLiteral("SECCIONES");
+        const QString key = sec.key;
+        c->add({QStringLiteral("seccion.") + key, sec.title, sec.icon, K(), QStringLiteral("preparar"), group},
+               [this, key] {
+                   showTab(TabPrepare);
+                   toggleFloatingSection(key);
+               });
+    }
 }
 
 void MainWindow::buildMenus()
@@ -1164,13 +1188,7 @@ void MainWindow::buildMenus()
         if (c.isValid())
             setAccentColor(c);
     });
-    auto *actExpert = mView->addAction(QStringLiteral("Modo experto"));
-    actExpert->setCheckable(true);
-    connect(actExpert, &QAction::toggled, this, &MainWindow::setExpertMode);
-    connect(btnExpert_, &QPushButton::toggled, actExpert, [actExpert](bool on) {
-        if (actExpert->isChecked() != on)
-            actExpert->setChecked(on);
-    });
+    mView->addAction(c->action(QStringLiteral("vista.modoExperto")));
     mView->addSeparator();
     for (const QString &id : c->ids(QStringLiteral("global"), QStringLiteral("PESTANAS")))
         mView->addAction(c->action(id));
@@ -1226,6 +1244,15 @@ void MainWindow::buildMenus()
                            "simulada. La conexión con la CNC real llega en la Etapa G.</p>")
                 .arg(QApplication::applicationVersion()));
     });
+
+    // Cinta: los menús de siempre pasan al botón ≡ (la barra de menús queda oculta, sus
+    // acciones y atajos siguen funcionando) y los grupos de comandos se rellenan
+    QMenu *appMenu = appMenuButton_->menu();
+    for (QAction *top : menuBar()->actions())
+        if (QMenu *m = top->menu())
+            appMenu->addMenu(m);
+    menuBar()->setVisible(false);
+    fillRibbon();
 }
 
 // ---------------------------------------------------------------------------
@@ -1740,6 +1767,8 @@ void MainWindow::showTab(Tab t)
     const int i = std::clamp(static_cast<int>(t), 0, pages_->count() - 1);
     pages_->setCurrentIndex(i);
     tabButtons_[i]->setChecked(true);
+    if (ribbon_)
+        ribbon_->setCurrentTab(i);
 }
 
 MainWindow::Tab MainWindow::currentTab() const
@@ -1757,12 +1786,8 @@ void MainWindow::setExpertMode(bool expert)
     if (expert != expert_)
         usage(QStringLiteral("operacion"), {{QStringLiteral("nombre"), QStringLiteral("modo_experto")}, {QStringLiteral("activo"), expert}});
     expert_ = expert;
-    (expert ? btnExpert_ : btnSimple_)->setChecked(true);
-    for (auto *b : {btnSimple_, btnExpert_}) {   // el estado marcado cambia el estilo
-        b->style()->unpolish(b);
-        b->style()->polish(b);
-        b->update();
-    }
+    if (QAction *a = commands_ ? commands_->action(QStringLiteral("vista.modoExperto")) : nullptr)
+        a->setChecked(expert);
     theme::applyExpertMode(this, expert);
     refreshSectionVisibility();
     if (opsPage_)
@@ -1792,16 +1817,17 @@ board::WorkMode MainWindow::workMode() const
 void MainWindow::applyWorkMode(bool animated)
 {
     const bool standard = model_->isStandardMode();
-    (standard ? btnStandard_ : btnPcb_)->setChecked(true);
-    for (auto *b : {btnPcb_, btnStandard_}) {   // el estado marcado cambia el estilo
-        b->style()->unpolish(b);
-        b->style()->polish(b);
-        b->update();
+    if (commands_ && commands_->action(QStringLiteral("modo.pcb"))) {
+        commands_->action(standard ? QStringLiteral("modo.sender") : QStringLiteral("modo.pcb"))->setChecked(true);
+        // El modo estándar trabaja con G-code ya generado: sin crear operaciones ni generar
+        for (const QString &id : commands_->ids(QStringLiteral("operaciones")))
+            commands_->action(id)->setEnabled(!standard);
     }
+    if (modeSelector_)
+        modeSelector_->setText((standard ? QStringLiteral("Sender G-code") : QStringLiteral("Fresado PCB")) + QStringLiteral("  \u25BE"));
     veil_->setShown(standard, animated);
     // El modo estándar trabaja con G-code ya generado: sin operaciones ni «Generar»
     animateVisible(tabButtons_[TabOperations], !standard, animated);
-    animateVisible(btnGenerate_, !standard, animated);
     if (standard && currentTab() == TabOperations)
         showTab(TabPrepare);
     if (standard && viewStack_->currentWidget() == viewer3d_)
@@ -1826,6 +1852,8 @@ void MainWindow::refreshSectionVisibility()
             sec.widget->setVisible(show);
         if (sec.railButton)
             sec.railButton->setVisible(show);
+        if (QAction *a = commands_ ? commands_->action(QStringLiteral("seccion.") + sec.key) : nullptr)
+            a->setVisible(show);
     }
     const bool standard = bit == kStandardMode;
     if (railImport_)

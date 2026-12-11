@@ -1024,7 +1024,7 @@ TEST_CASE("Interfaz 0.7: barra superior, tema azul marino, modo simple, asistent
     w.setExpertMode(false);
     CHECK(panel->isHidden());
     CHECK_FALSE(quick->isHidden());
-    CHECK(w.findChild<QPushButton *>("modoSimple")->isChecked());
+    CHECK_FALSE(w.commands()->action("vista.modoExperto")->isChecked());
     w.setExpertMode(true);
     CHECK_FALSE(panel->isHidden());
     CHECK(quick->isHidden());
@@ -2874,9 +2874,9 @@ TEST_CASE("0.10.0: interruptor PCB / Sender estándar, degradado verde y botones
     auto *veil = w.modeVeil();
     REQUIRE(veil);
     auto *opsTab = w.findChild<QPushButton *>("pestana1");
-    auto *gen = w.findChild<QPushButton *>("generarBarra");
-    auto *pcbBtn = w.findChild<QPushButton *>("modoPcb");
-    auto *stdBtn = w.findChild<QPushButton *>("modoSender");
+    QAction *gen = w.commands()->action("operaciones.generar");
+    QAction *pcbBtn = w.commands()->action("modo.pcb");
+    QAction *stdBtn = w.commands()->action("modo.sender");
     REQUIRE(opsTab);
     REQUIRE(gen);
     REQUIRE(pcbBtn);
@@ -2890,14 +2890,15 @@ TEST_CASE("0.10.0: interruptor PCB / Sender estándar, degradado verde y botones
     CHECK(pcbBtn->isChecked());
     CHECK_FALSE(veil->isVisible());
     CHECK(opsTab->isVisible());
-    CHECK(gen->isVisible());
+    CHECK(gen->isEnabled());
     CHECK(boardPanel->isVisible());
     CHECK_FALSE(material->isVisible());
 
     // Al pasar a Sender estándar el degradado aparece poco a poco
     w.showTab(MainWindow::TabOperations);
-    stdBtn->click();
+    stdBtn->trigger();
     CHECK(m->isStandardMode());
+    CHECK(stdBtn->isChecked());
     CHECK(veil->isVisible());
     CHECK(veil->isAnimating());
     CHECK(veil->progress() < 0.5);
@@ -2909,7 +2910,7 @@ TEST_CASE("0.10.0: interruptor PCB / Sender estándar, degradado verde y botones
     CHECK(veil->width() == w.width());
     CHECK(veil->testAttribute(Qt::WA_TransparentForMouseEvents));
     // Sin Operaciones ni Generar; Preparar muestra el material y no la placa
-    REQUIRE(QTest_wait([&] { return !opsTab->isVisible() && !gen->isVisible(); }, 3000));
+    REQUIRE(QTest_wait([&] { return !opsTab->isVisible() && !gen->isEnabled(); }, 3000));
     CHECK(w.currentTab() == MainWindow::TabPrepare);
     CHECK(material->isVisible());
     CHECK_FALSE(boardPanel->isVisible());
@@ -2935,10 +2936,11 @@ TEST_CASE("0.10.0: interruptor PCB / Sender estándar, degradado verde y botones
     CHECK(veil->height() == doctest::Approx(720 / 6.0).epsilon(0.03));
 
     // De vuelta a PCB: el degradado se apaga y todo vuelve
-    pcbBtn->click();
+    pcbBtn->trigger();
+    CHECK(pcbBtn->isChecked());
     CHECK(veil->isAnimating());
     REQUIRE(QTest_wait([&] { return !veil->isVisible(); }, 3000));
-    REQUIRE(QTest_wait([&] { return opsTab->isVisible() && gen->isVisible(); }, 3000));
+    REQUIRE(QTest_wait([&] { return opsTab->isVisible() && gen->isEnabled(); }, 3000));
     CHECK(boardPanel->isVisible());
     CHECK_FALSE(material->isVisible());
 
