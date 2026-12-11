@@ -1,4 +1,4 @@
-# Mapa del código — Adza PCB Studio (v0.12.4)
+# Mapa del código — Adza PCB Studio (v0.12.6)
 
 Este documento dice **dónde está cada archivo, qué hace y dónde tocar** para cambiar
 algo. Está pensado para adaptar el programa a tu gusto sin tener que leerlo entero.
@@ -202,6 +202,7 @@ escalados pasan a tramos G1 con `arcPoints()`; `lineMap` da la línea original d
 | `GrblLink.h/.cpp` | **Conexión real por puerto serie** (`SerialTransport`, requiere Qt SerialPort) o con el emulador; saludo, `$$`, `$#`, estado 5 veces por segundo, alarmas. | Frecuencia de consulta de estado, tiempos de espera, baudios. |
 | `JobSender.h/.cpp` | Envío del programa línea a línea con estado por línea; se detiene ante error o alarma. | Comportamiento ante errores durante el envío. |
 | `HeightMapHistory.h/.cpp` | **Historial de mapas de alturas**: cada mapa medido (y el que se borra o se sustituye) se guarda en su archivo JSON en la carpeta de datos (`mapas_altura`); `list()`, `load()`, `save()`. Se conservan los 40 más recientes. Lo usan `CalibrationPage` (al medir o borrar) y el botón de recuperación de la barra superior (`MainWindow::fillHeightMapRecovery`, `recoverHeightMap`). | Cuántos mapas se guardan (`kMaxRecords`), dónde, qué se muestra en el menú (`HeightMapRecord::label`). |
+| `UsageLog.h/.cpp` | **Registro de uso** (monitoreo del flujo de trabajo): un archivo JSON Lines por sesión en `registro_uso` (carpeta de datos). `start()`/`stop()`, `log(tipo, datos)` (seguro entre hilos; añade hora, ms desde el inicio, orden y página), `setPage()` (anota el cambio de página con el tiempo en la anterior), `installMessageHandler()` (qWarning/qCritical → `error_qt`). Reporte: `summaryJson()`, `summaryMarkdown()`, `exportReport()` (ZIP). Atajo `usage(tipo, datos)`. | Qué se guarda en cada línea, cuántas sesiones se conservan (`kMaxSessions`), qué incluye el resumen. |
 | `JogController.h/.cpp` | Movimiento continuo con el teclado (`$J=` cortos + cancelar 0x85 al soltar). `JogKeys` = **teclas por defecto** (flechas, RePág/AvPág) y avances. | Teclas por defecto, adelanto máximo, reducción con Mayús. |
 | `MachineProfileStore.h/.cpp` | Guarda perfiles de máquina como JSON (uno por archivo). | — |
 | `ToolLibraryStore.h/.cpp` | Guarda la biblioteca de herramientas (`tools.json`). | — |
@@ -220,6 +221,7 @@ escalados pasan a tramos G1 con `arcPoints()`; `lineMap` da la línea original d
 | `Icons.h/.cpp` | Iconos lineales dibujados con trazos tipo SVG (tabla de nombres → trazo en 24×24). | Añadir un icono: una línea en la tabla, p. ej. `{"bell", "M6 16V11…"}`. |
 | `Controls.h/.cpp` | Controles propios: `installWheelGuard()` (la rueda solo cambia un campo si antes se hizo clic; ventanas emergentes que caben en la pantalla), `GeometryShield`, `FitScrollArea`, **`JogPad`** (botones de mover con las casas *home* y *work*), `StepIndicator`, `JobTimeline` (línea de tiempo del trabajo), `FloatingPanel`, **`GradientVeil`** (velo en degradado de la parte superior de la ventana, con aparición animada; modo Sender estándar). | Disposición o tamaño de los botones de mover (`JogPad`); comportamiento de la rueda del ratón. |
 | `Notifications.h/.cpp` | **Notificaciones** estilo Qt Creator: tarjetas abajo a la derecha con barra de gravedad. `Notification` (una tarjeta), `NotificationCenter` (la columna), `NotificationBar`. Duración en el constructor de `Notification` (`lifeMs_`: info 6 s, aviso 12 s, error fijo); colores en `severityColor()`; ancho y máximo en `kWidth` y `kMax` (`.h`); agrupación de mensajes en `notifyMessages()`. | Duración, ancho, colores, posición (`place()`), cuántas se ven a la vez. |
+| `UsageMonitor.h/.cpp` | **Monitor del flujo de trabajo**: filtro de eventos de toda la aplicación que pasa a `UsageLog` los clics, menús, atajos, listas, pestañas internas, valores editados, ventanas (con duración y resultado), interacción con los visores (en ráfagas de 1,5 s), inactividad (> 90 s) y primer/segundo plano. `describe()` identifica un control (texto, nombre interno, ayuda, ubicación). Se crea en `main.cpp`; las operaciones con significado propio se anotan en `MainWindow` (`usage("operacion", …)`), y los errores en `MessagesPanel::addMessages` y `NotificationCenter::notify`. | Qué controles se observan (`hook()`), qué cuenta como visor (`isViewer()`), umbral de inactividad (`kIdleSeconds`). |
 | `MessagesPanel.h/.cpp` | Historial de mensajes (Ver → Historial de mensajes). | Columnas o filtro del historial. |
 | `SafetyDialogs.h/.cpp` | Ventanas de seguridad: `SafetyChecklistDialog` (lista de comprobaciones antes de enviar) y otras confirmaciones modales. `popup::setAutomaticAnswers` para pruebas. | **Textos de la lista de seguridad** y avisos obligatorios. |
 
@@ -410,6 +412,7 @@ Ejecutar: en Qt Creator, *Herramientas → Pruebas*, o `ctest` en la carpeta de 
 | Perfiles de máquina | `%APPDATA%\Adza\Adza PCB Studio\machines\*.json` | `services/MachineProfileStore.cpp` |
 | Biblioteca de herramientas | `%APPDATA%\Adza\Adza PCB Studio\tools.json` | `services/ToolLibraryStore.cpp` |
 | Historial de mapas de alturas (recuperación) | `%APPDATA%\Adza\Adza PCB Studio\mapas_altura\*.json` | `services/HeightMapHistory.cpp` |
+| Registro de uso (monitoreo del flujo de trabajo) | `%APPDATA%\Adza\Adza PCB Studio\registro_uso\sesion_*.jsonl` (activar/desactivar: clave `registroUso/activo`) | `services/UsageLog.cpp`, `ui/UsageMonitor.cpp` |
 | Proyectos | Donde los guardes: `.adza` (ZIP con `project.json` + archivos originales) | `services/ProjectFile.cpp` |
 
 El nombre de la organización y de la aplicación (que deciden esas rutas) están en

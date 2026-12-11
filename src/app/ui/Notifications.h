@@ -99,6 +99,7 @@ protected:
     void resizeEvent(QResizeEvent *e) override;
 
 private:
+    bool fromMessages_ = false;   ///< avisos del panel de mensajes (ya anotados en el registro de uso)
     void place();
     void add(Notification *n);
     void emitCount();

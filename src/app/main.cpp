@@ -33,6 +33,8 @@
 #include "ui/Controls.h"
 #include "services/MachineLink.h"
 #include "services/GcodeExport.h"
+#include "services/UsageLog.h"
+#include "ui/UsageMonitor.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
@@ -46,6 +48,7 @@
 #include <QTimer>
 
 #include <functional>
+#include <memory>
 
 
 int main(int argc, char *argv[])
@@ -100,6 +103,17 @@ int main(int argc, char *argv[])
     // para que se vean como la aplicación real y no con la primera fuente que encuentre
     if (cli.isSet(shot) && QGuiApplication::platformName() == QLatin1String("offscreen"))
         QApplication::setFont(QFont(QStringLiteral("Segoe UI"), 9));
+    // Registro de uso (monitoreo del flujo de trabajo): solo en uso interactivo, no en las
+    // capturas automáticas. Se desactiva en Ayuda → Registro de uso o con ADZA_SIN_REGISTRO=1.
+    std::unique_ptr<adza::app::UsageMonitor> usageMonitor;
+    if (!cli.isSet(shot) && adza::app::UsageLog::savedEnabled() && qEnvironmentVariableIntValue("ADZA_SIN_REGISTRO") == 0) {
+        auto &usage = adza::app::UsageLog::instance();
+        if (usage.start()) {
+            usage.installMessageHandler();
+            usageMonitor = std::make_unique<adza::app::UsageMonitor>();
+            QObject::connect(&app, &QCoreApplication::aboutToQuit, [] { adza::app::UsageLog::instance().stop(); });
+        }
+    }
     adza::app::MainWindow w;
     if (cli.isSet(modeOpt))
         w.setExpertMode(cli.value(modeOpt) != QLatin1String("simple"));

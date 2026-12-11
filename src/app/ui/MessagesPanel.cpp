@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "MessagesPanel.h"
+#include "services/UsageLog.h"
 
 #include <QComboBox>
 #include <QDateTime>
@@ -67,6 +68,13 @@ MessagesPanel::MessagesPanel(QWidget *parent) : QWidget(parent)
 
 void MessagesPanel::addMessages(const QList<ImportMessage> &msgs)
 {
+    // Registro de uso: errores y avisos que ve el usuario
+    for (const auto &m : msgs)
+        if (m.severity != Severity::Info)
+            usage(m.severity == Severity::Error ? QStringLiteral("error") : QStringLiteral("aviso"),
+                  {{QStringLiteral("origen"), QStringLiteral("mensajes")},
+                   {QStringLiteral("titulo"), m.file},
+                   {QStringLiteral("texto"), m.text.left(400)}});
     for (const auto &m : msgs) {
         auto *it = new QTreeWidgetItem(tree_);
         it->setText(0, severityText(m.severity));

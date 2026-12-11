@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "Notifications.h"
+#include "services/UsageLog.h"
 
 #include "Icons.h"
 #include "Theme.h"
@@ -11,6 +12,7 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QScopeGuard>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -317,6 +319,12 @@ void NotificationCenter::emitCount()
 
 Notification *NotificationCenter::notify(Severity s, const QString &title, const QString &text, const QString &detail)
 {
+    // Registro de uso (las que vienen del panel de mensajes ya se anotaron allí)
+    if (!fromMessages_ && s != Severity::Info)
+        usage(s == Severity::Error ? QStringLiteral("error") : QStringLiteral("aviso"),
+              {{QStringLiteral("origen"), QStringLiteral("notificacion")},
+               {QStringLiteral("titulo"), title},
+               {QStringLiteral("texto"), text.left(400)}});
     const QString line = firstLine(text);
     QString full = detail;
     if (full.isEmpty() && (text.trimmed() != line))
@@ -328,6 +336,8 @@ Notification *NotificationCenter::notify(Severity s, const QString &title, const
 
 void NotificationCenter::notifyMessages(const QList<ImportMessage> &msgs)
 {
+    fromMessages_ = true;
+    const auto restore = qScopeGuard([this] { fromMessages_ = false; });
     if (msgs.isEmpty())
         return;
     // Las informativas de una importación no se anuncian (quedan en el historial); una

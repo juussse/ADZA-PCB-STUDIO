@@ -15,6 +15,7 @@ add_library(adza_app_services STATIC
     services/GrblLink.h             services/GrblLink.cpp
     services/JogController.h        services/JogController.cpp
     services/HeightMapHistory.h     services/HeightMapHistory.cpp
+    services/UsageLog.h             services/UsageLog.cpp
 )
 target_include_directories(adza_app_services PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(adza_app_services PUBLIC adza_core miniz Qt6::Core Qt6::Gui)
@@ -63,6 +64,7 @@ add_library(adza_app_ui STATIC
     ui/FlipDialog.h            ui/FlipDialog.cpp
     ui/FiducialEditor.h        ui/FiducialEditor.cpp
     ui/Notifications.h         ui/Notifications.cpp
+    ui/UsageMonitor.h          ui/UsageMonitor.cpp
 )
 target_link_libraries(adza_app_ui PUBLIC adza_app_services Qt6::Widgets Qt6::Concurrent)
 target_compile_definitions(adza_app_ui PRIVATE ADZA_VERSION="${PROJECT_VERSION}")

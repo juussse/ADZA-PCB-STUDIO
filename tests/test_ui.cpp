@@ -28,6 +28,8 @@
 #include "ui/GrblSettingsDialog.h"
 #include "ui/JogKeysDialog.h"
 #include "ui/FlipDialog.h"
+#include "ui/UsageMonitor.h"
+#include "services/UsageLog.h"
 #include "calib/DoubleSide.h"
 #include <QKeyEvent>
 #include <QKeySequenceEdit>
@@ -80,6 +82,10 @@
 #include "services/HeightMapHistory.h"
 #include "services/ProjectFile.h"
 #include <QTemporaryDir>
+#include <QFormLayout>
+#include <QFocusEvent>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QTimer>
 #include <QToolButton>
 #include <QWidgetAction>
@@ -1678,6 +1684,126 @@ TEST_CASE("Etapa H: doble cara con volteo guiado, fiduciales desde abajo y cara 
     CHECK(flipOpens == 2);
     m->setModified(false);
     popup::setAutomaticAnswers(false);
+}
+
+// ---------------------------------------------------------------------------
+// Monitoreo del flujo de trabajo
+namespace {
+QList<QJsonObject> usageEvents(const QString &path, const QString &type = QString())
+{
+    QList<QJsonObject> out;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text))
+        return out;
+    while (!f.atEnd()) {
+        const QJsonObject o = QJsonDocument::fromJson(f.readLine().trimmed()).object();
+        if (type.isEmpty() || o.value("tipo").toString() == type)
+            out << o;
+    }
+    return out;
+}
+} // namespace
+
+TEST_CASE("Monitoreo: clics, listas, valores, menús, ventanas y página")
+{
+    QTemporaryDir tmp;
+    auto &log = UsageLog::instance();
+    REQUIRE(log.start(tmp.path()));
+    const QString file = log.currentFile();
+    {
+        UsageMonitor monitor;
+        QWidget w;
+        w.setWindowTitle(QStringLiteral("Prueba"));
+        auto *form = new QFormLayout(&w);
+        auto *button = new QPushButton(QStringLiteral("&Generar…"));
+        button->setObjectName(QStringLiteral("botonGenerar"));
+        auto *check = new QCheckBox(QStringLiteral("Seguir"));
+        auto *combo = new QComboBox;
+        combo->addItems({QStringLiteral("Superior"), QStringLiteral("3D")});
+        auto *spin = new QDoubleSpinBox;
+        form->addRow(button);
+        form->addRow(check);
+        form->addRow(QStringLiteral("Vista:"), combo);
+        form->addRow(QStringLiteral("Profundidad:"), spin);
+        w.show();
+        QApplication::processEvents();
+
+        button->click();
+        check->click();
+        combo->setCurrentIndex(1);
+        emit combo->activated(1);
+        spin->setFocus();
+        QFocusEvent focusIn(QEvent::FocusIn);
+        QApplication::sendEvent(spin, &focusIn); // en offscreen el foco puede no llegar
+        spin->setValue(0.25);
+        emit spin->editingFinished();
+        emit spin->editingFinished(); // sin cambio: no se repite
+
+        QMenu menu(QStringLiteral("Archivo"));
+        QAction *act = menu.addAction(QStringLiteral("Guardar proyecto"));
+        menu.popup(QPoint(0, 0));
+        QApplication::processEvents();
+        act->trigger();
+        menu.hide();
+
+        QDialog dlg;
+        dlg.setWindowTitle(QStringLiteral("Biblioteca de herramientas"));
+        dlg.show();
+        QApplication::processEvents();
+        dlg.accept();
+        QApplication::processEvents();
+    }
+    log.stop();
+
+    const auto clicks = usageEvents(file, "clic");
+    REQUIRE(clicks.size() == 2);
+    CHECK(clicks[0].value("texto").toString() == "Generar");
+    CHECK(clicks[0].value("obj").toString() == "botonGenerar");
+    CHECK(clicks[1].value("activo").toBool());
+    const auto choices = usageEvents(file, "eleccion");
+    REQUIRE(choices.size() == 1);
+    CHECK(choices[0].value("texto").toString() == "3D");
+    CHECK(choices[0].value("control").toString() == "Vista");
+    const auto edits = usageEvents(file, "edicion");
+    REQUIRE(edits.size() == 1);
+    CHECK(edits[0].value("control").toString() == "Profundidad");
+    const auto menus = usageEvents(file, "menu");
+    REQUIRE(menus.size() == 1);
+    CHECK(menus[0].value("texto").toString() == "Guardar proyecto");
+    CHECK(menus[0].value("menu").toString() == "Archivo");
+    const auto opened = usageEvents(file, "ventana_abre");
+    const auto closed = usageEvents(file, "ventana_cierra");
+    REQUIRE(opened.size() == 2); // la ventana de prueba y el diálogo
+    REQUIRE(closed.size() == 2); // el diálogo y, al destruirse, la ventana de prueba
+    CHECK(opened[1].value("titulo").toString() == "Biblioteca de herramientas");
+    CHECK(closed[0].value("titulo").toString() == "Biblioteca de herramientas");
+    CHECK(closed[0].value("resultado").toString() == "aceptada");
+}
+
+TEST_CASE("Monitoreo: la ventana principal anota las páginas y ofrece exportar el reporte")
+{
+    QTemporaryDir tmp;
+    auto &log = UsageLog::instance();
+    REQUIRE(log.start(tmp.path()));
+    const QString file = log.currentFile();
+    {
+        MainWindow w;
+        w.show();
+        QApplication::processEvents();
+        w.showTab(MainWindow::TabSimulation);
+        w.showTab(MainWindow::TabCnc);
+        CHECK(w.findChild<QAction *>(QStringLiteral("exportarReporteUso")) != nullptr);
+        CHECK(w.findChild<QAction *>(QStringLiteral("registrarUso")) != nullptr);
+        w.model()->setModified(false);
+    }
+    log.stop();
+    const auto pages = usageEvents(file, "pagina");
+    REQUIRE(pages.size() >= 2);
+    CHECK(pages[pages.size() - 2].value("a").toString() == "Simular");
+    CHECK(pages.last().value("de").toString() == "Simular");
+    CHECK(pages.last().value("a").toString() == "Dispositivo");
+    CHECK(pages.last().value("pag").toString() == "Dispositivo");
+    log.setPage(QString());
 }
 
 int main(int argc, char **argv)

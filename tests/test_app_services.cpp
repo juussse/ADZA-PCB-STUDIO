@@ -5,6 +5,9 @@
 #include "services/ImportService.h"
 #include "services/MachineProfileStore.h"
 #include "services/ProjectModel.h"
+#include "services/UsageLog.h"
+
+#include <QJsonArray>
 
 #include <QDir>
 #include <QFile>
@@ -1103,4 +1106,113 @@ TEST_CASE("0.12.1: grupos de colocación: se mueven juntos como un sólido; dos 
     CHECK(r.gcode[0].groupTransform == g);
     CHECK(r.gcode[1].group.isEmpty());
     CHECK(r.gcode[3].group == "Espejado");
+}
+
+// ---------------------------------------------------------------------------
+// Registro de uso (monitoreo del flujo de trabajo)
+namespace {
+QList<QJsonObject> usageLines(const QString &path)
+{
+    QList<QJsonObject> out;
+    QFile f(path);
+    REQUIRE(f.open(QIODevice::ReadOnly | QIODevice::Text));
+    while (!f.atEnd()) {
+        const QByteArray l = f.readLine().trimmed();
+        if (!l.isEmpty())
+            out << QJsonDocument::fromJson(l).object();
+    }
+    return out;
+}
+} // namespace
+
+TEST_CASE("Registro de uso: sesión, páginas, eventos y fin")
+{
+    using adza::app::UsageLog;
+    QTemporaryDir tmp;
+    auto &log = UsageLog::instance();
+    REQUIRE(log.start(tmp.path()));
+    CHECK(log.isActive());
+    const QString file = log.currentFile();
+    log.setPage(QStringLiteral("Preparar"));
+    log.log(QStringLiteral("clic"), {{QStringLiteral("texto"), QStringLiteral("Generar")}});
+    log.setPage(QStringLiteral("Simular"));
+    adza::app::usage(QStringLiteral("atajo"), {{QStringLiteral("teclas"), QStringLiteral("Ctrl+S")}, {QStringLiteral("texto"), QStringLiteral("Guardar")}});
+    log.stop();
+    CHECK_FALSE(log.isActive());
+    log.log(QStringLiteral("clic")); // inactivo: no se escribe
+
+    const auto ev = usageLines(file);
+    REQUIRE(ev.size() == 6);
+    CHECK(ev[0].value("tipo").toString() == "inicio_sesion");
+    CHECK(ev[1].value("tipo").toString() == "pagina");
+    CHECK(ev[1].value("a").toString() == "Preparar");
+    CHECK(ev[2].value("pag").toString() == "Preparar");
+    CHECK(ev[2].value("texto").toString() == "Generar");
+    CHECK(ev[3].value("de").toString() == "Preparar");
+    CHECK(ev[4].value("pag").toString() == "Simular");
+    CHECK(ev[5].value("tipo").toString() == "fin_sesion");
+    for (int i = 0; i < ev.size(); ++i) {
+        CHECK(ev[i].value("n").toInteger() == i + 1);
+        CHECK(ev[i].contains("t"));
+        CHECK(ev[i].contains("ms"));
+    }
+}
+
+TEST_CASE("Registro de uso: sesión anterior sin cerrar, resumen y reporte ZIP")
+{
+    using adza::app::UsageLog;
+    QTemporaryDir tmp;
+    // Sesión «interrumpida» (sin fin_sesion), como tras un cierre inesperado
+    {
+        QFile f(QDir(tmp.path()).filePath("sesion_20260101_100000.jsonl"));
+        REQUIRE(f.open(QIODevice::WriteOnly));
+        f.write(R"({"t":"2026-01-01T10:00:00","ms":0,"n":1,"tipo":"inicio_sesion","version":"0.1"})" "\n");
+        f.write(R"({"t":"2026-01-01T10:00:05","ms":5000,"n":2,"tipo":"pagina","de":"","a":"Preparar","previa_ms":0})" "\n");
+        f.write(R"({"t":"2026-01-01T10:00:09","ms":9000,"n":3,"tipo":"clic","pag":"Preparar","texto":"Generar"})" "\n");
+        f.write(R"({"t":"2026-01-01T10:00:10","ms":10000,"n":4,"tipo":"clic","pag":"Preparar","texto":"Generar"})" "\n");
+        f.write(R"({"t":"2026-01-01T10:00:20","ms":20000,"n":5,"tipo":"pagina","pag":"Simular","de":"Preparar","a":"Simular","previa_ms":15000})" "\n");
+        f.write(R"({"t":"2026-01-01T10:00:21","ms":21000,"n":6,"tipo":"error","pag":"Simular","titulo":"G-code","texto":"Fuera de límites"})" "\n");
+    }
+    auto &log = UsageLog::instance();
+    REQUIRE(log.start(tmp.path()));
+    log.stop();
+    const QStringList files = QDir(tmp.path()).entryList({"sesion_*.jsonl"}, QDir::Files, QDir::Name);
+    REQUIRE(files.size() == 2);
+    const auto ev = usageLines(QDir(tmp.path()).filePath(files.last()));
+    REQUIRE(ev.size() >= 2);
+    CHECK(ev[1].value("tipo").toString() == "sesion_anterior_interrumpida");
+    CHECK(ev[1].value("archivo").toString() == "sesion_20260101_100000.jsonl");
+
+    const QJsonObject sum = UsageLog::summaryJson(tmp.path());
+    CHECK(sum.value("sesiones").toInteger() == 2);
+    CHECK(sum.value("sesiones_interrumpidas").toInteger() == 1);
+    const QJsonArray actions = sum.value("acciones").toArray();
+    REQUIRE(!actions.isEmpty());
+    CHECK(actions[0].toObject().value("accion").toString() == "clic · Generar [Preparar]");
+    CHECK(actions[0].toObject().value("veces").toInteger() == 2);
+    const QJsonArray pages = sum.value("tiempo_por_pagina_ms").toArray();
+    REQUIRE(!pages.isEmpty());
+    CHECK(pages[0].toObject().value("pagina").toString() == "Preparar");
+    CHECK(pages[0].toObject().value("ms").toInteger() == 15000);
+    CHECK(sum.value("problemas").toArray().size() == 1);
+    const QString md = UsageLog::summaryMarkdown(tmp.path());
+    CHECK(md.contains("Acciones más usadas"));
+    CHECK(md.contains("Fuera de límites"));
+
+    const QString zipPath = QDir(tmp.path()).filePath("reporte.zip");
+    QString err;
+    REQUIRE(UsageLog::exportReport(tmp.path(), zipPath, &err));
+    mz_zip_archive zip{};
+    REQUIRE(mz_zip_reader_init_file(&zip, zipPath.toUtf8().constData(), 0));
+    QStringList names;
+    for (mz_uint i = 0; i < mz_zip_reader_get_num_files(&zip); ++i) {
+        char name[256];
+        mz_zip_reader_get_filename(&zip, i, name, sizeof name);
+        names << QString::fromUtf8(name);
+    }
+    mz_zip_reader_end(&zip);
+    CHECK(names.contains("resumen.md"));
+    CHECK(names.contains("resumen.json"));
+    CHECK(names.contains("sesiones/sesion_20260101_100000.jsonl"));
+    CHECK(names.size() == 4);
 }

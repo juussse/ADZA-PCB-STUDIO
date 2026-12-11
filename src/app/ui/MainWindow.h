@@ -6,6 +6,7 @@
 #include "machine/MachineProfile.h"
 #include "services/ImportService.h"
 
+#include <QElapsedTimer>
 #include <QFutureWatcher>
 #include <QMainWindow>
 
@@ -144,6 +145,8 @@ protected:
 
 private:
     void fillHeightMapRecovery(class QMenu *menu);
+    /// Ayuda → Registro de uso → Exportar reporte: ZIP con el resumen y las sesiones.
+    void exportUsageReport();
     QWidget *buildTopBar();
     QWidget *buildPreparePage();
     QWidget *buildViewerPane();
@@ -253,6 +256,7 @@ private:
     QFutureWatcher<ImportResult> watcher_;
     std::shared_ptr<std::atomic_bool> cancel_;
     QStringList pendingPaths_;
+    QElapsedTimer importClock_;   ///< duración de la importación (registro de uso)
 };
 
 } // namespace adza::app

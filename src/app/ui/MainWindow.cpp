@@ -30,6 +30,7 @@
 #include "services/MachineProfileStore.h"
 #include "services/ProjectModel.h"
 #include "services/UndoHistory.h"
+#include "services/UsageLog.h"
 
 #include <QAction>
 #include <QActionGroup>
@@ -61,6 +62,12 @@
 #include <QSplitter>
 #include <QTimer>
 #include <QStackedWidget>
+#include <QDesktopServices>
+#include <QDateTime>
+#include <QDir>
+#include <QJsonArray>
+#include <QStandardPaths>
+#include <QUrl>
 #include <QTreeWidget>
 #include <QStatusBar>
 #include <QTabWidget>
@@ -253,6 +260,16 @@ MainWindow::MainWindow(QWidget *parent)
     cl->addWidget(buildTopBar());
     cl->addWidget(pages_, 1);
     setCentralWidget(central);
+    // Registro de uso: la página actual acompaña a cada evento
+    auto notePage = [this](int i) {
+        if (i >= 0 && i < tabButtons_.size())
+            UsageLog::instance().setPage(tabButtons_[i]->text());
+    };
+    connect(pages_, &QStackedWidget::currentChanged, this, notePage);
+    connect(opsPage_, &OperationsPage::generationFinished, this, [] {
+        usage(QStringLiteral("operacion"), {{QStringLiteral("nombre"), QStringLiteral("generar_terminado")}});
+    });
+    notePage(pages_->currentIndex());
     // Modo Sender estándar: velo verde en la sexta parte superior de la ventana
     veil_ = new GradientVeil(this);
     veil_->setCoverage(1.0 / 6.0);
@@ -887,6 +904,9 @@ void MainWindow::toggleFloatingSection(const QString &key)
     if (idx < 0)
         return;
     const bool same = idx == floating_;
+    usage(QStringLiteral("operacion"), {{QStringLiteral("nombre"), QStringLiteral("seccion_flotante")},
+                                        {QStringLiteral("seccion"), key},
+                                        {QStringLiteral("activo"), !same}});
     returnFloatingSection();
     if (same)
         return;
@@ -1029,6 +1049,34 @@ void MainWindow::buildMenus()
     });
 
     auto *mHelp = menuBar()->addMenu(QStringLiteral("A&yuda"));
+    // Registro de uso (monitoreo del flujo de trabajo, solo en este equipo)
+    auto *mUsage = mHelp->addMenu(QStringLiteral("Registro de uso"));
+    mUsage->setObjectName(QStringLiteral("menuRegistroUso"));
+    auto *actUsage = mUsage->addAction(QStringLiteral("Registrar el uso"));
+    actUsage->setObjectName(QStringLiteral("registrarUso"));
+    actUsage->setCheckable(true);
+    actUsage->setChecked(UsageLog::savedEnabled());
+    actUsage->setToolTip(QStringLiteral("Guarda en este equipo qué páginas, operaciones y opciones se usan, y los errores, "
+                                        "para mejorar la interfaz según el uso real."));
+    connect(actUsage, &QAction::toggled, this, [](bool on) {
+        UsageLog::setSavedEnabled(on);
+        auto &log = UsageLog::instance();
+        if (on && !log.isActive()) {
+            log.start();
+            log.setPage(QString());
+        } else if (!on && log.isActive()) {
+            log.log(QStringLiteral("registro_desactivado"));
+            log.stop();
+        }
+    });
+    mUsage->addAction(QStringLiteral("Exportar reporte…"), this, &MainWindow::exportUsageReport)
+        ->setObjectName(QStringLiteral("exportarReporteUso"));
+    mUsage->addAction(QStringLiteral("Abrir carpeta de registros"), this, [] {
+        const QString dir = UsageLog::instance().isActive() ? UsageLog::instance().directory() : UsageLog::defaultDirectory();
+        QDir().mkpath(dir);
+        QDesktopServices::openUrl(QUrl::fromLocalFile(dir));
+    });
+    mHelp->addSeparator();
     mHelp->addAction(QStringLiteral("Acerca de Adza PCB Studio"), this, [this] {
         QMessageBox::about(
             this, QStringLiteral("Acerca de Adza PCB Studio"),
@@ -1058,6 +1106,12 @@ void MainWindow::chooseGcodeFiles()
 
 void MainWindow::importGcode(const QStringList &paths)
 {
+    {
+        QJsonArray names;
+        for (const QString &p : paths)
+            names.append(QFileInfo(p).fileName());
+        usage(QStringLiteral("operacion"), {{QStringLiteral("nombre"), QStringLiteral("abrir_gcode")}, {QStringLiteral("archivos"), names}});
+    }
     QList<GcodeSource> add;
     for (const QString &p : paths) {
         QFile f(p);
@@ -1157,6 +1211,8 @@ void MainWindow::reloadGcodeInteractive(int index)
 
 bool MainWindow::reloadGcode(int index, const QString &path)
 {
+    usage(QStringLiteral("operacion"), {{QStringLiteral("nombre"), QStringLiteral("recargar_gcode")},
+                                        {QStringLiteral("archivo"), QFileInfo(path).fileName()}});
     const auto &progs = model_->gcodePrograms();
     if (!model_->isStandardMode() || index < 0 || index >= progs.size())
         return false;
@@ -1404,6 +1460,13 @@ void MainWindow::importPaths(const QStringList &paths)
     }
     actImport_->setEnabled(false);
     actImportZip_->setEnabled(false);
+    {
+        QJsonArray names;
+        for (const QString &p : paths)
+            names.append(QFileInfo(p).fileName());
+        usage(QStringLiteral("operacion"), {{QStringLiteral("nombre"), QStringLiteral("importar")}, {QStringLiteral("archivos"), names}});
+        importClock_.start();
+    }
     statusBar()->showMessage(QStringLiteral("Importando %1 archivo(s)…").arg(paths.size()));
     QApplication::setOverrideCursor(Qt::BusyCursor);
     cancel_ = std::make_shared<std::atomic_bool>(false);
@@ -1417,6 +1480,18 @@ void MainWindow::onImportDone()
     actImport_->setEnabled(true);
     actImportZip_->setEnabled(true);
     const ImportResult r = watcher_.result();
+    {
+        qint64 errors = 0, warnings = 0;
+        for (const auto &m : r.messages) {
+            errors += m.severity == Severity::Error;
+            warnings += m.severity == Severity::Warning;
+        }
+        usage(QStringLiteral("operacion"), {{QStringLiteral("nombre"), QStringLiteral("importar_terminado")},
+                                            {QStringLiteral("capas"), static_cast<qint64>(r.layers.size())},
+                                            {QStringLiteral("errores"), errors},
+                                            {QStringLiteral("avisos"), warnings},
+                                            {QStringLiteral("duracion_ms"), importClock_.isValid() ? importClock_.elapsed() : 0}});
+    }
     messages_->addMessages(r.messages);
     if (!r.layers.isEmpty()) {
         model_->addLayers(r.layers);
@@ -1542,6 +1617,8 @@ QWidget *MainWindow::page(Tab t) const
 
 void MainWindow::setExpertMode(bool expert)
 {
+    if (expert != expert_)
+        usage(QStringLiteral("operacion"), {{QStringLiteral("nombre"), QStringLiteral("modo_experto")}, {QStringLiteral("activo"), expert}});
     expert_ = expert;
     (expert ? btnExpert_ : btnSimple_)->setChecked(true);
     for (auto *b : {btnSimple_, btnExpert_}) {   // el estado marcado cambia el estilo
@@ -1559,6 +1636,10 @@ void MainWindow::setExpertMode(bool expert)
 void MainWindow::setWorkMode(board::WorkMode m, bool animated)
 {
     animateMode_ = animated;
+    if (m != model_->workMode())
+        usage(QStringLiteral("operacion"),
+              {{QStringLiteral("nombre"), QStringLiteral("modo_trabajo")},
+               {QStringLiteral("modo"), m == board::WorkMode::Standard ? QStringLiteral("estandar") : QStringLiteral("pcb")}});
     if (m == model_->workMode())
         applyWorkMode(animated);   // p. ej. botón pulsado otra vez: deja la interfaz coherente
     else
@@ -1626,6 +1707,8 @@ void MainWindow::refreshSectionVisibility()
 void MainWindow::setThemeMode(bool dark)
 {
     const auto m = dark ? theme::Mode::Dark : theme::Mode::Light;
+    usage(QStringLiteral("operacion"), {{QStringLiteral("nombre"), QStringLiteral("tema")},
+                                        {QStringLiteral("modo"), dark ? QStringLiteral("oscuro") : QStringLiteral("claro")}});
     theme::apply(*qApp, m);
     theme::save(m);
     if (actDark_)
@@ -1636,6 +1719,7 @@ void MainWindow::setThemeMode(bool dark)
 
 void MainWindow::openSendDialog()
 {
+    usage(QStringLiteral("operacion"), {{QStringLiteral("nombre"), QStringLiteral("enviar_cnc")}});
     showTab(TabCnc);
     cncPage_->openSendDialog();
 }
@@ -1674,6 +1758,7 @@ void MainWindow::closeEvent(QCloseEvent *e)
         e->ignore();
         return;
     }
+    usage(QStringLiteral("operacion"), {{QStringLiteral("nombre"), QStringLiteral("salir")}});
     QSettings s;
     s.setValue(QStringLiteral("ventana/geometria"), saveGeometry());
     s.setValue(QStringLiteral("ventana/estado"), saveState(kWindowStateVersion));
@@ -1773,6 +1858,7 @@ void MainWindow::newProject()
 {
     if (!maybeSave())
         return;
+    usage(QStringLiteral("operacion"), {{QStringLiteral("nombre"), QStringLiteral("nuevo_proyecto")}});
     // El proyecto nuevo sigue en el modo de trabajo en que se estaba
     model_->reset({}, board::BoardSetup{}, {}, {}, {}, calib::ProjectCalibration(), model_->workMode());
     model_->setFilePath({});
@@ -1798,8 +1884,15 @@ void MainWindow::chooseOpenProject()
 bool MainWindow::openProject(const QString &path)
 {
     QApplication::setOverrideCursor(Qt::BusyCursor);
+    QElapsedTimer loadClock;
+    loadClock.start();
     const ProjectLoadResult r = loadProject(path);
     QApplication::restoreOverrideCursor();
+    usage(QStringLiteral("operacion"), {{QStringLiteral("nombre"), QStringLiteral("abrir_proyecto")},
+                                        {QStringLiteral("archivo"), QFileInfo(path).fileName()},
+                                        {QStringLiteral("ok"), r.ok},
+                                        {QStringLiteral("capas"), static_cast<qint64>(r.layers.size())},
+                                        {QStringLiteral("duracion_ms"), loadClock.elapsed()}});
     if (!r.ok) {
         QMessageBox::warning(this, QStringLiteral("Abrir proyecto"), r.error);
         return false;
@@ -1824,7 +1917,11 @@ bool MainWindow::openProject(const QString &path)
 bool MainWindow::saveProjectAs(const QString &path)
 {
     QString err;
-    if (!saveProject(path, *model_, QString::fromStdString(machine_.name), &err)) {
+    const bool saved = saveProject(path, *model_, QString::fromStdString(machine_.name), &err);
+    usage(QStringLiteral("operacion"), {{QStringLiteral("nombre"), QStringLiteral("guardar_proyecto")},
+                                        {QStringLiteral("archivo"), QFileInfo(path).fileName()},
+                                        {QStringLiteral("ok"), saved}});
+    if (!saved) {
         QMessageBox::warning(this, QStringLiteral("Guardar proyecto"), err);
         return false;
     }
@@ -1856,6 +1953,31 @@ bool MainWindow::saveAs()
     return saveProjectAs(f);
 }
 
+
+void MainWindow::exportUsageReport()
+{
+    const QString dir = UsageLog::instance().isActive() ? UsageLog::instance().directory() : UsageLog::defaultDirectory();
+    QSettings s;
+    QString base = s.value(QStringLiteral("rutas/reporteUso")).toString();
+    if (base.isEmpty())
+        base = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
+    const QString suggested = QDir(base).filePath(
+        QStringLiteral("reporte_uso_adza_%1.zip").arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmm"))));
+    QString f = QFileDialog::getSaveFileName(this, QStringLiteral("Exportar reporte de uso"), suggested,
+                                             QStringLiteral("Reporte (*.zip)"));
+    if (f.isEmpty())
+        return;
+    if (!f.endsWith(QLatin1String(".zip"), Qt::CaseInsensitive))
+        f += QStringLiteral(".zip");
+    s.setValue(QStringLiteral("rutas/reporteUso"), QFileInfo(f).absolutePath());
+    usage(QStringLiteral("operacion"), {{QStringLiteral("nombre"), QStringLiteral("exportar_reporte_uso")}});
+    QString err;
+    if (!UsageLog::exportReport(dir, f, &err)) {
+        messages_->addMessage(Severity::Error, QStringLiteral("Reporte de uso"), err);
+        return;
+    }
+    notifications_->notify(Severity::Info, QStringLiteral("Reporte de uso exportado"), QFileInfo(f).fileName());
+}
 
 void MainWindow::fillHeightMapRecovery(QMenu *menu)
 {
