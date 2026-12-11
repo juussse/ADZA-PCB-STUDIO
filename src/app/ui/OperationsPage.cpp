@@ -1072,9 +1072,10 @@ QWidget *OperationsPage::buildQuickAssistant()
     create->setObjectName(QStringLiteral("crearSecuencia"));
     create->setProperty("rol", QStringLiteral("primario"));
     v->addWidget(create);
-    quickInfo_ = new QLabel(QStringLiteral(
+    create->setToolTip(QStringLiteral(
         "Rápida: 1 pasada de aislamiento. Normal: 2 pasadas. Fina: 3 pasadas con más solape. Los demás parámetros "
         "salen de la biblioteca de herramientas; se pueden ajustar en el modo Experto."));
+    quickInfo_ = new QLabel;   // solo el resultado al crear (la explicación va en la ayuda del botón)
     quickInfo_->setWordWrap(true);
     quickInfo_->setTextFormat(Qt::RichText);
     v->addWidget(quickInfo_);

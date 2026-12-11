@@ -193,6 +193,7 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
                                                "se toman los suyos. En naranja, los que difieren de los guardados "
                                                "en la herramienta (Herramientas → Biblioteca)."));
     feedNote->setWordWrap(true);
+    feedNote->hide();   // explicación: en la ayuda de los campos
     feedNote->setObjectName(QStringLiteral("textoSecundario"));
 
     const int sGen = section(QStringLiteral("General"));
@@ -414,7 +415,7 @@ void OperationEditor::updateRows()
     const QHash<QWidget *, bool> vis = {
         {side_, !pau},
         {tool_, !pau},
-        {widthInfo_, !pau},
+        {widthInfo_, false},   // el dato va en la ayuda de la herramienta
         {pauseMsg_, pau},
         {automatic_, pau},
         {recal_, pau},
@@ -654,6 +655,7 @@ void OperationEditor::updateWidthInfo()
         txt = QStringLiteral("Se usan las brocas de la biblioteca cuyo diámetro coincide con cada agujero");
     }
     widthInfo_->setText(txt);
+    tool_->setToolTip(widthInfo_->text().isEmpty() ? QStringLiteral("Herramienta") : widthInfo_->text());
 }
 
 void OperationEditor::collect()

@@ -7453,3 +7453,28 @@ TEST_CASE("Rediseño ronda 2: Dispositivo como A1 (visor grande, CONTROL flotant
     w.model()->setModified(false);
     popup::setAutomaticAnswers(false);
 }
+
+TEST_CASE("Rediseño ronda 2: explicaciones fijas pasadas a la ayuda emergente")
+{
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    // Placa: sin la nota del origen ni el «coherentes» cuando todo está bien
+    auto *board = w.findChild<BoardSetupPanel *>();
+    REQUIRE(board);
+    CHECK(board->toolTip().contains("Origen de trabajo"));
+    // Operación de aislamiento: el ancho de corte va en la ayuda de la herramienta, no en un texto fijo
+    w.showTab(MainWindow::TabOperations);
+    w.operationsPage()->addOperation(adza::cam::OperationType::Isolation);
+    QApplication::processEvents();
+    auto *tool = w.operationsPage()->findChild<QComboBox *>("herramientaOperacion");
+    REQUIRE(tool);
+    CHECK(tool->toolTip().contains("Ancho de corte"));
+    bool fixedWidthText = false;
+    for (auto *l : w.operationsPage()->findChildren<QLabel *>())
+        fixedWidthText = fixedWidthText || (l->isVisible() && l->text().startsWith("Ancho de corte"));
+    CHECK_FALSE(fixedWidthText);
+    w.model()->setModified(false);
+    popup::setAutomaticAnswers(false);
+}

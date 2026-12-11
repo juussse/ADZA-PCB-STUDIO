@@ -35,6 +35,8 @@ DesignTransformPanel::DesignTransformPanel(ProjectModel *model, QWidget *parent)
         "<span style='color:gray'>Rotan o desplazan el diseño completo (todas las capas) sobre el material; el "
         "resultado se ve al momento en el visor. <b>No son operaciones de fabricación.</b></span>"));
     intro->setWordWrap(true);
+    intro->hide();
+    setToolTip(QStringLiteral("Rotan o desplazan el diseño completo sobre el material. No son operaciones de fabricación."));
     v->addWidget(intro);
 
     auto *rot = new QHBoxLayout;

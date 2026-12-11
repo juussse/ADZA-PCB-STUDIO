@@ -102,6 +102,8 @@ BoardSetupPanel::BoardSetupPanel(ProjectModel *model, QWidget *parent)
         "<span style='color:gray'>Origen de trabajo: esquina inferior izquierda del material; "
         "Z = 0 en la superficie del cobre.</span>"));
     zinfo->setWordWrap(true);
+    zinfo->hide();   // en la ayuda del panel
+    setToolTip(QStringLiteral("Origen de trabajo: esquina inferior izquierda del material; Z = 0 en la superficie del cobre."));
     v->addWidget(zinfo);
     validation_ = new QLabel;
     validation_->setWordWrap(true);
@@ -198,8 +200,10 @@ void BoardSetupPanel::validateNow()
     if (model_->count() > 0 && !model_->hasOutline())
         rows << QStringLiteral("<span style='color:#b9770e'>No hay ninguna capa asignada como «Contorno de placa»: "
                                "se usa la caja de todas las capas.</span>");
+    // Solo se muestra si hay algo que corregir
     validation_->setText(rows.isEmpty() ? QStringLiteral("<span style='color:#1e8449'>Placa y material coherentes.</span>")
                                         : rows.join("<br>"));
+    validation_->setVisible(!rows.isEmpty());
 }
 
 } // namespace adza::app

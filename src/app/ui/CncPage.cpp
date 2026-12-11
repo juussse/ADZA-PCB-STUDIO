@@ -823,6 +823,7 @@ QWidget *CncPage::buildMachines()
     v->setSpacing(8);
     auto *title = new QLabel(QStringLiteral("MÁQUINAS"));
     title->setObjectName(QStringLiteral("tituloTarjeta"));
+    title->hide();   // el título ya está en la ventana «Máquinas»
     v->addWidget(title);
     auto card = [v](const QString &obj) {
         auto *f = new QFrame;

@@ -75,6 +75,8 @@ MaterialPanel::MaterialPanel(ProjectModel *model, QWidget *parent)
         "<span style='color:gray'>Origen de trabajo: X0 Y0 en la esquina inferior izquierda del material; "
         "Z = 0 en su superficie superior.</span>"));
     zinfo->setWordWrap(true);
+    zinfo->hide();
+    setToolTip(QStringLiteral("Origen de trabajo: X0 Y0 en la esquina inferior izquierda del material; Z = 0 en su superficie superior."));
     v->addWidget(zinfo);
     probes_ = new QLabel;
     probes_->setObjectName(QStringLiteral("sondasMaterial"));

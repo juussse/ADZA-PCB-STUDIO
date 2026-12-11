@@ -176,6 +176,7 @@ GcodeJobPanel::GcodeJobPanel(ProjectModel *model, QWidget *parent)
     auto *placeNote = new QLabel(QStringLiteral("<span style='color:gray'>En el visor, Mayús + arrastrar mueve un programa. Z no cambia. La colocación se aplica al simular y "
                                                 "al enviar.</span>"));
     placeNote->setWordWrap(true);
+    placeNote->hide();   // en la ayuda de la colocación
     pf->addRow(placeNote);
     v->addWidget(place);
 

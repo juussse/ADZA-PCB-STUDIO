@@ -29,9 +29,13 @@ FiducialEditor::FiducialEditor(ProjectModel *model, QWidget *parent) : QWidget(p
         "solo se miden."));
     note->setWordWrap(true);
     note->setObjectName(QStringLiteral("textoSecundario"));
+    note->hide();   // la explicación va en la ayuda del tipo
     v->addWidget(note);
     auto *f = new QFormLayout;
     kind_ = new QComboBox;
+    kind_->setToolTip(QStringLiteral("Finos: se alinean poniendo la herramienta encima a ojo. Anchos (≥ 2,2 mm): la bola de la "
+                                     "sonda 3D toca la pared en 3 puntos. Las posiciones son del diseño colocado; en "
+                                     "Dispositivo → Calibración solo se miden."));
     kind_->setObjectName(QStringLiteral("tipoFiduciales"));
     kind_->addItem(QString::fromUtf8(board::fiducialKindName(board::FiducialKind::Fine)));
     kind_->addItem(QString::fromUtf8(board::fiducialKindName(board::FiducialKind::Wide)));
