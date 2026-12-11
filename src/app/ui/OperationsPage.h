@@ -21,6 +21,8 @@ class QCheckBox;
 class QTableWidget;
 class QLabel;
 class QPushButton;
+class QHBoxLayout;
+class QToolButton;
 
 namespace adza::app {
 
@@ -84,6 +86,8 @@ public:
 
 signals:
     void generationFinished();
+    /// Advertencias nuevas de la revisión de la secuencia (se muestran como notificaciones).
+    void sequenceWarnings(const QStringList &messages);
     void simulateRequested(const std::vector<cam::GcodeFile> &files);
 
 private:
@@ -116,6 +120,14 @@ private:
     PcbViewer *viewer_;
     QWidget *quick_ = nullptr, *editorArea_ = nullptr;
     class FloatingPanel *opWindow_ = nullptr;   ///< ventana flotante de la operación seleccionada
+    class FloatingPanel *quickWindow_ = nullptr; ///< asistente rápido (modo simple)
+    QWidget *drawer_ = nullptr;                  ///< detalle de la secuencia (plegable)
+    QWidget *strip_ = nullptr;                   ///< línea de tiempo de la secuencia
+    QHBoxLayout *chips_ = nullptr;
+    QList<QToolButton *> chipButtons_;
+    QLabel *stripTotal_ = nullptr;
+    QStringList lastWarnings_;
+    void refreshStrip();
     bool simple_ = false;
     void updateOperationWindow(int i);
     QButtonGroup *quickPlan_ = nullptr, *quickQuality_ = nullptr;

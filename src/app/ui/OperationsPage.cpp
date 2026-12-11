@@ -92,10 +92,12 @@ void SequenceTree::dropEvent(QDropEvent *e)
 OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, MachineFn machine, QWidget *parent)
     : QWidget(parent), model_(model), tools_(tools), machine_(std::move(machine))
 {
-    auto *root = new QHBoxLayout(this);
+    // Visor a todo el ancho; abajo, la secuencia como línea de tiempo (y su detalle plegable)
+    auto *root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
-    auto *split = new QSplitter;
-    root->addWidget(split);
+    root->setSpacing(0);
+    auto *split = new QSplitter(Qt::Vertical);
+    root->addWidget(split, 1);
 
     // ===== Izquierda: asistente rápido, secuencia y resumen =====================
     quick_ = buildQuickAssistant();
@@ -113,7 +115,8 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     // Botón «Añadir» con el menú de tipos (nombre + descripción)
     auto *btnAdd = new QToolButton;
     btnAdd->setObjectName(QStringLiteral("anadirOperacion"));
-    btnAdd->setText(QStringLiteral("Añadir  ▾"));
+    btnAdd->setText(QStringLiteral("Añadir"));
+    btnAdd->setToolTip(QStringLiteral("Añadir operación"));
     btnAdd->setIcon(icons::icon(QStringLiteral("plus"), Qt::white));
     btnAdd->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     btnAdd->setPopupMode(QToolButton::InstantPopup);
@@ -130,8 +133,9 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
         b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         b->setIcon(icons::icon(iconName, operationAccent(t)));
         b->setIconSize(QSize(22, 22));
-        b->setText(QStringLiteral("%1\n%2").arg(name, operationDescription(t)));
-        b->setStyleSheet(QStringLiteral("QToolButton { text-align: left; padding: 6px 12px; min-width: 300px; }"));
+        b->setText(name);
+        b->setToolTip(operationDescription(t));
+        b->setStyleSheet(QStringLiteral("QToolButton { text-align: left; padding: 5px 12px; min-width: 200px; }"));
         b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         wa->setDefaultWidget(b);
         connect(b, &QToolButton::clicked, wa, &QAction::trigger);
@@ -156,7 +160,6 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     addEntry(OperationType::Pause, typeIcons.value(OperationType::Pause), QStringLiteral("Pausa (M0)"),
              QStringLiteral("anadirPausa"), [this] { addPause(); });
     btnAdd->setMenu(menu);
-    seqHead->addWidget(btnAdd);
     sv->addLayout(seqHead);
 
     tree_ = new SequenceTree;
@@ -200,7 +203,6 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     bar->addStretch();
     btnGenAll_ = new QPushButton(icons::icon(QStringLiteral("refresh"), Qt::white), QStringLiteral("Generar todas"));
     btnGenAll_->setObjectName(QStringLiteral("generarTodas"));
-    bar->addWidget(btnGenAll_);
     sv->addLayout(bar);
     autoPauses_ = new QCheckBox(QStringLiteral("Pausas automáticas en cambios de herramienta o cara"));
     autoPauses_->setObjectName(QStringLiteral("pausasAutomaticas"));
@@ -217,6 +219,8 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     sequenceInfo_->setObjectName(QStringLiteral("revisionSecuencia"));
     totals_ = new QLabel;
     totals_->setObjectName(QStringLiteral("textoSecundario"));
+    sequenceInfo_->hide();   // los avisos van a las notificaciones (sequenceWarnings)
+    totals_->hide();          // el total va en la línea de tiempo
     sv->addWidget(sequenceInfo_);
     sv->addWidget(totals_);
     auto *bar2 = new QHBoxLayout;
@@ -224,25 +228,18 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     btnSim_->setObjectName(QStringLiteral("simular"));
     btnExport_ = new QPushButton(icons::icon(QStringLiteral("export")), QStringLiteral("Exportar G-code…"));
     btnExport_->setObjectName(QStringLiteral("exportarGcode"));
-    bar2->addWidget(btnSim_, 1);
-    bar2->addWidget(btnExport_, 1);
-    sv->addLayout(bar2);
+    Q_UNUSED(bar2);
 
-    auto *leftSplit = new QSplitter(Qt::Vertical);
-    leftSplit->addWidget(seqBox);
-    leftSplit->addWidget(new FitScrollArea(buildSummary(), 90));
-    leftSplit->setCollapsible(0, false);
-    leftSplit->setCollapsible(1, false);
-    leftSplit->setStretchFactor(0, 3);
-    leftSplit->setStretchFactor(1, 2);
-    leftSplit->setSizes({520, 330});
-    auto *leftCol = new QWidget;
-    leftCol->setMinimumWidth(390);
-    auto *lc = new QVBoxLayout(leftCol);
-    lc->setContentsMargins(8, 8, 0, 8);
-    lc->addWidget(quick_);
-    lc->addWidget(leftSplit, 1);
-    split->addWidget(leftCol);
+    // Detalle de la secuencia (árbol con los cambios de herramienta y resumen del trabajo),
+    // plegado bajo el visor; se abre con «Detalle» en la línea de tiempo
+    drawer_ = new QWidget;
+    drawer_->setObjectName(QStringLiteral("detalleSecuencia"));
+    auto *dl = new QHBoxLayout(drawer_);
+    dl->setContentsMargins(8, 6, 8, 6);
+    dl->setSpacing(8);
+    dl->addWidget(seqBox, 3);
+    dl->addWidget(new FitScrollArea(buildSummary(), 90), 2);
+    drawer_->setVisible(false);
 
     // ===== Centro: visor con las trayectorias ====================================
     auto *center = new QWidget;
@@ -272,14 +269,9 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     vh->setContentsMargins(0, 0, 0, 0);
     vh->addWidget(viewer_);
     rv->addWidget(viewHost, 1);
-    auto *legend = new QLabel(QStringLiteral(
-        "<span style='color:#c0392b'><b>Rojo</b></span>: la herramienta no cabe (cobre unido) &nbsp; "
-        "<span style='color:#e67e22'><b>Naranja</b></span>: material sin retirar &nbsp; "
-        "<span style='color:#c000c0'><b>Magenta</b></span>: fuera del material &nbsp; Punto: inicio de la operación"));
-    legend->setContentsMargins(8, 4, 8, 4);
-    legend->setWordWrap(true);
-    rv->addWidget(legend);
     split->addWidget(center);
+    split->addWidget(drawer_);
+    split->setCollapsible(0, false);
 
     // ===== Derecha: panel de la operación seleccionada ===========================
     auto *opPanel = new QWidget;
@@ -333,9 +325,64 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     opWindow_->hide();
     connect(opWindow_, &FloatingPanel::closed, this, [this] { tree_->setCurrentItem(nullptr); });
     editorArea_ = opWindow_;
-    split->setStretchFactor(1, 1);
-    split->setCollapsible(1, false);
-    split->setSizes({420, 1200});
+    split->setStretchFactor(0, 1);
+    split->setSizes({700, 240});
+
+    // Asistente rápido (modo simple): ventana flotante arriba a la izquierda del visor
+    quickWindow_ = new FloatingPanel(QStringLiteral("Asistente rápido"), QStringLiteral("bolt"), false, viewHost);
+    quickWindow_->resize(330, 300);
+    quickWindow_->setContent(quick_);
+    quickWindow_->placeAt(Qt::TopLeftCorner, 10);
+    quickWindow_->hide();
+
+    // ===== Abajo: línea de tiempo de la secuencia ================================
+    strip_ = new QWidget;
+    strip_->setObjectName(QStringLiteral("lineaTiempo"));
+    strip_->setAttribute(Qt::WA_StyledBackground, true);
+    auto *stl = new QHBoxLayout(strip_);
+    stl->setContentsMargins(8, 5, 8, 5);
+    stl->setSpacing(6);
+    stl->addWidget(btnAdd);
+    auto *chipScroll = new QScrollArea;
+    chipScroll->setObjectName(QStringLiteral("pasosLineaTiempo"));
+    chipScroll->setWidgetResizable(true);
+    chipScroll->setFrameShape(QFrame::NoFrame);
+    chipScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    chipScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    chipScroll->setFixedHeight(54);
+    auto *chipHost = new QWidget;
+    chipHost->setObjectName(QStringLiteral("pasosHost"));
+    chips_ = new QHBoxLayout(chipHost);
+    chips_->setContentsMargins(0, 0, 0, 0);
+    chips_->setSpacing(4);
+    chips_->addStretch(1);
+    chipScroll->setWidget(chipHost);
+    stl->addWidget(chipScroll, 1);
+    stripTotal_ = new QLabel;
+    stripTotal_->setObjectName(QStringLiteral("totalLineaTiempo"));
+    stl->addWidget(stripTotal_);
+    auto compact = [](QPushButton *b, const QString &tip) {
+        b->setText(QString());
+        b->setToolTip(tip);
+        b->setFixedSize(34, 30);
+        b->setProperty("botonLineaTiempo", true);
+    };
+    compact(btnGenAll_, QStringLiteral("Generar todas"));
+    btnGenAll_->setIcon(icons::icon(QStringLiteral("refresh")));
+    compact(btnSim_, QStringLiteral("Simular (F5)"));
+    compact(btnExport_, QStringLiteral("Exportar G-code (Ctrl+E)"));
+    stl->addWidget(btnGenAll_);
+    stl->addWidget(btnSim_);
+    stl->addWidget(btnExport_);
+    auto *detail = new QToolButton;
+    detail->setObjectName(QStringLiteral("verDetalleSecuencia"));
+    detail->setIcon(icons::icon(QStringLiteral("expand")));
+    detail->setToolTip(QStringLiteral("Detalle de la secuencia y resumen"));
+    detail->setCheckable(true);
+    detail->setAutoRaise(true);
+    connect(detail, &QToolButton::toggled, drawer_, &QWidget::setVisible);
+    stl->addWidget(detail);
+    root->addWidget(strip_);
 
     connect(viewer_, &PcbViewer::viewSideChanged, vbar, [vbar](PcbViewer::ViewSide sd) {
         vbar->setView(sd == PcbViewer::ViewSide::Top ? ViewBar::Top : ViewBar::Bottom);
@@ -382,6 +429,8 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
         editor_->setOperation(i);
         refreshHeader(i);
         updateOperationWindow(i);
+        for (int k = 0; k < chipButtons_.size(); ++k)
+            chipButtons_[k]->setChecked(k == i);
         viewer_->setSelectedOperation(i);
         showResult(i);
         if (i >= 0 && !model_->operation(i).spec.isPause()) // la vista sigue a la cara de la operación
@@ -662,6 +711,21 @@ void OperationsPage::refreshSequenceInfo()
     sequenceInfo_->setText(rows.isEmpty() && model_->operationCount() > 0
                                ? QStringLiteral("<span style='color:#1e8449'>Orden de la secuencia sin observaciones.</span>")
                                : rows.join("<br>"));
+    // Solo las advertencias, y solo cuando cambian: a las notificaciones (esquina inferior derecha)
+    QStringList warnings;
+    for (const auto &x : d)
+        if (x.severity == Severity::Warning || x.severity == Severity::Error)
+            warnings << QString::fromStdString(x.message);
+    if (warnings != lastWarnings_) {
+        QStringList fresh;
+        for (const QString &w : warnings)
+            if (!lastWarnings_.contains(w))
+                fresh << w;
+        lastWarnings_ = warnings;
+        if (!fresh.isEmpty())
+            emit sequenceWarnings(fresh);
+    }
+    refreshStrip();
     double total = 0;
     int pending = 0;
     int pauses = 0;
@@ -681,6 +745,60 @@ void OperationsPage::refreshSequenceInfo()
                          .arg(minutes(total),
                               pending ? QStringLiteral(" (%1 sin generar o desactualizadas)").arg(pending) : QString())
                          .arg(pauses));
+}
+
+void OperationsPage::refreshStrip()
+{
+    if (!chips_)
+        return;
+    for (auto *c : chipButtons_) {
+        chips_->removeWidget(c);
+        c->hide();
+        c->deleteLater();
+    }
+    chipButtons_.clear();
+    const int sel = selectedOperation();
+    double total = 0;
+    int pending = 0;
+    for (int i = 0; i < model_->operationCount(); ++i) {
+        const auto &op = model_->operation(i);
+        const auto &sp = op.spec;
+        auto *b = new QToolButton;
+        b->setObjectName(QStringLiteral("paso_%1").arg(i));
+        b->setProperty("chipPaso", true);
+        b->setProperty("pausa", sp.isPause());
+        b->setCheckable(true);
+        b->setChecked(i == sel);
+        b->setAutoRaise(true);
+        b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        b->setIcon(icons::icon(operationIconName(static_cast<int>(sp.type)), operationAccent(sp.type)));
+        b->setIconSize(QSize(18, 18));
+        QString t;
+        if (sp.isPause()) {
+            t = QStringLiteral("M0");
+        } else {
+            const bool ready = op.result && op.status == OpStatus::Ready;
+            if (sp.enabled) {
+                if (ready)
+                    total += op.result->stats.estimatedSeconds;
+                else
+                    ++pending;
+            }
+            t = QString::fromStdString(sp.name) + QLatin1Char('\n')
+                + (ready ? minutes(op.result->stats.estimatedSeconds) : QStringLiteral("sin generar"));
+        }
+        b->setText(t);
+        b->setToolTip(QStringLiteral("Paso %1 · %2").arg(i + 1).arg(QString::fromStdString(sp.isPause() ? sp.pauseMessage : sp.name)));
+        b->setEnabled(true);
+        if (!sp.enabled)
+            b->setProperty("desactivado", true);
+        connect(b, &QToolButton::clicked, this, [this, i] { selectOperation(i); });
+        chips_->insertWidget(chips_->count() - 1, b);
+        chipButtons_ << b;
+    }
+    stripTotal_->setText(model_->operationCount() == 0
+                             ? QString()
+                             : QStringLiteral("<b>%1</b>%2").arg(minutes(total), pending ? QStringLiteral(" · %1 sin generar").arg(pending) : QString()));
 }
 
 void OperationsPage::refreshHeader(int i)
@@ -921,6 +1039,8 @@ void OperationsPage::setSimpleMode(bool simple)
 {
     simple_ = simple;
     quick_->setVisible(simple);
+    if (quickWindow_)
+        quickWindow_->setVisible(simple);
     updateOperationWindow(selectedOperation());
 }
 
@@ -945,6 +1065,7 @@ void OperationsPage::updateOperationWindow(int i)
     if (!opWindow_)
         return;
     const bool show = !simple_ && i >= 0 && i < model_->operationCount();
+    viewer_->setFitInsets(show ? QMargins(0, 0, opWindow_->width() + 20, 0) : QMargins());
     if (show) {
         const auto &s = model_->operation(i).spec;
         opWindow_->setTitle(QString::fromStdString(s.name), operationIconName(static_cast<int>(s.type)));

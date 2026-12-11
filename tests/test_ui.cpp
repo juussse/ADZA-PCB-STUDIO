@@ -34,6 +34,7 @@
 #include "ui/kit/ViewBar.h"
 #include "ui/kit/Ribbon.h"
 #include "ui/kit/ShortcutsDialog.h"
+#include "ui/kit/ErrorReportDialog.h"
 #include "ui/HomePage.h"
 #include "services/RecentProjects.h"
 #include "ui/Icons.h"
@@ -7136,14 +7137,19 @@ TEST_CASE("Rediseño fase 6: página de inicio con recientes y creación rápida
     auto *edit = dlg.findChild<QKeySequenceEdit *>("atajo_operacion.aislamiento");
     REQUIRE(edit);
     CHECK(edit->keySequence() == QKeySequence(Qt::Key_A));
-    edit->setKeySequence(QKeySequence(Qt::Key_V));   // ya es de «vaciado»
+    // Uno que ya existe (V = vaciado): aviso y se queda como estaba
+    popup::lastMessages().clear();
+    edit->setKeySequence(QKeySequence(Qt::Key_V));
     emit edit->editingFinished();
-    CHECK(w.commands()->action("operacion.aislamiento")->shortcut() == QKeySequence(Qt::Key_V));
-    CHECK(edit->property("atajoRepetido").toBool());
-    CHECK(dlg.findChild<QLabel *>("estadoAtajos")->text().contains("repetidos"));
+    CHECK(w.commands()->action("operacion.aislamiento")->shortcut() == QKeySequence(Qt::Key_A));
+    CHECK(edit->keySequence() == QKeySequence(Qt::Key_A));
+    CHECK(popup::lastMessages().join(' ').contains("ya es el atajo"));
+    // Uno libre se acepta; restablecer vuelve al de fábrica
+    edit->setKeySequence(QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_9));
+    emit edit->editingFinished();
+    CHECK(w.commands()->action("operacion.aislamiento")->shortcut() == QKeySequence(Qt::CTRL | Qt::ALT | Qt::Key_9));
     dlg.findChild<QToolButton *>("restablecer_operacion.aislamiento")->click();
     CHECK(w.commands()->action("operacion.aislamiento")->shortcut() == QKeySequence(Qt::Key_A));
-    CHECK_FALSE(edit->property("atajoRepetido").toBool());
     // El buscador filtra por nombre o por atajo
     dlg.findChild<QLineEdit *>("buscarAtajo")->setText("Ctrl+G");
     CHECK(dlg.rowOf("operaciones.generar") >= 0);
@@ -7183,5 +7189,124 @@ TEST_CASE("Rediseño fase 5: Dispositivo en la cinta (trabajo, mover, calibrar, 
         console = console || tw->tabText(tw->currentIndex()).remove('&') == "Consola";
     CHECK(console);
     w.model()->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("Rediseño ronda 2: secuencia abajo, avisos en notificaciones, inicio junto a las pestañas")
+{
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.showTab(MainWindow::TabOperations);
+    QApplication::processEvents();
+    auto *page = w.operationsPage();
+    using T = adza::cam::OperationType;
+    page->addOperation(T::Isolation);
+    page->addOperation(T::Isolation);
+    page->addOperation(T::Isolation);
+    QApplication::processEvents();
+    // Línea de tiempo abajo: un chip por paso; el detalle de la secuencia oculto hasta pedirlo
+    auto *strip = page->findChild<QWidget *>("lineaTiempo");
+    REQUIRE(strip);
+    CHECK(strip->isVisible());
+    auto *chip1 = page->findChild<QToolButton *>("paso_1");
+    REQUIRE(chip1);
+    CHECK(page->findChild<QToolButton *>("paso_2"));
+    chip1->click();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    CHECK(page->selectedOperation() == 1);
+    CHECK(page->findChild<QToolButton *>("paso_1")->isChecked());
+    auto *drawer = page->findChild<QWidget *>("detalleSecuencia");
+    REQUIRE(drawer);
+    CHECK_FALSE(drawer->isVisible());
+    page->findChild<QToolButton *>("verDetalleSecuencia")->click();
+    CHECK(drawer->isVisible());
+    // La línea de tiempo queda debajo del visor, que ocupa todo el ancho de la página
+    CHECK(strip->mapTo(page, QPoint(0, 0)).y() > page->viewer()->mapTo(page, QPoint(0, 0)).y());
+    CHECK(page->viewer()->width() > page->width() * 0.9);
+    // Sin leyenda de colores ni avisos de texto: las advertencias van a la esquina (notificaciones)
+    w.notifications()->clearAll();
+    const int before = w.notifications()->count();
+    auto flip = [&](int i, adza::board::MachiningSide s) {
+        auto spec = w.model()->operation(i).spec;
+        spec.side = s;
+        w.model()->setOperationSpec(i, spec);
+    };
+    // Superior, inferior, superior: dos cambios de cara → advertencia
+    int k = 0;
+    for (int i = 0; i < w.model()->operationCount(); ++i)
+        if (!w.model()->operation(i).spec.isPause())
+            flip(i, (k++ % 2) ? adza::board::MachiningSide::Bottom : adza::board::MachiningSide::Top);
+    QApplication::processEvents();
+    CHECK(w.notifications()->count() > before);
+    bool flipMsg = false;
+    for (auto *n : w.notifications()->visibleNotifications())
+        flipMsg = flipMsg || n->findChildren<QLabel *>().size() > 0;
+    CHECK(flipMsg);
+    // Botón de inicio junto a las pestañas
+    auto *home = w.findChild<QToolButton *>("inicioPestanas");
+    REQUIRE(home);
+    CHECK(home->isVisible());
+    home->click();
+    CHECK(w.isHomeVisible());
+    w.showWork();
+    CHECK_FALSE(w.isHomeVisible());
+    w.model()->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("Rediseño ronda 2: «Reportar error» guarda la hora, la captura y lo que se hizo justo antes")
+{
+    QTemporaryDir tmp;
+    auto &log = UsageLog::instance();
+    REQUIRE(log.start(tmp.path()));
+    popup::setAutomaticAnswers(true);
+    {
+        MainWindow w;
+        w.resize(1200, 800);
+        w.show();
+        QApplication::processEvents();
+        // Botón en la barra de estado, comando con atajo e ícono
+        auto *btn = w.findChild<QToolButton *>("reportarError");
+        REQUIRE(btn);
+        CHECK(btn->isVisible());
+        auto *act = w.commands()->action("ayuda.reportarError");
+        CHECK(act->shortcut() == QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E));
+        CHECK_FALSE(act->icon().isNull());
+        log.setPage(QStringLiteral("Operaciones"));
+        log.log(QStringLiteral("clic"), {{QStringLiteral("texto"), QStringLiteral("Generar trayectorias")}});
+        const QJsonObject r = w.reportError(QStringLiteral("Se quedó congelado al generar"));
+        CHECK(r.value("descripcion").toString() == "Se quedó congelado al generar");
+        CHECK(r.value("pag").toString() == "Operaciones");
+        CHECK(r.contains("t"));
+        CHECK(QFileInfo::exists(QDir(tmp.path()).filePath(r.value("captura").toString())));
+        // Los eventos previos terminan en el clic de justo antes (el reporte mismo va después)
+        const QJsonArray prev = UsageLog::eventsBefore(tmp.path(), r);
+        REQUIRE_FALSE(prev.isEmpty());
+        CHECK(prev.last().toObject().value("texto").toString() == "Generar trayectorias");
+        CHECK(UsageLog::errorReports(tmp.path()).size() == 1);
+        // El diálogo: guardar solo con descripción
+        ErrorReportDialog dlg(QDateTime::currentDateTime(), QImage(10, 10, QImage::Format_RGB32), &w);
+        auto *save = dlg.findChild<QPushButton *>("guardarReporte");
+        CHECK_FALSE(save->isEnabled());
+        dlg.findChild<QPlainTextEdit *>("descripcionReporte")->setPlainText("Falla");
+        CHECK(save->isEnabled());
+        CHECK(dlg.attachScreenshot());
+        w.model()->setModified(false);
+    }
+    log.stop();
+    // En el resumen del reporte de uso, con la tabla de lo que se hizo antes
+    const QString md = UsageLog::summaryMarkdown(tmp.path());
+    CHECK(md.contains("## Reportes de error"));
+    CHECK(md.contains("Se quedó congelado al generar"));
+    CHECK(md.contains("Generar trayectorias"));
+    const QString zip = QDir(tmp.path()).filePath("r.zip");
+    REQUIRE(UsageLog::exportReport(tmp.path(), zip));
+    QFile z(zip);
+    REQUIRE(z.open(QIODevice::ReadOnly));
+    const QByteArray bytes = z.readAll();
+    CHECK(bytes.contains("reportes_error.jsonl"));
+    CHECK(bytes.contains("reportes/"));
     popup::setAutomaticAnswers(false);
 }

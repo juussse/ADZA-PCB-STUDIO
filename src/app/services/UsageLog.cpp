@@ -272,6 +272,101 @@ void UsageLog::setPage(const QString &page)
     log(QStringLiteral("pagina"), {{QStringLiteral("de"), prev}, {QStringLiteral("a"), page}, {QStringLiteral("previa_ms"), spent}});
 }
 
+qint64 UsageLog::sequence() const
+{
+    QMutexLocker lock(&mutex_);
+    return seq_;
+}
+
+QJsonObject UsageLog::addErrorReport(const QString &description, const QDateTime &when, qint64 seq, const QString &page,
+                                     const QImage &screenshot)
+{
+    QString dir, session;
+    {
+        QMutexLocker lock(&mutex_);
+        dir = active_ ? dir_ : QString();
+        session = active_ ? QFileInfo(file_.fileName()).fileName() : QString();
+    }
+    if (dir.isEmpty())
+        dir = defaultDirectory();
+    QDir().mkpath(dir);
+    QString id = when.toString(QStringLiteral("yyyyMMdd_HHmmss"));
+    const QJsonArray prev = errorReports(dir);
+    int dup = 1;
+    for (const auto &v : prev)
+        if (v.toObject().value(QStringLiteral("id")).toString().startsWith(id))
+            ++dup;
+    if (dup > 1)
+        id += QStringLiteral("_%1").arg(dup);
+    QJsonObject r;
+    r.insert(QStringLiteral("id"), id);
+    r.insert(QStringLiteral("t"), when.toOffsetFromUtc(when.offsetFromUtc()).toString(Qt::ISODateWithMs));
+    r.insert(QStringLiteral("descripcion"), description.trimmed());
+    if (!page.isEmpty())
+        r.insert(QStringLiteral("pag"), page);
+    if (!session.isEmpty()) {
+        r.insert(QStringLiteral("sesion"), session);
+        r.insert(QStringLiteral("n"), seq);
+    }
+    r.insert(QStringLiteral("version"), QCoreApplication::applicationVersion());
+    if (!screenshot.isNull()) {
+        QDir(dir).mkpath(QStringLiteral("reportes"));
+        const QString rel = QStringLiteral("reportes/%1.png").arg(id);
+        if (screenshot.save(QDir(dir).filePath(rel)))
+            r.insert(QStringLiteral("captura"), rel);
+    }
+    QFile f(QDir(dir).filePath(QStringLiteral("reportes_error.jsonl")));
+    if (f.open(QIODevice::Append)) {
+        f.write(QJsonDocument(r).toJson(QJsonDocument::Compact));
+        f.write("\n");
+    }
+    log(QStringLiteral("reporte_error"), {{QStringLiteral("id"), id},
+                                          {QStringLiteral("momento_n"), seq},
+                                          {QStringLiteral("descripcion"), description.trimmed().left(400)}});
+    return r;
+}
+
+QJsonArray UsageLog::errorReports(const QString &dir)
+{
+    QJsonArray a;
+    QFile f(QDir(dir).filePath(QStringLiteral("reportes_error.jsonl")));
+    if (!f.open(QIODevice::ReadOnly))
+        return a;
+    while (!f.atEnd()) {
+        const QJsonDocument d = QJsonDocument::fromJson(f.readLine());
+        if (d.isObject())
+            a.append(d.object());
+    }
+    return a;
+}
+
+QJsonArray UsageLog::eventsBefore(const QString &dir, const QJsonObject &report, int count)
+{
+    QJsonArray out;
+    const QString session = report.value(QStringLiteral("sesion")).toString();
+    if (session.isEmpty() || session.contains(QLatin1Char('/')) || session.contains(QLatin1Char('\\')))
+        return out;
+    const qint64 n = report.value(QStringLiteral("n")).toInteger();
+    QFile f(QDir(dir).filePath(session));
+    if (!f.open(QIODevice::ReadOnly))
+        return out;
+    QList<QJsonObject> window;
+    while (!f.atEnd()) {
+        const QJsonDocument d = QJsonDocument::fromJson(f.readLine());
+        if (!d.isObject())
+            continue;
+        const QJsonObject o = d.object();
+        if (o.value(QStringLiteral("n")).toInteger() > n)
+            break;
+        window << o;
+        if (window.size() > count)
+            window.removeFirst();
+    }
+    for (const auto &o : window)
+        out.append(o);
+    return out;
+}
+
 void UsageLog::log(const QString &type, const QJsonObject &data)
 {
     QMutexLocker lock(&mutex_);
@@ -390,7 +485,7 @@ QJsonObject UsageLog::summaryJson(const QString &dir)
     QJsonObject days;
     for (auto it = perDay.cbegin(); it != perDay.cend(); ++it)
         days.insert(it.key(), it.value());
-    return QJsonObject{
+    QJsonObject result{
         {QStringLiteral("generado"), isoNow()},
         {QStringLiteral("sesiones"), static_cast<qint64>(sessions.size())},
         {QStringLiteral("sesiones_interrumpidas"), interrupted},
@@ -408,6 +503,15 @@ QJsonObject UsageLog::summaryJson(const QString &dir)
         {QStringLiteral("problemas"), toJsonArray(sortedDesc(problems, 60), "mensaje", "veces")},
         {QStringLiteral("lista_sesiones"), sessions},
     };
+    // Reportes de error con lo que se hizo justo antes de cada uno
+    QJsonArray reports;
+    for (const auto &v : errorReports(dir)) {
+        QJsonObject r = v.toObject();
+        r.insert(QStringLiteral("eventos_previos"), eventsBefore(dir, r));
+        reports.append(r);
+    }
+    result.insert(QStringLiteral("reportes_error"), reports);
+    return result;
 }
 
 QString UsageLog::summaryMarkdown(const QString &dir)
@@ -466,6 +570,42 @@ QString UsageLog::summaryMarkdown(const QString &dir)
     }
     table("Errores y avisos", "problemas", "Mensaje", "mensaje", "veces", false);
 
+    o << "## Reportes de error\n\n";
+    const QJsonArray reports = s.value(QStringLiteral("reportes_error")).toArray();
+    if (reports.isEmpty())
+        o << "(ninguno)\n\n";
+    for (const auto &v : reports) {
+        const QJsonObject r = v.toObject();
+        o << "### " << r.value(QStringLiteral("t")).toString().left(19).replace(QLatin1Char('T'), QLatin1Char(' ')) << " · "
+          << r.value(QStringLiteral("pag")).toString() << "\n\n";
+        o << "> " << r.value(QStringLiteral("descripcion")).toString().replace(QLatin1Char('\n'), QStringLiteral("\n> ")) << "\n\n";
+        if (r.contains(QStringLiteral("captura")))
+            o << "Captura: `" << r.value(QStringLiteral("captura")).toString() << "`\n\n";
+        const QJsonArray ev = r.value(QStringLiteral("eventos_previos")).toArray();
+        if (ev.isEmpty()) {
+            o << "(sin eventos previos: el registro de uso estaba desactivado)\n\n";
+            continue;
+        }
+        o << "| Hora | Página | Evento | Detalle |\n|---|---|---|---|\n";
+        for (const auto &x : ev) {
+            const QJsonObject e = x.toObject();
+            QStringList det;
+            for (auto it = e.begin(); it != e.end(); ++it) {
+                if (it.key() == QLatin1String("t") || it.key() == QLatin1String("ms") || it.key() == QLatin1String("n")
+                    || it.key() == QLatin1String("tipo") || it.key() == QLatin1String("pag"))
+                    continue;
+                const QString val = it.value().isString() ? it.value().toString()
+                                                          : QString::fromUtf8(QJsonDocument(QJsonArray{it.value()}).toJson(QJsonDocument::Compact)).mid(1).chopped(1);
+                det << it.key() + QLatin1Char('=') + val.left(80);
+            }
+            QString d = det.join(QStringLiteral(", "));
+            d.replace(QLatin1Char('|'), QStringLiteral("\\|"));
+            o << "| " << e.value(QStringLiteral("t")).toString().mid(11, 8) << " | " << e.value(QStringLiteral("pag")).toString()
+              << " | " << e.value(QStringLiteral("tipo")).toString() << " | " << d << " |\n";
+        }
+        o << "\n";
+    }
+
     o << "## Sesiones\n\n| Inicio | Versión | Duración | Acciones | Cerrada bien |\n|---|---|---:|---:|:---:|\n";
     for (const auto &v : s.value(QStringLiteral("lista_sesiones")).toArray()) {
         const QJsonObject r = v.toObject();
@@ -491,6 +631,21 @@ bool UsageLog::exportReport(const QString &dir, const QString &zipPath, QString 
         return fail(QStringLiteral("No se pudo preparar el ZIP."));
     bool ok = mz_zip_writer_add_mem(&zip, "resumen.md", md.constData(), size_t(md.size()), MZ_DEFAULT_COMPRESSION) &&
               mz_zip_writer_add_mem(&zip, "resumen.json", js.constData(), size_t(js.size()), MZ_DEFAULT_COMPRESSION);
+    {   // reportes de error y sus capturas
+        QFile f(QDir(dir).filePath(QStringLiteral("reportes_error.jsonl")));
+        if (f.open(QIODevice::ReadOnly)) {
+            const QByteArray data = f.readAll();
+            ok = ok && mz_zip_writer_add_mem(&zip, "reportes_error.jsonl", data.constData(), size_t(data.size()), MZ_DEFAULT_COMPRESSION);
+        }
+        for (const QFileInfo &fi : QDir(QDir(dir).filePath(QStringLiteral("reportes"))).entryInfoList({QStringLiteral("*.png")}, QDir::Files)) {
+            QFile png(fi.absoluteFilePath());
+            if (!png.open(QIODevice::ReadOnly))
+                continue;
+            const QByteArray data = png.readAll();
+            const QByteArray name = (QStringLiteral("reportes/") + fi.fileName()).toUtf8();
+            ok = ok && mz_zip_writer_add_mem(&zip, name.constData(), data.constData(), size_t(data.size()), MZ_NO_COMPRESSION);
+        }
+    }
     for (const QString &path : sessionFiles(dir)) {
         QFile f(path);
         if (!f.open(QIODevice::ReadOnly))

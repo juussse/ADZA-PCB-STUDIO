@@ -20,6 +20,7 @@
 #include <QTransform>
 #include <QWidget>
 #include <QPixmap>
+#include <QMargins>
 class QVariantAnimation;
 
 #include <atomic>
@@ -89,6 +90,14 @@ public:
     static void setAnimationsEnabled(bool on);
     static bool animationsEnabled();
     bool isFlipping() const { return flipT_ >= 0; }
+    /// Márgenes que «Ajustar» deja libres (p. ej. la ventana flotante de la derecha).
+    void setFitInsets(const QMargins &m)
+    {
+        if (fitInsets_ == m) return;
+        fitInsets_ = m;
+        if (fittedOnce_ && !userView_) fitToContent();
+    }
+    double gridStep() const { return gridStep_; }
     /// Trayectorias de las operaciones
     void setShowOperations(bool on);
     void setSelectedOperation(int index);
@@ -278,6 +287,7 @@ private:
     double scale_ = 3.0;          // px/mm
     QPointF origin_{60, 400};     // posición en pantalla del origen (0,0) del mundo
     bool fittedOnce_ = false;
+    bool userView_ = false;   // el usuario movió o acercó la vista
 
     bool panning_ = false;
     QPoint lastMouse_;
@@ -303,6 +313,8 @@ private:
     quint64 overviewGen_ = 0;
     bool overviewBusy_ = false;
     bool everPainted_ = false;
+    QMargins fitInsets_;
+    double gridStep_ = 1;
     // Transición superior ↔ inferior: imagen antes / después y avance (−1 = sin transición)
     QPixmap flipFrom_, flipTo_;
     double flipT_ = -1;

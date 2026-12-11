@@ -3,6 +3,7 @@
 
 #include "CommandRegistry.h"
 #include "ui/Icons.h"
+#include "ui/SafetyDialogs.h"
 
 #include <QAction>
 #include <QDialogButtonBox>
@@ -52,10 +53,6 @@ ShortcutsDialog::ShortcutsDialog(CommandRegistry *registry, QWidget *parent) : Q
     table_->setColumnWidth(2, 150);
     table_->setColumnWidth(3, 34);
     v->addWidget(table_, 1);
-    status_ = new QLabel;
-    status_->setObjectName(QStringLiteral("estadoAtajos"));
-    status_->setWordWrap(true);
-    v->addWidget(status_);
     auto *bb = new QDialogButtonBox;
     auto *closeBtn = bb->addButton(QStringLiteral("Cerrar"), QDialogButtonBox::RejectRole);
     closeBtn->setObjectName(QStringLiteral("cerrarAtajos"));
@@ -108,8 +105,18 @@ void ShortcutsDialog::rebuild()
             QKeySequence k = edit->keySequence();
             if (k.count() > 1)
                 k = QKeySequence(k[0]);   // una sola combinación
+            // ¿Ya lo usa otro comando? Se avisa y se deja como estaba
+            if (!k.isEmpty())
+                for (const QString &other : reg_->ids())
+                    if (other != id && reg_->shortcut(other) == k) {
+                        popup::warning(this, QStringLiteral("Atajo en uso"),
+                                       QStringLiteral("«%1» ya es el atajo de «%2».")
+                                           .arg(k.toString(QKeySequence::NativeText), reg_->spec(other).name));
+                        edit->setKeySequence(reg_->shortcut(id));
+                        return;
+                    }
             reg_->setShortcut(id, k);
-            refreshConflicts();
+            edit->setKeySequence(k);
         });
         table_->setCellWidget(r, 2, edit);
         auto *reset = new QToolButton;
@@ -121,37 +128,9 @@ void ShortcutsDialog::rebuild()
         connect(reset, &QToolButton::clicked, this, [this, id, edit] {
             reg_->resetShortcut(id);
             edit->setKeySequence(reg_->shortcut(id));
-            refreshConflicts();
         });
         table_->setCellWidget(r, 3, reset);
     }
-    refreshConflicts();
-}
-
-void ShortcutsDialog::refreshConflicts()
-{
-    const auto conflicts = reg_->conflicts();
-    QSet<QString> bad;
-    QStringList lines;
-    for (auto it = conflicts.cbegin(); it != conflicts.cend(); ++it) {
-        QStringList names;
-        for (const QString &id : it.value()) {
-            bad.insert(id);
-            names << reg_->spec(id).name;
-        }
-        lines << QStringLiteral("%1: %2").arg(it.key(), names.join(QStringLiteral(", ")));
-    }
-    for (int r = 0; r < table_->rowCount(); ++r) {
-        const QString id = table_->item(r, 0)->data(Qt::UserRole).toString();
-        auto *edit = table_->cellWidget(r, 2);
-        edit->setProperty("atajoRepetido", bad.contains(id));
-        edit->setToolTip(bad.contains(id) ? QStringLiteral("Atajo repetido") : QString());
-        edit->style()->unpolish(edit);
-        edit->style()->polish(edit);
-    }
-    status_->setText(lines.isEmpty() ? QStringLiteral("Sin atajos repetidos.")
-                                     : QStringLiteral("Atajos repetidos (solo funcionará uno): ") + lines.join(QStringLiteral(" · ")));
-    status_->setProperty("aviso", !lines.isEmpty());
 }
 
 } // namespace adza::app

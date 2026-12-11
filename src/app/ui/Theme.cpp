@@ -215,6 +215,18 @@ QWidget#barraHerramientas { background: @panel; border-bottom: 1px solid @border
 QToolButton[menuVista="true"] { border: 1px solid @border2; padding: 4px 10px; }
 QWidget#barraVista { background: @header; border-bottom: 1px solid @border; }
 QWidget#paginaInicio, QWidget#inicioPrincipal { background: @ground; }
+QWidget#lineaTiempo { background: @header; border-top: 1px solid @border; }
+QWidget#pasosHost, QScrollArea#pasosLineaTiempo { background: transparent; }
+QToolButton[chipPaso="true"] { background: @panel; border: 1px solid @border; border-radius: 14px; padding: 3px 12px 3px 8px; color: @text; text-align: left; }
+QToolButton[chipPaso="true"]:hover { border-color: @border2; background: @selLight; }
+QToolButton[chipPaso="true"]:checked { border: 1px solid @sel; background: @selLight; color: @accent; }
+QToolButton[chipPaso="true"][pausa="true"] { background: transparent; border-style: dashed; padding: 3px 8px; color: @muted; }
+QToolButton[chipPaso="true"][desactivado="true"] { color: @muted; }
+QPushButton[botonLineaTiempo="true"] { padding: 0; }
+QLabel#totalLineaTiempo { color: @text; padding: 0 8px; }
+QWidget#detalleSecuencia { background: @ground; border-top: 1px solid @border; }
+QToolButton#inicioPestanas { border: none; padding: 4px 8px; background: transparent; }
+QToolButton#inicioPestanas:hover { background: @selLight; }
 QKeySequenceEdit[atajoRepetido="true"] QLineEdit { border: 1px solid #D9574A; }
 QLabel#estadoAtajos[aviso="true"] { color: #D9574A; }
 QWidget#inicioLateral { background: @header; border-right: 1px solid @border; }

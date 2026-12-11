@@ -12,7 +12,10 @@
 // "pag":"Preparar", ...datos}. «ms» = milisegundos desde el inicio de la sesión, «n» = orden.
 #pragma once
 
+#include <QDateTime>
 #include <QElapsedTimer>
+#include <QImage>
+#include <QJsonArray>
 #include <QFile>
 #include <QJsonObject>
 #include <QMutex>
@@ -47,6 +50,20 @@ public:
     /// «pagina» con la anterior y el tiempo que se estuvo en ella.
     void setPage(const QString &page);
     QString page() const;
+    /// Número del último evento anotado (para saber qué pasó justo antes de un momento).
+    qint64 sequence() const;
+
+    // ----- Reportes de error (botón «Reportar error») -----
+    /// Guarda un reporte de error del usuario en <carpeta>/reportes_error.jsonl con la hora en
+    /// que se pulsó el botón (`when`), el último evento anotado hasta entonces (`seq`), la
+    /// página y la sesión; la captura (si la hay) en <carpeta>/reportes/<id>.png. También lo
+    /// anota en la sesión como «reporte_error». Funciona aunque el registro esté desactivado.
+    QJsonObject addErrorReport(const QString &description, const QDateTime &when, qint64 seq, const QString &page,
+                               const QImage &screenshot = QImage());
+    /// Todos los reportes de `dir`, del más antiguo al más reciente.
+    static QJsonArray errorReports(const QString &dir);
+    /// Los `count` eventos de la sesión del reporte que llevan hasta él (n ≤ el del reporte).
+    static QJsonArray eventsBefore(const QString &dir, const QJsonObject &report, int count = 40);
 
     /// Desvía también los mensajes de Qt (qWarning, qCritical…) al registro como «error_qt».
     void installMessageHandler();

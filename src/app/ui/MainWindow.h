@@ -8,6 +8,7 @@
 
 #include <QElapsedTimer>
 #include <QFutureWatcher>
+#include <QJsonObject>
 #include <QMainWindow>
 
 #include <atomic>
@@ -76,6 +77,9 @@ public:
     bool isHomeVisible() const;
     /// Ayuda → Atajos de teclado (reasignables).
     void openShortcutsDialog();
+    /// «Reportar error»: toma la hora y una captura en el acto y pide la descripción. Con
+    /// `description` no vacía guarda sin preguntar (pruebas). Devuelve el reporte guardado.
+    QJsonObject reportError(const QString &description = QString());
     /// Abre, por orden, las pestañas internas de `root` con esos títulos.
     static void showInnerTabs(QWidget *root, const QStringList &titles);
     class HomePage *homePage() const { return home_; }

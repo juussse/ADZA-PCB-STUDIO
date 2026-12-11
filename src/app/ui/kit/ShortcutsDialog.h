@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Atajos de teclado reasignables (rediseño v0.14): todos los comandos del registro con su
 // atajo, buscador, edición en la propia fila (QKeySequenceEdit), «restablecer» por fila y
-// para todos, y los atajos repetidos resaltados. Los cambios se guardan al momento
+// para todos. Un atajo que ya usa otro comando no se acepta (aviso). Los cambios se guardan al momento
 // (`atajos/<id>` en la configuración) a través de CommandRegistry.
 #pragma once
 
@@ -27,11 +27,9 @@ public:
 
 private:
     void rebuild();
-    void refreshConflicts();
     CommandRegistry *reg_;
     QLineEdit *search_;
     QTableWidget *table_;
-    QLabel *status_;
 };
 
 } // namespace adza::app

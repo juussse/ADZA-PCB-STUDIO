@@ -659,11 +659,16 @@ void PcbViewer::fitToContent()
     if (r.isNull() || r.width() <= 0 || r.height() <= 0)
         r = QRectF(0, 0, 100, 100);
     const double margin = 0.08;
-    const double sx = width() / (r.width() * (1 + 2 * margin));
-    const double sy = height() / (r.height() * (1 + 2 * margin));
+    // Zona libre: sin lo que tapan las ventanas flotantes (fitInsets_)
+    const QRectF free = QRectF(rect()).adjusted(fitInsets_.left(), fitInsets_.top(), -fitInsets_.right(), -fitInsets_.bottom());
+    const double fw = std::max(80.0, free.width()), fh = std::max(80.0, free.height());
+    const double sx = fw / (r.width() * (1 + 2 * margin));
+    const double sy = fh / (r.height() * (1 + 2 * margin));
     scale_ = snapScale(std::clamp(std::min(sx, sy), 0.05, 20000.0), true);
     const QPointF c = r.center();
-    origin_ = QPointF(width() / 2.0 - mirror() * c.x() * scale_, height() / 2.0 + c.y() * scale_);
+    const QPointF sc = free.width() >= 80 && free.height() >= 80 ? free.center() : QPointF(width() / 2.0, height() / 2.0);
+    origin_ = QPointF(sc.x() - mirror() * c.x() * scale_, sc.y() + c.y() * scale_);
+    userView_ = false;
     viewChanged();
 }
 
@@ -684,6 +689,7 @@ void PcbViewer::zoomAt(const QPointF &screen, double factor)
     scale_ = ns;
     // Mantener el punto bajo el cursor fijo
     origin_ = QPointF(screen.x() - mirror() * w.x() * scale_, screen.y() + w.y() * scale_);
+    userView_ = true;
     viewChanged();
 }
 
@@ -863,12 +869,28 @@ void PcbViewer::drawGrid(QPainter &p)
         ys.push_back(static_cast<int>(std::round(t.map(QPointF(0, y)).y())));
         yMaj.push_back(std::fabs(std::remainder(y, major)) < step * 0.01);
     }
+    // Los puntos se desvanecen al alejarse de la pieza (centro de lo visible del diseño, o
+    // de la vista si no hay nada)
+    QPointF focus(width() / 2.0, height() / 2.0);
+    double reach = 0.62 * std::max(width(), height());
+    const QRectF vb = model_->isStandardMode() ? QRectF() : model_->visibleBounds();
+    if (!vb.isNull() && vb.width() > 0) {
+        const QRectF sb = t.mapRect(vb);
+        focus = sb.center();
+        reach = std::max(reach * 0.75, 0.5 * std::hypot(sb.width(), sb.height()) + 0.35 * std::max(width(), height()));
+    }
     for (size_t j = 0; j < ys.size(); ++j)
         for (size_t i = 0; i < xs.size(); ++i) {
+            const double d = std::hypot(xs[i] - focus.x(), ys[j] - focus.y()) / reach;
+            const double f = std::clamp(1.15 - d, 0.0, 1.0);
+            if (f <= 0.02)
+                continue;
+            QColor c = xMaj[i] && yMaj[j] ? dotMajor : dotMinor;
+            c.setAlphaF(c.alphaF() * f);
             if (xMaj[i] && yMaj[j])
-                p.fillRect(QRect(xs[i] - 1, ys[j] - 1, 2, 2), dotMajor);
+                p.fillRect(QRect(xs[i] - 1, ys[j] - 1, 2, 2), c);
             else
-                p.fillRect(QRect(xs[i], ys[j], 1, 1), dotMinor);
+                p.fillRect(QRect(xs[i], ys[j], 1, 1), c);
         }
     // Ejes del origen de coordenadas de los archivos
     const QPointF o = t.map(QPointF(0, 0));
@@ -880,10 +902,8 @@ void PcbViewer::drawGrid(QPainter &p)
     p.drawText(QPointF(o.x() + (mirror() > 0 ? 44 : -54), o.y() + 4), QStringLiteral("X"));
     p.drawText(QPointF(o.x() - 4, o.y() - 44), QStringLiteral("Y"));
 
-    // Escala de la rejilla
-    p.setPen(QColor(200, 200, 200, 150));
-    p.drawText(QRectF(8, height() - 22, 260, 18), Qt::AlignLeft | Qt::AlignVCenter,
-               QStringLiteral("Rejilla: %1 mm (mayor %2 mm)").arg(step).arg(major));
+    gridStep_ = step;   // la escala de la rejilla va en la ayuda del visor, no escrita encima
+
 }
 
 void PcbViewer::drawMachineArea(QPainter &p)
@@ -1582,6 +1602,7 @@ void PcbViewer::mouseMoveEvent(QMouseEvent *e)
     if (panning_) {
         lastInteraction_.start();
         origin_ += QPointF(e->pos() - lastMouse_);
+        userView_ = true;
         lastMouse_ = e->pos();
         viewChanged();
     }
@@ -1666,8 +1687,8 @@ void PcbViewer::leaveEvent(QEvent *)
 
 void PcbViewer::resizeEvent(QResizeEvent *)
 {
-    // Se conserva el encuadre del usuario; solo se ajusta antes de la primera vista.
-    if (!fittedOnce_)
+    // Se conserva el encuadre del usuario; mientras no lo haya movido, se reajusta al tamaño nuevo
+    if (!fittedOnce_ || !userView_)
         fitToContent();
 }
 

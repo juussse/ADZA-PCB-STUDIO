@@ -36,6 +36,7 @@
 #include "kit/ViewBar.h"
 #include "HomePage.h"
 #include "kit/ShortcutsDialog.h"
+#include "kit/ErrorReportDialog.h"
 #include "services/RecentProjects.h"
 
 #include <QAction>
@@ -331,6 +332,11 @@ MainWindow::MainWindow(QWidget *parent)
     // Los mensajes se muestran como notificaciones en burbuja; el panel queda como historial
     notifications_ = new NotificationCenter(centralWidget());
     connect(messages_, &MessagesPanel::added, notifications_, &NotificationCenter::notifyMessages);
+    // Advertencias de la secuencia (orden de las operaciones): como notificación, no como texto fijo
+    connect(opsPage_, &OperationsPage::sequenceWarnings, this, [this](const QStringList &msgs) {
+        for (const QString &m : msgs)
+            notifications_->notify(Severity::Warning, QStringLiteral("Secuencia"), m);
+    });
     connect(notifications_, &NotificationCenter::historyRequested, this, [this] {
         messagesDock_->show();
         messagesDock_->raise();
@@ -389,6 +395,13 @@ MainWindow::MainWindow(QWidget *parent)
     connect(model_, &ProjectModel::modifiedChanged, this, [this](bool) { updateTitle(); });
 
     buildMenus();
+    // «Reportar error», siempre a mano en la barra de estado
+    auto *bugBtn = new QToolButton;
+    bugBtn->setObjectName(QStringLiteral("reportarError"));
+    bugBtn->setAutoRaise(true);
+    bugBtn->setDefaultAction(commands_->action(QStringLiteral("ayuda.reportarError")));
+    bugBtn->setIconSize(QSize(14, 14));
+    statusBar()->addPermanentWidget(bugBtn);
     if (store_->ensureDefault())
         messages_->addMessage(Severity::Info, QString(),
                               QStringLiteral("Se creó el perfil de máquina «Genmitsu 3020-PRO MAX V2» en %1")
@@ -486,7 +499,7 @@ QWidget *MainWindow::buildTopBar()
 void MainWindow::fillRibbon()
 {
     auto *c = commands_;
-    for (const char *id : {"aplicacion.inicio", "proyecto.guardar", "edicion.deshacer", "edicion.rehacer"}) {
+    for (const char *id : {"proyecto.guardar", "edicion.deshacer", "edicion.rehacer"}) {
         auto *b = new QToolButton;
         b->setObjectName(QStringLiteral("rapido_") + QLatin1String(id));
         b->setProperty("accesoRapido", true);
@@ -496,6 +509,13 @@ void MainWindow::fillRibbon()
         quickBar_->addWidget(b);
     }
     c->action(QStringLiteral("proyecto.guardar"))->setIcon(icons::icon(QStringLiteral("load")));
+    // Inicio: casa junto a las pestañas (a la izquierda de PREPARAR)
+    auto *homeBtn = new QToolButton;
+    homeBtn->setObjectName(QStringLiteral("inicioPestanas"));
+    homeBtn->setDefaultAction(c->action(QStringLiteral("aplicacion.inicio")));
+    homeBtn->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    homeBtn->setIconSize(QSize(18, 18));
+    ribbon_->tabLead()->addWidget(homeBtn);
     auto *modeMenu = new QMenu(modeSelector_);
     modeMenu->addAction(c->action(QStringLiteral("modo.pcb")));
     modeMenu->addAction(c->action(QStringLiteral("modo.sender")));
@@ -517,7 +537,9 @@ void MainWindow::fillRibbon()
                        QStringLiteral("vista.alejar"), QStringLiteral("vista.superior"), QStringLiteral("vista.inferior"),
                        QStringLiteral("vista.3d")});
     ribbon_->addGroup(O, QStringLiteral("CREAR"),
-                      {QStringLiteral("operacion.aislamiento"), QStringLiteral("operacion.perforacion"), QStringLiteral("operacion.contorno")},
+                      {QStringLiteral("operacion.aislamiento"), QStringLiteral("operacion.vaciado"), QStringLiteral("operacion.perforacion"),
+                       QStringLiteral("operacion.contorno"), QStringLiteral("operacion.corteArea"), QStringLiteral("operacion.laser"),
+                       QStringLiteral("operacion.fiduciales"), QStringLiteral("operacion.referenciaLaser"), QStringLiteral("operacion.pausa")},
                       ids(O, QStringLiteral("CREAR")));
     ribbon_->addGroup(O, QStringLiteral("HERRAMIENTAS"), {QStringLiteral("herramientas.biblioteca")}, ids(O, QStringLiteral("HERRAMIENTAS")));
     ribbon_->addGroup(O, QStringLiteral("GENERAR"), {QStringLiteral("operaciones.generar")}, ids(O, QStringLiteral("GENERAR")));
@@ -1100,6 +1122,10 @@ void MainWindow::registerCommands()
     c->add({QStringLiteral("ayuda.exportarReporteUso"), QStringLiteral("Exportar reporte de uso"), QStringLiteral("export"), K(), g,
             QStringLiteral("AYUDA")},
            [this] { exportUsageReport(); });
+    c->add({QStringLiteral("ayuda.reportarError"), QStringLiteral("Reportar error"), QStringLiteral("bug"),
+            K(Qt::CTRL | Qt::SHIFT | Qt::Key_E), g, QStringLiteral("AYUDA"),
+            QStringLiteral("Describir un error en el momento en que ocurre (se guarda con lo que se hizo justo antes)")},
+           [this] { reportError(); });
     c->add({QStringLiteral("ayuda.atajos"), QStringLiteral("Atajos de teclado"), QStringLiteral("bolt"), K(Qt::CTRL | Qt::SHIFT | Qt::Key_K), g,
             QStringLiteral("AYUDA"), QStringLiteral("Ver y cambiar los atajos de todos los comandos")},
            [this] { openShortcutsDialog(); });
@@ -1219,6 +1245,7 @@ void MainWindow::buildMenus()
     auto *mHelp = menuBar()->addMenu(QStringLiteral("A&yuda"));
     // Registro de uso (monitoreo del flujo de trabajo, solo en este equipo)
     mHelp->addAction(c->action(QStringLiteral("ayuda.atajos")));
+    mHelp->addAction(c->action(QStringLiteral("ayuda.reportarError")));
     auto *mUsage = mHelp->addMenu(QStringLiteral("Registro de uso"));
     mUsage->setObjectName(QStringLiteral("menuRegistroUso"));
     auto *actUsage = mUsage->addAction(QStringLiteral("Registrar el uso"));
@@ -2217,6 +2244,29 @@ bool MainWindow::saveAs()
     return saveProjectAs(f);
 }
 
+
+QJsonObject MainWindow::reportError(const QString &description)
+{
+    // La hora, el último evento y la captura son los del momento de pulsar, no los de guardar
+    const QDateTime when = QDateTime::currentDateTime();
+    auto &log = UsageLog::instance();
+    const qint64 seq = log.sequence();
+    const QString page = log.page();
+    const QImage shot = grab().toImage();
+    QString text = description;
+    bool attach = true;
+    if (text.isEmpty()) {
+        ErrorReportDialog dlg(when, shot, this);
+        if (dlg.exec() != QDialog::Accepted)
+            return {};
+        text = dlg.description();
+        attach = dlg.attachScreenshot();
+    }
+    const QJsonObject r = log.addErrorReport(text, when, seq, page, attach ? shot : QImage());
+    notifications_->notify(Severity::Info, QStringLiteral("Reporte guardado"),
+                           QStringLiteral("Error de las %1").arg(when.toString(QStringLiteral("HH:mm:ss"))));
+    return r;
+}
 
 void MainWindow::exportUsageReport()
 {

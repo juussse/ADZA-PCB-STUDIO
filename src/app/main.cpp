@@ -256,6 +256,7 @@ int main(int argc, char *argv[])
                 }
                 QObject::connect(page, &adza::app::OperationsPage::generationFinished, &w, [&w, page, grab, expDir, t] {
                     page->selectOperation(0);
+                    page->viewer()->fitToContent();
                     if (!expDir.isEmpty()) {
                         const auto r = adza::app::buildGcode(*w.model(), adza::machine::genmitsu3020ProMaxV2(),
                                                              QStringLiteral("demo"));
