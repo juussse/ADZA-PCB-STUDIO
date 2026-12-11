@@ -2469,7 +2469,7 @@ void CncPage::updateState()
     case JobSender::State::Stopped: st = QStringLiteral("Detenido"); break;
     case JobSender::State::Error: st = QStringLiteral("Error"); break;
     }
-    QString bg = QStringLiteral("#E1E9F6"), fg = QStringLiteral("#1F3864");
+    QString bg = QStringLiteral("#F6E6D8"), fg = QStringLiteral("#8A4F22");
     switch (sender_->state()) {
     case JobSender::State::Running: bg = QStringLiteral("#DDF3E8"); fg = QStringLiteral("#1D6B45"); break;
     case JobSender::State::Paused:

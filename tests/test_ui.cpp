@@ -29,6 +29,9 @@
 #include "ui/JogKeysDialog.h"
 #include "ui/FlipDialog.h"
 #include "ui/UsageMonitor.h"
+#include "ui/kit/CommandRegistry.h"
+#include "ui/kit/Fields.h"
+#include "ui/Icons.h"
 #include "services/UsageLog.h"
 #include "calib/DoubleSide.h"
 #include <QKeyEvent>
@@ -88,6 +91,7 @@
 #include <QJsonObject>
 #include <QTimer>
 #include <QToolButton>
+#include <QMenuBar>
 #include <QWidgetAction>
 #include <QWheelEvent>
 
@@ -1001,15 +1005,17 @@ TEST_CASE("Interfaz 0.7: barra superior, tema azul marino, modo simple, asistent
     CHECK(w.findChild<QPushButton *>("pestana3")->isChecked());
     w.showTab(MainWindow::TabPrepare);
 
-    // Tema: azul marino claro u oscuro (también el fondo de los visores)
+    // Tema grafito y cobre, oscuro o claro (también el fondo de los visores)
+    w.setThemeMode(false);
     const QColor lightBg = theme::viewportBackground();
+    CHECK(theme::current() == theme::Mode::Light);
+    CHECK(qApp->styleSheet().contains("#ECEBE9"));     // fondo claro
     w.setThemeMode(true);
     CHECK(theme::current() == theme::Mode::Dark);
     CHECK(theme::viewportBackground() != lightBg);
-    CHECK(qApp->styleSheet().contains("#0B1424"));
+    CHECK(qApp->styleSheet().contains("#1B1C1F"));     // grafito de la barra
+    CHECK(qApp->styleSheet().contains("#D98A4A"));     // cobre (acento de fábrica)
     w.setThemeMode(false);
-    CHECK(theme::current() == theme::Mode::Light);
-    CHECK(qApp->styleSheet().contains("#1F3864"));     // azul marino de los botones principales
 
     // Modo simple: sin los ajustes avanzados y con el asistente rápido
     auto *panel = w.findChild<DesignTransformPanel *>();
@@ -1792,7 +1798,7 @@ TEST_CASE("Monitoreo: la ventana principal anota las páginas y ofrece exportar 
         QApplication::processEvents();
         w.showTab(MainWindow::TabSimulation);
         w.showTab(MainWindow::TabCnc);
-        CHECK(w.findChild<QAction *>(QStringLiteral("exportarReporteUso")) != nullptr);
+        CHECK(w.findChild<QAction *>(QStringLiteral("ayuda.exportarReporteUso")) != nullptr);
         CHECK(w.findChild<QAction *>(QStringLiteral("registrarUso")) != nullptr);
         w.model()->setModified(false);
     }
@@ -1804,6 +1810,163 @@ TEST_CASE("Monitoreo: la ventana principal anota las páginas y ofrece exportar 
     CHECK(pages.last().value("a").toString() == "Dispositivo");
     CHECK(pages.last().value("pag").toString() == "Dispositivo");
     log.setPage(QString());
+}
+
+// ---------------------------------------------------------------------------
+// Rediseño v0.13, fase 1: registro de comandos, color de acento y componentes del kit
+TEST_CASE("Registro de comandos: acciones, atajos guardados, conflictos y ayuda")
+{
+    QWidget host;
+    CommandRegistry reg(&host);
+    int runs = 0;
+    QAction *a = reg.add({QStringLiteral("prueba.uno"), QStringLiteral("Uno"), QStringLiteral("iso"), QKeySequence(Qt::CTRL | Qt::Key_9),
+                          QStringLiteral("operaciones"), QStringLiteral("CREAR"), QStringLiteral("Primera línea")},
+                         [&runs] { ++runs; });
+    REQUIRE(a);
+    CHECK(a->objectName() == "prueba.uno");
+    CHECK(host.actions().contains(a));
+    CHECK(a->shortcut() == QKeySequence(Qt::CTRL | Qt::Key_9));
+    CHECK(a->toolTip().startsWith("Uno ("));
+    CHECK(a->toolTip().contains("Primera línea"));
+    a->trigger();
+    CHECK(runs == 1);
+    CHECK(reg.add({QStringLiteral("prueba.uno"), QStringLiteral("Otro")}) == a);   // id repetido: la misma
+    reg.add({QStringLiteral("prueba.dos"), QStringLiteral("Dos"), QString(), QKeySequence(Qt::CTRL | Qt::Key_8),
+             QStringLiteral("operaciones"), QStringLiteral("GENERAR")});
+    CHECK(reg.ids() == QStringList{"prueba.uno", "prueba.dos"});
+    CHECK(reg.ids("operaciones", "CREAR") == QStringList{"prueba.uno"});
+    CHECK(reg.conflicts().isEmpty());
+
+    // Cambiar un atajo: se guarda y gana al de omisión; volver al de omisión lo borra
+    reg.setShortcut("prueba.dos", QKeySequence(Qt::CTRL | Qt::Key_9));
+    CHECK(reg.action("prueba.dos")->shortcut() == QKeySequence(Qt::CTRL | Qt::Key_9));
+    CHECK(reg.conflicts().size() == 1);
+    CHECK(reg.conflicts().begin().value() == QStringList{"prueba.uno", "prueba.dos"});
+    {
+        QWidget host2;
+        CommandRegistry reg2(&host2);
+        reg2.add({QStringLiteral("prueba.dos"), QStringLiteral("Dos"), QString(), QKeySequence(Qt::CTRL | Qt::Key_8)});
+        CHECK(reg2.shortcut("prueba.dos") == QKeySequence(Qt::CTRL | Qt::Key_9));   // recordado
+    }
+    reg.resetShortcut("prueba.dos");
+    CHECK(reg.shortcut("prueba.dos") == QKeySequence(Qt::CTRL | Qt::Key_8));
+    CHECK(reg.conflicts().isEmpty());
+
+    // Adoptar una acción existente
+    auto *old = new QAction(QStringLiteral("x"), &host);
+    reg.adopt(old, {QStringLiteral("prueba.tres"), QStringLiteral("Tres"), QString(), QKeySequence(Qt::Key_F7)});
+    CHECK(old->objectName() == "prueba.tres");
+    CHECK(old->text() == "Tres");
+    CHECK(old->shortcut() == QKeySequence(Qt::Key_F7));
+}
+
+TEST_CASE("Registro de comandos de la ventana principal: menús, operaciones y sin atajos repetidos")
+{
+    MainWindow w;
+    auto *c = w.commands();
+    REQUIRE(c);
+    for (const char *id : {"proyecto.nuevo", "proyecto.abrir", "proyecto.guardar", "archivos.importar", "edicion.deshacer",
+                           "edicion.rehacer", "vista.superior", "vista.inferior", "vista.3d", "vista.ajustar", "vista.medir",
+                           "pestana.preparar", "pestana.dispositivo", "operacion.aislamiento", "operacion.perforacion",
+                           "operacion.contorno", "operacion.laser", "operacion.pausa", "operaciones.generar",
+                           "operaciones.exportar", "operaciones.simular", "dispositivo.enviar", "herramientas.biblioteca",
+                           "ayuda.exportarReporteUso"})
+        CHECK_MESSAGE(c->action(QLatin1String(id)) != nullptr, id);
+    CHECK(c->conflicts().isEmpty());
+    // Todos los comandos de crear operaciones tienen icono, y los menús usan las mismas acciones
+    for (const QString &id : c->ids("operaciones", "CREAR"))
+        CHECK_MESSAGE(!c->action(id)->icon().isNull(), id.toStdString());
+    bool inMenu = false;
+    for (auto *m : w.menuBar()->findChildren<QMenu *>())
+        inMenu = inMenu || m->actions().contains(c->action("proyecto.guardar"));
+    CHECK(inMenu);
+    // El comando crea la operación y lleva a Operaciones
+    const int before = w.model()->operations().size();
+    c->action("operacion.aislamiento")->trigger();
+    CHECK(w.currentTab() == MainWindow::TabOperations);
+    CHECK(w.model()->operations().size() == before + 1);
+    c->action("pestana.simular")->trigger();
+    CHECK(w.currentTab() == MainWindow::TabSimulation);
+    w.model()->setModified(false);
+}
+
+TEST_CASE("Color de acento: cambia la interfaz entera y se recuerda")
+{
+    MainWindow w;
+    const QColor green(0x3F, 0xB2, 0x7F);
+    w.setAccentColor(green);
+    CHECK(theme::accentBase() == green);
+    CHECK(theme::savedAccent() == green);
+    CHECK(qApp->styleSheet().contains("#3FB27F"));
+    CHECK_FALSE(qApp->styleSheet().contains("#D98A4A"));
+    auto *menu = w.findChild<QMenu *>("menuAcento");
+    REQUIRE(menu);
+    int checked = 0;
+    for (QAction *a : menu->actions())
+        if (a->isChecked()) {
+            ++checked;
+            CHECK(a->text() == "Verde");
+        }
+    CHECK(checked == 1);
+    // Icono de dos tonos: el detalle va en el color de acento
+    const QImage img = icons::pixmap(QStringLiteral("iso"), 48).toImage();
+    bool hasAccent = false;
+    for (int y = 0; y < img.height() && !hasAccent; ++y)
+        for (int x = 0; x < img.width() && !hasAccent; ++x) {
+            const QColor px = img.pixelColor(x, y);
+            hasAccent = px.alpha() > 200 && px.green() > px.red() + 40;
+        }
+    CHECK(hasAccent);
+    w.setAccentColor(theme::defaultAccent());
+    CHECK(qApp->styleSheet().contains("#D98A4A"));
+    w.model()->setModified(false);
+}
+
+TEST_CASE("Kit: formulario de campos, número con referencia y conmutador de iconos")
+{
+    FieldForm form;
+    auto *spin = new ValueSpin(0, 10, 3, QStringLiteral("mm"));
+    form.addRow(QStringLiteral("Profundidad"), spin, QStringLiteral("Profundidad de corte"));
+    form.addSeparator();
+    auto *adv = form.more();
+    adv->addRow(QStringLiteral("Avance"), new ValueSpin(1, 5000, 0, QStringLiteral("mm/min")));
+    CHECK(form.more() == adv);
+    CHECK_FALSE(form.isMoreExpanded());
+    CHECK(adv->isHidden());
+    form.setMoreExpanded(true);
+    CHECK(form.isMoreExpanded());
+    CHECK_FALSE(adv->isHidden());
+    CHECK(spin->toolTip() == "Profundidad de corte");
+
+    spin->setValue(0.1);
+    spin->setReference(0.1);
+    CHECK_FALSE(spin->differsFromReference());
+    CHECK_FALSE(spin->spin()->property("valorDistinto").toBool());
+    spin->setValue(0.15);
+    CHECK(spin->differsFromReference());
+    CHECK(spin->spin()->property("valorDistinto").toBool());
+    auto *restoreBtn = spin->findChild<QToolButton *>("restaurarValor");
+    REQUIRE(restoreBtn);
+    CHECK_FALSE(restoreBtn->isHidden());
+    restoreBtn->click();
+    CHECK(spin->value() == doctest::Approx(0.1));
+    CHECK(restoreBtn->isHidden());
+    spin->setReference(std::nullopt);
+    spin->setValue(5);
+    CHECK_FALSE(spin->differsFromReference());
+
+    IconToggle t;
+    QString last;
+    QObject::connect(&t, &IconToggle::currentChanged, [&last](const QString &id) { last = id; });
+    t.addOption(QStringLiteral("un_lado"), QStringLiteral("right"), QStringLiteral("Un lado"));
+    t.addOption(QStringLiteral("dos_lados"), QStringLiteral("expand"), QStringLiteral("Dos lados"));
+    CHECK(t.count() == 2);
+    CHECK(t.current() == "un_lado");
+    t.findChild<QToolButton *>("opcion_dos_lados")->click();
+    CHECK(t.current() == "dos_lados");
+    CHECK(last == "dos_lados");
+    t.setCurrent("un_lado");
+    CHECK(last == "un_lado");
 }
 
 int main(int argc, char **argv)
@@ -1939,7 +2102,7 @@ TEST_CASE("0.9.4: rueda sin clic, deshacer, fiduciales en Operaciones, sondas y 
     CHECK(m->operationCount() == nOps + 1);
     hist->undo();
     CHECK(m->operationCount() == nOps);
-    auto *undoAct = w.findChild<QAction *>(QStringLiteral("deshacer"));
+    auto *undoAct = w.findChild<QAction *>(QStringLiteral("edicion.deshacer"));
     REQUIRE(undoAct);
     CHECK(undoAct->shortcut() == QKeySequence(QKeySequence::Undo));
 
@@ -5055,10 +5218,10 @@ TEST_CASE("0.11.8: medir con la sección equivocada elegida y cambiar de secció
     w.history()->commit();
     REQUIRE(cal->assignLastMeasurement(1));
     w.history()->commit();
-    w.findChild<QAction *>("deshacer")->trigger();
+    w.findChild<QAction *>("edicion.deshacer")->trigger();
     CHECK(m->sectionPlan().sections[0].fit.ok);
     CHECK_FALSE(m->sectionPlan().sections[1].fit.ok);
-    w.findChild<QAction *>("rehacer")->trigger();
+    w.findChild<QAction *>("edicion.rehacer")->trigger();
     REQUIRE(m->sectionPlan().sections[1].fit.ok);
     // La alineación asignada vale: el corte de la sección 2 se carga
     REQUIRE(w.cncPage()->loadSectionJob(1));
@@ -5203,9 +5366,9 @@ TEST_CASE("0.11.8: mapa de alturas: «Desactivar los que no están sobre el G-co
     }
     // Se puede deshacer (Edición → Deshacer) y «Activar todos» también lo revierte
     w.history()->commit();
-    w.findChild<QAction *>("deshacer")->trigger();
+    w.findChild<QAction *>("edicion.deshacer")->trigger();
     CHECK(activeCount() == 551);
-    w.findChild<QAction *>("rehacer")->trigger();
+    w.findChild<QAction *>("edicion.rehacer")->trigger();
     CHECK(cal->previewMask() == mk);
     cal->findChild<QPushButton *>("activarTodos")->click();
     CHECK(activeCount() == 551);
@@ -5499,7 +5662,7 @@ TEST_CASE("0.11.10: «Recargar G-code»: idéntico, un tramo cambiado, una traye
     };
     auto *reload = w.findChild<QPushButton *>("recargarGcode");
     REQUIRE(reload);
-    REQUIRE(w.findChild<QAction *>("recargarGcodeMenu"));
+    REQUIRE(w.findChild<QAction *>("archivos.recargarGcode"));
     // 1) Idéntico: todo igual y lo hecho se conserva
     w.history()->commit();
     REQUIRE(w.reloadGcode(0, path));
@@ -5518,7 +5681,7 @@ TEST_CASE("0.11.10: «Recargar G-code»: idéntico, un tramo cambiado, una traye
     CHECK(m->gcodePrograms()[0].name == "placa_v2.nc");
     // Deshacer: vuelve el programa anterior con sus 6 hechas
     w.history()->commit();
-    w.findChild<QAction *>("deshacer")->trigger();
+    w.findChild<QAction *>("edicion.deshacer")->trigger();
     CHECK(m->gcodePrograms()[0].name == "placa.nc");
     CHECK(doneCount() == 6);
     keepsEverything();
@@ -5858,10 +6021,10 @@ TEST_CASE("0.11.12: colocación por programa en Preparar: mover uno no mueve el 
     CHECK(sawB);
     // Deshacer: b vuelve y lo hecho de b también
     w.history()->commit();
-    w.findChild<QAction *>("deshacer")->trigger();
+    w.findChild<QAction *>("edicion.deshacer")->trigger();
     CHECK(m->programTransform(1).identity());
     CHECK(doneOf(1) == 5);
-    w.findChild<QAction *>("rehacer")->trigger();
+    w.findChild<QAction *>("edicion.rehacer")->trigger();
     CHECK(m->programTransform(1).dx == doctest::Approx(12));
     // «Aplicar a todos»: el desplazamiento se suma a cada uno
     all->setChecked(true);
@@ -5892,7 +6055,7 @@ TEST_CASE("0.11.12: colocación por programa en Preparar: mover uno no mueve el 
         CHECK(m->programTransform(1).dx == doctest::Approx(before1));
         CHECK(panel->placementTarget() == 0);   // queda elegido en la lista
         w.history()->commit();
-        w.findChild<QAction *>("deshacer")->trigger();
+        w.findChild<QAction *>("edicion.deshacer")->trigger();
         CHECK(m->programTransform(0).dx == doctest::Approx(before0));
     }
     // Recargar b conserva su colocación
@@ -6355,7 +6518,7 @@ TEST_CASE("0.12.2: ensayo con la máquina simulada separado de lo real (no se gu
     CHECK_FALSE(m->sectionPlan().sections[0].fit.ok);
     CHECK(m->sectionPlan().fiducialsDrilled);   // de una sección: la marca de taladrados se queda
     w.history()->commit();
-    w.findChild<QAction *>("deshacer")->trigger();
+    w.findChild<QAction *>("edicion.deshacer")->trigger();
     CHECK(m->sectionPlan().sections[0].fitSource == "real");
     REQUIRE(cal->forgetMeasurementsHere(-1));
     CHECK_FALSE(m->sectionPlan().sections[0].fit.ok);

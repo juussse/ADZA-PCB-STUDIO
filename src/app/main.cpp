@@ -57,6 +57,7 @@ int main(int argc, char *argv[])
     QApplication::setOrganizationName(QStringLiteral("Adza"));
     QApplication::setApplicationName(QStringLiteral("Adza PCB Studio"));
     QApplication::setApplicationVersion(QStringLiteral(ADZA_VERSION));
+    adza::app::theme::setAccent(adza::app::theme::savedAccent());
     adza::app::theme::apply(app, adza::app::theme::saved());
 
     QCommandLineParser cli;

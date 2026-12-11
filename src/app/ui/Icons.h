@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Iconos lineales minimalistas, dibujados con QPainter (sin archivos ni
-// módulos extra). Cuadrícula de 24 × 24 y trazo de 1,8, como los diseños.
+// módulos extra). Cuadrícula de 24 × 24 y trazo de 1,8. Los de operación son de dos tonos:
+// gris (texto) y el color de acento del tema.
 //
 // Nombres: play pause stop prev next send chev left right collapse expand
 // plus folder machine board layers move eye file fit hand ruler grid cube rot

@@ -31,6 +31,7 @@
 #include "services/ProjectModel.h"
 #include "services/UndoHistory.h"
 #include "services/UsageLog.h"
+#include "kit/CommandRegistry.h"
 
 #include <QAction>
 #include <QActionGroup>
@@ -63,6 +64,7 @@
 #include <QTimer>
 #include <QStackedWidget>
 #include <QDesktopServices>
+#include <QColorDialog>
 #include <QDateTime>
 #include <QDir>
 #include <QJsonArray>
@@ -153,6 +155,7 @@ MainWindow::MainWindow(QWidget *parent)
 {
     installWheelGuard();   // la rueda no cambia valores sin hacer clic antes
     history_ = new UndoHistory(model_, this);
+    commands_ = new CommandRegistry(this);
     setWindowTitle(QStringLiteral("Adza PCB Studio"));
     setAcceptDrops(true);
     resize(1400, 880);
@@ -748,9 +751,12 @@ QWidget *MainWindow::buildViewerPane()
         viewGrp->addAction(a);
     }
     actViewTop_->setChecked(true);
-    actViewTop_->setShortcut(QKeySequence(Qt::ALT | Qt::Key_1));
-    actViewBottom_->setShortcut(QKeySequence(Qt::ALT | Qt::Key_2));
-    actView3D_->setShortcut(QKeySequence(Qt::ALT | Qt::Key_3));
+    commands_->adopt(actViewTop_, {QStringLiteral("vista.superior"), QStringLiteral("Superior"), QString(),
+                                   QKeySequence(Qt::ALT | Qt::Key_1), QStringLiteral("global"), QStringLiteral("VISTA")});
+    commands_->adopt(actViewBottom_, {QStringLiteral("vista.inferior"), QStringLiteral("Inferior (espejada)"), QString(),
+                                      QKeySequence(Qt::ALT | Qt::Key_2), QStringLiteral("global"), QStringLiteral("VISTA")});
+    commands_->adopt(actView3D_, {QStringLiteral("vista.3d"), QStringLiteral("3D"), QStringLiteral("cube"),
+                                  QKeySequence(Qt::ALT | Qt::Key_3), QStringLiteral("global"), QStringLiteral("VISTA")});
     connect(actViewTop_, &QAction::triggered, this, [this] { setView(View::Top); });
     connect(actViewBottom_, &QAction::triggered, this, [this] { setView(View::Bottom); });
     connect(actView3D_, &QAction::triggered, this, [this] { setView(View::ThreeD); });
@@ -789,11 +795,14 @@ QWidget *MainWindow::buildViewerPane()
         return a;
     };
     auto *actFit = tool(QStringLiteral("fit"), QStringLiteral("Ajustar a la vista (F)"), false);
-    actFit->setShortcut(QKeySequence(Qt::Key_F));
+    commands_->adopt(actFit, {QStringLiteral("vista.ajustar"), QStringLiteral("Ajustar a la vista"), QStringLiteral("fit"),
+                              QKeySequence(Qt::Key_F), QStringLiteral("global"), QStringLiteral("VISTA")});
     auto *grp = new QActionGroup(this);
     auto *actPan = tool(QStringLiteral("hand"), QStringLiteral("Desplazar: arrastrar con el botón izquierdo o central; rueda para zoom"), true);
     auto *actMeasure = tool(QStringLiteral("ruler"), QStringLiteral("Medir (M): clic en el inicio y en el final; Esc para borrar"), true);
-    actMeasure->setShortcut(QKeySequence(Qt::Key_M));
+    commands_->adopt(actMeasure, {QStringLiteral("vista.medir"), QStringLiteral("Medir"), QStringLiteral("ruler"),
+                                  QKeySequence(Qt::Key_M), QStringLiteral("preparar"), QStringLiteral("INSPECCIONAR"),
+                                  QStringLiteral("Clic en el inicio y en el final; Esc para borrar"), true});
     grp->addAction(actPan);
     grp->addAction(actMeasure);
     actPan->setChecked(true);
@@ -972,32 +981,145 @@ CalibrationPage *MainWindow::calibrationPage() const
     return cncPage_ ? cncPage_->calibration() : nullptr;
 }
 
+void MainWindow::registerCommands()
+{
+    using K = QKeySequence;
+    auto *c = commands_;
+    const QString g = QStringLiteral("global");
+    // Proyecto y archivos
+    c->add({QStringLiteral("proyecto.nuevo"), QStringLiteral("Nuevo proyecto"), QStringLiteral("plus"), K(K::New), g, QStringLiteral("PROYECTO")},
+           [this] { newProject(); });
+    c->add({QStringLiteral("proyecto.abrir"), QStringLiteral("Abrir proyecto"), QStringLiteral("folder"), K(K::Open), g, QStringLiteral("PROYECTO")},
+           [this] { chooseOpenProject(); });
+    c->add({QStringLiteral("proyecto.guardar"), QStringLiteral("Guardar proyecto"), QString(), K(K::Save), g, QStringLiteral("PROYECTO")},
+           [this] { save(); });
+    c->add({QStringLiteral("proyecto.guardarComo"), QStringLiteral("Guardar proyecto como"), QString(), K(K::SaveAs), g, QStringLiteral("PROYECTO")},
+           [this] { saveAs(); });
+    actImport_ = c->add({QStringLiteral("archivos.importar"), QStringLiteral("Importar archivos de fabricación"), QStringLiteral("load"),
+                         K(Qt::CTRL | Qt::Key_I), QStringLiteral("preparar"), QStringLiteral("ARCHIVOS")},
+                        [this] { chooseFiles(); });
+    actImportZip_ = c->add({QStringLiteral("archivos.importarZip"), QStringLiteral("Importar ZIP"), QString(), K(),
+                            QStringLiteral("preparar"), QStringLiteral("ARCHIVOS")},
+                           [this] { chooseZip(); });
+    c->add({QStringLiteral("archivos.recargarGcode"), QStringLiteral("Recargar G-code"), QStringLiteral("refresh"), K(Qt::CTRL | Qt::Key_R),
+            QStringLiteral("preparar"), QStringLiteral("ARCHIVOS")},
+           [this] { reloadGcodeInteractive(); });
+    c->add({QStringLiteral("archivos.quitarCapas"), QStringLiteral("Quitar todas las capas"), QStringLiteral("trash"), K(),
+            QStringLiteral("preparar"), QStringLiteral("ARCHIVOS")},
+           [this] { model_->clear(); });
+    c->add({QStringLiteral("aplicacion.salir"), QStringLiteral("Salir"), QString(), K(K::Quit), g, QStringLiteral("PROYECTO")},
+           [this] { close(); });
+    // Edición (Ctrl+Z en un campo de texto con el foco deshace lo escrito en ese campo: Qt le da prioridad)
+    actUndo_ = c->add({QStringLiteral("edicion.deshacer"), QStringLiteral("Deshacer"), QStringLiteral("prev"), K(K::Undo), g, QStringLiteral("EDICION")},
+                      [this] { history_->undo(); });
+    actRedo_ = c->add({QStringLiteral("edicion.rehacer"), QStringLiteral("Rehacer"), QStringLiteral("next"), K(Qt::CTRL | Qt::Key_Y), g,
+                       QStringLiteral("EDICION")},
+                      [this] { history_->redo(); });
+    if (c->shortcut(QStringLiteral("edicion.rehacer")) == K(Qt::CTRL | Qt::Key_Y))
+        actRedo_->setShortcuts({K(Qt::CTRL | Qt::Key_Y), K(Qt::CTRL | Qt::SHIFT | Qt::Key_Z)});
+    // Vista
+    c->add({QStringLiteral("vista.acercar"), QStringLiteral("Acercar"), QString(), K(K::ZoomIn), g, QStringLiteral("VISTA")},
+           [this] { viewer_->zoomBy(1.25); });
+    c->add({QStringLiteral("vista.alejar"), QStringLiteral("Alejar"), QString(), K(K::ZoomOut), g, QStringLiteral("VISTA")},
+           [this] { viewer_->zoomBy(1 / 1.25); });
+    // Pestañas
+    static const char *tabIds[] = {"preparar", "operaciones", "simular", "dispositivo"};
+    for (int i = 0; i < tabButtons_.size() && i < 4; ++i)
+        c->add({QStringLiteral("pestana.") + QLatin1String(tabIds[i]), tabButtons_[i]->text(), QString(),
+                K(Qt::CTRL | static_cast<Qt::Key>(Qt::Key_1 + i)), g, QStringLiteral("PESTANAS")},
+               [this, i] { showTab(static_cast<Tab>(i)); });
+    // Operaciones: crear (una letra; en un campo de texto la letra se escribe, no lanza el comando)
+    using T = cam::OperationType;
+    struct Op { const char *id; const char *name; const char *icon; int key; T type; };
+    const Op ops[] = {
+        {"aislamiento", "Aislamiento", "iso", Qt::Key_A, T::Isolation},
+        {"vaciado", "Vaciado", "clear", Qt::Key_V, T::Clearing},
+        {"perforacion", "Perforación", "drill", Qt::Key_P, T::Drilling},
+        {"contorno", "Contorno", "contour", Qt::Key_C, T::Contour},
+        {"corteArea", "Corte del área de trabajo", "board", Qt::Key_X, T::WorkAreaCut},
+        {"laser", "Exposición láser", "laser", Qt::Key_L, T::LaserExpose},
+        {"fiduciales", "Agujeros fiduciales", "fiducial", 0, T::Fiducials},
+        {"referenciaLaser", "Agujero de referencia del láser", "target", 0, T::LaserRefHole},
+    };
+    for (const Op &o : ops) {
+        const T type = o.type;
+        c->add({QStringLiteral("operacion.") + QLatin1String(o.id), QString::fromUtf8(o.name), QLatin1String(o.icon),
+                o.key ? K(o.key) : K(), QStringLiteral("operaciones"), QStringLiteral("CREAR")},
+               [this, type] {
+                   if (model_->isStandardMode())
+                       return;
+                   showTab(TabOperations);
+                   opsPage_->addOperation(type);
+               });
+    }
+    c->add({QStringLiteral("operacion.pausa"), QStringLiteral("Pausa"), QStringLiteral("pause"), K(Qt::Key_U), QStringLiteral("operaciones"),
+            QStringLiteral("CREAR")},
+           [this] {
+               if (model_->isStandardMode())
+                   return;
+               showTab(TabOperations);
+               opsPage_->addPause();
+           });
+    c->add({QStringLiteral("operaciones.generar"), QStringLiteral("Generar trayectorias"), QStringLiteral("play"), K(Qt::CTRL | Qt::Key_G),
+            QStringLiteral("operaciones"), QStringLiteral("GENERAR"), QStringLiteral("Genera todas las operaciones activas de la secuencia")},
+           [this] {
+               if (!model_->isStandardMode())
+                   opsPage_->generateAll();
+           });
+    c->add({QStringLiteral("operaciones.exportar"), QStringLiteral("Exportar G-code"), QStringLiteral("export"), K(Qt::CTRL | Qt::Key_E),
+            QStringLiteral("operaciones"), QStringLiteral("EXPORTAR")},
+           [this] {
+               if (!model_->isStandardMode())
+                   opsPage_->exportGcode();
+           });
+    c->add({QStringLiteral("operaciones.simular"), QStringLiteral("Simular"), QStringLiteral("play"), K(Qt::Key_F5),
+            QStringLiteral("simular"), QStringLiteral("REPRODUCIR")},
+           [this] {
+               if (model_->isStandardMode())
+                   refreshStandardJob();
+               else
+                   opsPage_->simulate();
+               showTab(TabSimulation);
+           });
+    c->add({QStringLiteral("dispositivo.enviar"), QStringLiteral("Enviar a la CNC"), QStringLiteral("send"), K(Qt::CTRL | Qt::Key_Return),
+            QStringLiteral("dispositivo"), QStringLiteral("TRABAJO")},
+           [this] { openSendDialog(); });
+    // Herramientas, máquina y ayuda
+    c->add({QStringLiteral("herramientas.biblioteca"), QStringLiteral("Biblioteca de herramientas"), QStringLiteral("tool"), K(Qt::Key_T),
+            QStringLiteral("operaciones"), QStringLiteral("HERRAMIENTAS")},
+           [this] { openToolLibrary(); });
+    c->add({QStringLiteral("maquina.perfiles"), QStringLiteral("Perfiles de máquina"), QStringLiteral("machine"), K(),
+            QStringLiteral("preparar"), QStringLiteral("PLACA")},
+           [this] { openMachineDialog(); });
+    c->add({QStringLiteral("maquina.teclasMovimiento"), QStringLiteral("Teclas de movimiento"), QString(), K(),
+            QStringLiteral("dispositivo"), QStringLiteral("MOVER")},
+           [this] {
+               showTab(TabCnc);
+               cncPage_->openJogKeysDialog();
+           });
+    c->add({QStringLiteral("ayuda.exportarReporteUso"), QStringLiteral("Exportar reporte de uso"), QStringLiteral("export"), K(), g,
+            QStringLiteral("AYUDA")},
+           [this] { exportUsageReport(); });
+}
+
 void MainWindow::buildMenus()
 {
+    registerCommands();
+    auto *c = commands_;
     auto *mFile = menuBar()->addMenu(QStringLiteral("&Archivo"));
-    mFile->addAction(QStringLiteral("Nuevo proyecto"), QKeySequence::New, this, &MainWindow::newProject);
-    mFile->addAction(QStringLiteral("Abrir proyecto…"), QKeySequence::Open, this, &MainWindow::chooseOpenProject);
-    mFile->addAction(QStringLiteral("Guardar proyecto"), QKeySequence::Save, this, &MainWindow::save);
-    mFile->addAction(QStringLiteral("Guardar proyecto como…"), QKeySequence::SaveAs, this, &MainWindow::saveAs);
+    for (const char *id : {"proyecto.nuevo", "proyecto.abrir", "proyecto.guardar", "proyecto.guardarComo"})
+        mFile->addAction(c->action(QLatin1String(id)));
     mFile->addSeparator();
-    actImport_ = mFile->addAction(QStringLiteral("Importar archivos de fabricación…"), QKeySequence(Qt::CTRL | Qt::Key_I), this, &MainWindow::chooseFiles);
-    actImportZip_ = mFile->addAction(QStringLiteral("Importar ZIP…"), this, &MainWindow::chooseZip);
-    mFile->addAction(QStringLiteral("Recargar G-code…"), this, [this] { reloadGcodeInteractive(); })
-        ->setObjectName(QStringLiteral("recargarGcodeMenu"));
+    for (const char *id : {"archivos.importar", "archivos.importarZip", "archivos.recargarGcode"})
+        mFile->addAction(c->action(QLatin1String(id)));
     mFile->addSeparator();
-    mFile->addAction(QStringLiteral("Quitar todas las capas"), this, [this] { model_->clear(); });
+    mFile->addAction(c->action(QStringLiteral("archivos.quitarCapas")));
     mFile->addSeparator();
-    mFile->addAction(QStringLiteral("Salir"), QKeySequence::Quit, this, &QWidget::close);
+    mFile->addAction(c->action(QStringLiteral("aplicacion.salir")));
 
-    // Edición: deshacer / rehacer cambios del proyecto. En un campo de texto con el foco,
-    // Ctrl+Z deshace lo escrito en ese campo (Qt le da prioridad).
     auto *mEdit = menuBar()->addMenu(QStringLiteral("&Edición"));
-    actUndo_ = mEdit->addAction(icons::icon(QStringLiteral("prev")), QStringLiteral("Deshacer"), QKeySequence::Undo, history_,
-                                &UndoHistory::undo);
-    actUndo_->setObjectName(QStringLiteral("deshacer"));
-    actRedo_ = mEdit->addAction(icons::icon(QStringLiteral("next")), QStringLiteral("Rehacer"), history_, &UndoHistory::redo);
-    actRedo_->setShortcuts({QKeySequence(Qt::CTRL | Qt::Key_Y), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z)});
-    actRedo_->setObjectName(QStringLiteral("rehacer"));
+    mEdit->addAction(actUndo_);
+    mEdit->addAction(actRedo_);
     auto updateUndo = [this] {
         actUndo_->setEnabled(history_->canUndo());
         actRedo_->setEnabled(history_->canRedo());
@@ -1009,9 +1131,9 @@ void MainWindow::buildMenus()
     updateUndo();
 
     auto *mView = menuBar()->addMenu(QStringLiteral("&Ver"));
-    mView->addAction(QStringLiteral("Ajustar a la vista"), viewer_, &PcbViewer::fitToContent);
-    mView->addAction(QStringLiteral("Acercar"), QKeySequence::ZoomIn, this, [this] { viewer_->zoomBy(1.25); });
-    mView->addAction(QStringLiteral("Alejar"), QKeySequence::ZoomOut, this, [this] { viewer_->zoomBy(1 / 1.25); });
+    mView->addAction(c->action(QStringLiteral("vista.ajustar")));
+    mView->addAction(c->action(QStringLiteral("vista.acercar")));
+    mView->addAction(c->action(QStringLiteral("vista.alejar")));
     mView->addSeparator();
     auto *actMessages = messagesDock_->toggleViewAction();
     actMessages->setText(QStringLiteral("Historial de mensajes"));
@@ -1022,6 +1144,26 @@ void MainWindow::buildMenus()
     actDark_->setCheckable(true);
     actDark_->setChecked(theme::current() == theme::Mode::Dark);
     connect(actDark_, &QAction::toggled, this, &MainWindow::setThemeMode);
+    // Color complementario (acento): propuestos o uno a elección
+    auto *mAccent = mView->addMenu(QStringLiteral("Color de acento"));
+    mAccent->setObjectName(QStringLiteral("menuAcento"));
+    auto *accentGroup = new QActionGroup(mAccent);
+    for (const auto &[name, color] : theme::accentPresets()) {
+        QPixmap sw(14, 14);
+        sw.fill(color);
+        auto *a = mAccent->addAction(QIcon(sw), name);
+        a->setCheckable(true);
+        a->setChecked(theme::accentBase() == color);
+        a->setData(color);
+        accentGroup->addAction(a);
+        connect(a, &QAction::triggered, this, [this, color] { setAccentColor(color); });
+    }
+    mAccent->addSeparator();
+    mAccent->addAction(QStringLiteral("Otro color…"), this, [this] {
+        const QColor c = QColorDialog::getColor(theme::accentBase(), this, QStringLiteral("Color de acento"));
+        if (c.isValid())
+            setAccentColor(c);
+    });
     auto *actExpert = mView->addAction(QStringLiteral("Modo experto"));
     actExpert->setCheckable(true);
     connect(actExpert, &QAction::toggled, this, &MainWindow::setExpertMode);
@@ -1030,19 +1172,15 @@ void MainWindow::buildMenus()
             actExpert->setChecked(on);
     });
     mView->addSeparator();
-    for (int i = 0; i < tabButtons_.size(); ++i)
-        mView->addAction(tabButtons_[i]->text(), QKeySequence(Qt::CTRL | static_cast<Qt::Key>(Qt::Key_1 + i)), this,
-                         [this, i] { showTab(static_cast<Tab>(i)); });
+    for (const QString &id : c->ids(QStringLiteral("global"), QStringLiteral("PESTANAS")))
+        mView->addAction(c->action(id));
 
     auto *mTools = menuBar()->addMenu(QStringLiteral("&Herramientas"));
-    mTools->addAction(QStringLiteral("Biblioteca de herramientas…"), this, &MainWindow::openToolLibrary);
+    mTools->addAction(c->action(QStringLiteral("herramientas.biblioteca")));
 
     auto *mMachine = menuBar()->addMenu(QStringLiteral("&Máquina"));
-    mMachine->addAction(QStringLiteral("Perfiles de máquina…"), this, &MainWindow::openMachineDialog);
-    mMachine->addAction(QStringLiteral("Teclas de movimiento…"), this, [this] {
-        showTab(TabCnc);
-        cncPage_->openJogKeysDialog();
-    });
+    mMachine->addAction(c->action(QStringLiteral("maquina.perfiles")));
+    mMachine->addAction(c->action(QStringLiteral("maquina.teclasMovimiento")));
     mMachine->addAction(QStringLiteral("Ubicación de los perfiles"), this, [this] {
         QMessageBox::information(this, QStringLiteral("Perfiles de máquina"),
                                  QStringLiteral("Los perfiles se guardan como JSON en:\n%1").arg(store_->directory()));
@@ -1069,8 +1207,7 @@ void MainWindow::buildMenus()
             log.stop();
         }
     });
-    mUsage->addAction(QStringLiteral("Exportar reporte…"), this, &MainWindow::exportUsageReport)
-        ->setObjectName(QStringLiteral("exportarReporteUso"));
+    mUsage->addAction(c->action(QStringLiteral("ayuda.exportarReporteUso")));
     mUsage->addAction(QStringLiteral("Abrir carpeta de registros"), this, [] {
         const QString dir = UsageLog::instance().isActive() ? UsageLog::instance().directory() : UsageLog::defaultDirectory();
         QDir().mkpath(dir);
@@ -1713,6 +1850,20 @@ void MainWindow::setThemeMode(bool dark)
     theme::save(m);
     if (actDark_)
         actDark_->setChecked(dark);
+    for (QWidget *w : findChildren<QWidget *>())
+        w->update();
+}
+
+void MainWindow::setAccentColor(const QColor &c)
+{
+    usage(QStringLiteral("operacion"), {{QStringLiteral("nombre"), QStringLiteral("color_acento")}, {QStringLiteral("color"), c.name()}});
+    theme::setAccent(c);
+    theme::saveAccent(c);
+    theme::apply(*qApp, theme::current());
+    if (auto *menu = findChild<QMenu *>(QStringLiteral("menuAcento")))
+        for (QAction *a : menu->actions())
+            if (a->isCheckable())
+                a->setChecked(a->data().value<QColor>() == theme::accentBase());
     for (QWidget *w : findChildren<QWidget *>())
         w->update();
 }

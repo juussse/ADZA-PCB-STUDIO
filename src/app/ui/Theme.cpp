@@ -19,75 +19,115 @@ struct Colors {
     QString primary, primaryHover, primaryText, selLight, sel, alt, track, viewport, accent;
 };
 
+// Estilo «grafito y cobre» (v0.13): grafito cálido con el cobre de la placa como acento.
+// Oscuro por defecto; el claro es la misma idea de día.
 Colors light()
 {
     Colors c;
-    c.top = "#0F1B33";
-    c.topHover = "#1C2E52";
+    c.top = "#2A2B2F";
+    c.topHover = "#3A3C41";
     c.topText = "#FFFFFF";
-    c.topMuted = "#A9B6CC";
-    c.topButton = "#1C2E52";
-    c.topBorder = "#2E436B";
-    c.tabLine = "#7FA6E6";
-    c.ground = "#EEF2F7";
+    c.topMuted = "#B5B8BD";
+    c.topButton = "#35373C";
+    c.topBorder = "#4A4D53";
+    c.tabLine = "#D98A4A";
+    c.ground = "#ECEBE9";
     c.panel = "#FFFFFF";
-    c.header = "#F4F6FA";
-    c.input = "#F8FAFC";
-    c.border = "#D5DCE7";
-    c.border2 = "#C3CDDC";
-    c.text = "#14203A";
-    c.muted = "#56637A";
-    c.disabled = "#9AA5B8";
-    c.disabledBg = "#F1F3F7";
-    c.primary = "#1F3864";
-    c.primaryHover = "#2A4A80";
-    c.primaryText = "#1F3864";
-    c.selLight = "#E1E9F6";
-    c.sel = "#3A64A8";
-    c.alt = "#F7F9FC";
-    c.track = "#DFE5EF";
-    c.accent = "#1F6FD1";
-    c.viewport = "#0E1A2F";
+    c.header = "#F4F3F1";
+    c.input = "#FAFAF9";
+    c.border = "#DCD9D5";
+    c.border2 = "#C9C5C0";
+    c.text = "#222326";
+    c.muted = "#6B6E73";
+    c.disabled = "#A5A7AB";
+    c.disabledBg = "#F0EFED";
+    c.primary = "#B86D36";
+    c.primaryHover = "#C97A40";
+    c.primaryText = "#9A5A2B";
+    c.selLight = "#F6E6D8";
+    c.sel = "#C97A40";
+    c.alt = "#F7F6F4";
+    c.track = "#E3E0DC";
+    c.accent = "#B86D36";
+    c.viewport = "#222326";
     return c;
 }
 
 Colors dark()
 {
     Colors c;
-    c.top = "#070E1B";
-    c.topHover = "#14233F";
+    c.top = "#1B1C1F";
+    c.topHover = "#303338";
     c.topText = "#FFFFFF";
-    c.topMuted = "#8D9BB4";
-    c.topButton = "#14233F";
-    c.topBorder = "#25395E";
-    c.tabLine = "#7FA6E6";
-    c.ground = "#0B1424";
-    c.panel = "#121F36";
-    c.header = "#172742";
-    c.input = "#0D182B";
-    c.border = "#22355A";
-    c.border2 = "#2D4470";
-    c.text = "#E2E8F2";
-    c.muted = "#93A1B8";
-    c.disabled = "#5D6C86";
-    c.disabledBg = "#101B2F";
-    c.primary = "#3A64A8";
-    c.primaryHover = "#4A78C2";
-    c.primaryText = "#A9C4F0";
-    c.selLight = "#1E3358";
-    c.sel = "#3A64A8";
-    c.alt = "#14223B";
-    c.track = "#22355A";
-    c.accent = "#7FA6E6";
-    c.viewport = "#09111F";
+    c.topMuted = "#9DA1A7";
+    c.topButton = "#2E3035";
+    c.topBorder = "#484B51";
+    c.tabLine = "#D98A4A";
+    c.ground = "#222326";
+    c.panel = "#2C2E33";
+    c.header = "#25272B";
+    c.input = "#1B1C1F";
+    c.border = "#36393E";
+    c.border2 = "#484B51";
+    c.text = "#D4D6D9";
+    c.muted = "#868A90";
+    c.disabled = "#5E6168";
+    c.disabledBg = "#26282C";
+    c.primary = "#B86D36";
+    c.primaryHover = "#C97A40";
+    c.primaryText = "#EAA36B";
+    c.selLight = "#3D2D20";
+    c.sel = "#D98A4A";
+    c.alt = "#303237";
+    c.track = "#3A3D42";
+    c.accent = "#EAA36B";
+    c.viewport = "#1F2023";
     return c;
 }
 
-Mode g_mode = Mode::Light;
+Mode g_mode = Mode::Dark;
+QColor g_accent;   ///< color complementario elegido (inválido = el cobre de fábrica)
+
+QString hex(const QColor &c) { return c.name(QColor::HexRgb).toUpper(); }
+QColor mix(const QColor &a, const QColor &b, double t)
+{
+    return QColor::fromRgbF(a.redF() + (b.redF() - a.redF()) * t, a.greenF() + (b.greenF() - a.greenF()) * t,
+                            a.blueF() + (b.blueF() - a.blueF()) * t);
+}
+
+/// Los tonos del acento (botones principales, selección, pestaña activa…) salen de un solo color.
+void applyAccent(Colors &c, const QColor &a, bool darkMode)
+{
+    c.tabLine = hex(a);
+    c.sel = hex(a);
+    c.primary = hex(a.darker(118));
+    c.primaryHover = hex(a.darker(106));
+    if (darkMode) {
+        c.primaryText = hex(mix(a, Qt::white, 0.3));
+        c.accent = hex(mix(a, Qt::white, 0.3));
+        c.selLight = hex(mix(QColor(c.panel), a, 0.22));
+    } else {
+        c.primaryText = hex(a.darker(135));
+        c.accent = hex(a.darker(118));
+        c.selLight = hex(mix(QColor(c.panel), a, 0.18));
+    }
+}
 
 const Colors &colors()
 {
-    static const Colors l = light(), d = dark();
+    static Colors l, d;
+    static QColor builtFor;
+    static bool built = false;
+    if (!built || builtFor != g_accent) {
+        l = light();
+        d = dark();
+        if (g_accent.isValid()) {
+            applyAccent(l, g_accent, false);
+            applyAccent(d, g_accent, true);
+        }
+        builtFor = g_accent;
+        built = true;
+    }
     return g_mode == Mode::Dark ? d : l;
 }
 
@@ -129,22 +169,22 @@ QPushButton[rol="primario"]:disabled { background: @disabled; border-color: @dis
 QPushButton[rol="peligro"] { color: #C0392B; border-color: #E2B4B0; }
 QPushButton[rol="peligro"]:disabled { color: @disabled; border-color: @border; }
 
-QGroupBox { background: @panel; border: 1px solid @border; border-radius: 8px; margin-top: 22px;
+QGroupBox { background: @panel; border: 1px solid @border; border-radius: 4px; margin-top: 22px;
     padding: 12px 10px 10px 10px; font-weight: 600; color: @text; }
 QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left; left: 4px; top: 2px; padding: 0 4px;
     color: @muted; }
 QGroupBox QLabel, QGroupBox QCheckBox, QGroupBox QRadioButton { font-weight: normal; }
-QFrame#tarjeta { background: @panel; border: 1px solid @border; border-radius: 10px; }
+QFrame#tarjeta { background: @panel; border: 1px solid @border; border-radius: 5px; }
 QLabel#tituloTarjeta { color: @muted; font-weight: 700; font-size: 8pt; letter-spacing: 1px; }
-QFrame#tarjetaEje { background: @track; border: none; border-radius: 8px; }
+QFrame#tarjetaEje { background: @track; border: none; border-radius: 4px; }
 QFrame#pieDialogo { background: @header; border: none; border-top: 1px solid @border; }
 QLabel#textoSecundario { color: @muted; }
-QFrame#ventanaFlotante { background: @panel; border: 1px solid @border2; border-radius: 12px; }
+QFrame#ventanaFlotante { background: @panel; border: 1px solid @border2; border-radius: 6px; }
 QWidget#cabeceraFlotante { background: @header; border: none; border-bottom: 1px solid @border;
-    border-top-left-radius: 12px; border-top-right-radius: 12px; }
+    border-top-left-radius: 6px; border-top-right-radius: 6px; }
 QLabel#tituloFlotante { font-weight: 700; }
 QFrame#ventanaFlotante QScrollArea > QWidget > QWidget { background: @panel; }
-QWidget#rielLateral { background: #16274A; }
+QWidget#rielLateral { background: @top; }
 QToolButton[riel="true"] { color: @topMuted; border: none; border-radius: 0; padding: 7px 2px; font-size: 8pt;
     font-weight: 600; min-width: 62px; }
 QToolButton[riel="true"]:hover { background: @topHover; color: @topText; }
@@ -155,33 +195,39 @@ QToolButton::menu-indicator { image: none; width: 0; }
 QToolButton#cabeceraSeccion, QToolButton#cabeceraSeccion:checked, QToolButton#cabeceraSeccion:hover {
     background: transparent; color: @text; font-weight: 700; border: none; border-bottom: 1px solid @border;
     border-radius: 0; padding: 7px 2px; text-align: left; }
-QWidget#cuerpoFlotante { background: @panel; border-bottom-left-radius: 12px; border-bottom-right-radius: 12px; }
+QWidget#cuerpoFlotante { background: @panel; border-bottom-left-radius: 6px; border-bottom-right-radius: 6px; }
 QWidget#columnaMaquinas { background: @panel; border-right: 1px solid @border; }
-QFrame#tarjetaMaquina { background: @ground; border: 1px solid @border; border-radius: 10px; }
+QFrame#tarjetaMaquina { background: @ground; border: 1px solid @border; border-radius: 5px; }
 QFrame#tarjetaMaquina[activa="true"] { border: 2px solid @sel; }
-QPlainTextEdit#consola { background: #0B1424; color: #CFE3FF; border: 1px solid #1C2E4F; border-radius: 8px;
-    selection-background-color: #3A64A8; }
-QLineEdit#ordenConsola { background: #0B1424; color: #E6EEF9; border: 1px solid #1C2E4F; border-radius: 6px;
+QPlainTextEdit#consola { background: #141517; color: #E6E1D8; border: 1px solid #2C2E33; border-radius: 4px;
+    selection-background-color: #B86D36; }
+QLineEdit#ordenConsola { background: #141517; color: #EDE8E0; border: 1px solid #2C2E33; border-radius: 6px;
     padding: 5px 8px; }
 QPushButton[jog="true"], QToolButton[jog="true"] { background: @panel; color: @accent; border: 1px solid @border2;
-    border-radius: 8px; font-size: 9pt; font-weight: 700; padding: 3px; }
+    border-radius: 4px; font-size: 9pt; font-weight: 700; padding: 3px; }
 QToolButton[jog="true"] { font-size: 7pt; font-weight: 600; padding: 1px 3px; }
 QPushButton[jog="true"]:hover, QToolButton[jog="true"]:hover { background: @selLight; border-color: @accent; }
 QPushButton[jog="true"]:pressed, QToolButton[jog="true"]:pressed { background: @track; }
-QFrame#pildoraVisor { background: @panel; border: 1px solid @border; border-radius: 10px; }
+QFrame#pildoraVisor { background: @panel; border: 1px solid @border; border-radius: 5px; }
 QFrame#notificacion { background: @panel; border: 1px solid @border2; border-radius: 5px; }
 QFrame#notificacion QLabel#tituloNotificacion { font-weight: 700; font-size: 8.5pt; }
 QFrame#notificacion QLabel#lineaNotificacion { color: @muted; font-size: 8pt; }
 QFrame#notificacion QLabel#detalleNotificacion { font-size: 8pt; }
 QToolButton#botonNotificaciones { border: none; padding: 0 6px; font-size: 8.5pt; }
 QToolButton#botonNotificaciones:hover { background: @selLight; border-radius: 0; }
-QDoubleSpinBox[valorDistinto="true"] { color: #D9901A; font-weight: 700; }
+QDoubleSpinBox[valorDistinto="true"] { color: @accent; font-weight: 700; }
+QLabel#etiquetaCampo { color: @muted; }
+QFrame#separadorCampos { background: @border; border: none; }
+QToolButton#botonMas { color: @muted; border: none; padding: 2px 0; font-weight: 600; }
+QToolButton#botonMas:hover { color: @text; background: transparent; }
+QToolButton[conmutadorIcono="true"] { border: 1px solid @border2; border-radius: 3px; padding: 3px; background: @input; }
+QToolButton[conmutadorIcono="true"]:checked { border-color: @sel; background: @selLight; }
 QPushButton[compacto="true"] { padding: 3px 8px; font-size: 8.5pt; min-height: 0; }
 QWidget#panelOperacion { background: @panel; border-left: 1px solid @border; }
 QLabel#valorGrande { font-size: 13pt; font-weight: 600; }
 QLabel#etiquetaEstado { border-radius: 9px; padding: 2px 10px; font-weight: 700; }
 
-QTabWidget::pane { border: 1px solid @border; border-radius: 8px; background: @panel; top: -1px; }
+QTabWidget::pane { border: 1px solid @border; border-radius: 4px; background: @panel; top: -1px; }
 QTabBar { qproperty-drawBase: 0; }
 QTabBar::tab { background: transparent; padding: 7px 14px; color: @muted; border: none;
     border-bottom: 2px solid transparent; font-weight: 600; }
@@ -233,7 +279,7 @@ QRadioButton::indicator:checked { background: @sel; border: 3px solid @input; ou
 QToolTip { background: @panel; color: @text; border: 1px solid @border; padding: 4px; }
 QSlider::groove:horizontal { height: 6px; background: @track; border-radius: 3px; }
 QSlider::sub-page:horizontal { background: @primary; border-radius: 3px; }
-QSlider::handle:horizontal { background: @panel; border: 2px solid @primary; width: 14px; margin: -6px 0; border-radius: 8px; }
+QSlider::handle:horizontal { background: @panel; border: 2px solid @primary; width: 14px; margin: -6px 0; border-radius: 4px; }
 )");
     const std::pair<const char *, const QString *> keys[] = {
         {"@topHover", &c.topHover},   {"@topText", &c.topText},     {"@topMuted", &c.topMuted},
@@ -252,6 +298,34 @@ QSlider::handle:horizontal { background: @panel; border: 2px solid @primary; wid
 }
 
 } // namespace
+
+QColor defaultAccent() { return QColor(0xD9, 0x8A, 0x4A); }
+
+QColor accentBase() { return g_accent.isValid() ? g_accent : defaultAccent(); }
+
+void setAccent(const QColor &c)
+{
+    g_accent = (c.isValid() && c != defaultAccent()) ? c : QColor();
+}
+
+QColor savedAccent()
+{
+    const QColor c(QSettings().value(QStringLiteral("interfaz/acento")).toString());
+    return c.isValid() ? c : defaultAccent();
+}
+
+void saveAccent(const QColor &c)
+{
+    QSettings().setValue(QStringLiteral("interfaz/acento"), c.name(QColor::HexRgb));
+}
+
+QList<QPair<QString, QColor>> accentPresets()
+{
+    return {{QStringLiteral("Cobre"), defaultAccent()},         {QStringLiteral("Ámbar"), QColor(0xE0, 0xA8, 0x30)},
+            {QStringLiteral("Verde"), QColor(0x3F, 0xB2, 0x7F)},  {QStringLiteral("Cian"), QColor(0x29, 0xB6, 0xD8)},
+            {QStringLiteral("Azul"), QColor(0x4A, 0x8F, 0xE7)},   {QStringLiteral("Violeta"), QColor(0x8E, 0x7C, 0xF0)},
+            {QStringLiteral("Rojo"), QColor(0xE0, 0x5A, 0x4F)}};
+}
 
 void apply(QApplication &app, Mode m)
 {
@@ -292,7 +366,7 @@ Mode current()
 
 Mode saved()
 {
-    return QSettings().value(QStringLiteral("interfaz/tema")).toString() == QLatin1String("oscuro") ? Mode::Dark : Mode::Light;
+    return QSettings().value(QStringLiteral("interfaz/tema"), QStringLiteral("oscuro")).toString() == QLatin1String("claro") ? Mode::Light : Mode::Dark;
 }
 
 void save(Mode m)

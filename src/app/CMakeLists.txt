@@ -65,6 +65,8 @@ add_library(adza_app_ui STATIC
     ui/FiducialEditor.h        ui/FiducialEditor.cpp
     ui/Notifications.h         ui/Notifications.cpp
     ui/UsageMonitor.h          ui/UsageMonitor.cpp
+    ui/kit/CommandRegistry.h   ui/kit/CommandRegistry.cpp
+    ui/kit/Fields.h            ui/kit/Fields.cpp
 )
 target_link_libraries(adza_app_ui PUBLIC adza_app_services Qt6::Widgets Qt6::Concurrent)
 target_compile_definitions(adza_app_ui PRIVATE ADZA_VERSION="${PROJECT_VERSION}")

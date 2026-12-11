@@ -14,6 +14,7 @@
 #include <memory>
 
 class QAction;
+class QColor;
 class QDockWidget;
 class QComboBox;
 class QLabel;
@@ -29,6 +30,7 @@ class QTreeWidget;
 namespace adza::app {
 
 class UndoHistory;
+class CommandRegistry;
 class NotificationCenter;
 
 class BoardSetupPanel;
@@ -99,6 +101,8 @@ public:
     std::shared_ptr<const SectionsView> sectionsView() const { return sectionsView_; }
     SectionPanel *sectionPanel() const { return sectionPanel_; }
     void setThemeMode(bool dark);
+    /// Color complementario de la interfaz (se recuerda). Ver → Color de acento.
+    void setAccentColor(const QColor &c);
     /// «Enviar a la CNC…»: prepara el trabajo y abre el diálogo de envío.
     void openSendDialog();
     /// Preparar: panel lateral contraído en un riel de iconos; cada sección se
@@ -128,6 +132,8 @@ public:
     /// Recupera un mapa de alturas del historial (con confirmación). `id` = HeightMapRecord::id.
     bool recoverHeightMap(const QString &id);
     UndoHistory *history() const { return history_; }
+    /// Registro único de comandos (id, nombre, icono, atajo, acción).
+    CommandRegistry *commands() const { return commands_; }
     NotificationCenter *notifications() const { return notifications_; }
     /// Abre en Operaciones la operación «Agujeros fiduciales» (posiciones de los fiduciales).
     void editFiducials();
@@ -173,6 +179,8 @@ private:
     bool save();
     bool saveAs();
     void buildMenus();
+    /// Registra en `commands_` todos los comandos de la ventana (menús, cinta y atajos).
+    void registerCommands();
     void onImportDone();
     void refreshFileTable();
     void reloadMachines();
@@ -247,6 +255,7 @@ private:
     QLabel *statusMeasure_;
 
     class UndoHistory *history_ = nullptr;
+    class CommandRegistry *commands_ = nullptr;
     QString lastReloadSummary_;
     NotificationCenter *notifications_ = nullptr;
     QAction *actUndo_ = nullptr, *actRedo_ = nullptr;

@@ -17,6 +17,8 @@ namespace {
 //   "o cx cy r"            círculo
 //   "a cx cy r ini barrido" arco (grados, sentido antihorario de Qt)
 //   "p x y"                punto relleno
+//   "c1" / "c2"            color principal / secundario (iconos de dos tonos: el secundario es
+//                          el color de acento del tema, salvo si se pide un color concreto)
 const QHash<QString, QString> &defs()
 {
     static const QHash<QString, QString> d = {
@@ -60,7 +62,7 @@ const QHash<QString, QString> &defs()
         {"cog", "o 12 12 3;M12 2V5M12 19V22M2 12H5M19 12H22M5 5L7 7M17 17L19 19M5 19L7 17M17 7L19 5"},
         {"home", "M3 11.5L12 4L21 11.5M5.5 9.5V20H18.5V9.5M10 20V14.5H14V20"},
         {"target", "o 12 12 7;M12 2V8M12 16V22M2 12H8M16 12H22"},
-        {"fiducial", "o 12 12 7;o 12 12 2"},
+        {"fiducial", "c1;o 12 12 7;M12 2V5M12 19V22M2 12H5M19 12H22;c2;o 12 12 2"},
         {"probe", "M12 3V14M8 14H16L12 20Z"},
         {"term", "M4 6L9 12L4 18M12 18H20"},
         {"pop", "M14 4H20V10M20 4L12 12M10 6H5V19H18V14"},
@@ -78,11 +80,11 @@ const QHash<QString, QString> &defs()
         {"export", "M12 15V4M7 9L12 4L17 9M5 20H19"},
         {"dots", "p 5 12;p 12 12;p 19 12"},
         {"search", "o 11 11 7;M20 20L16 16"},
-        {"iso", "M4 8H11V16H20M4 16H8"},
-        {"drill", "o 7 7 2;o 17 7 2;o 7 17 2;o 17 17 2"},
-        {"contour", "M4 4H20V20H4Z;M8 4V2M16 4V2"},
-        {"laser", "M12 3V11M8 21L12 11L16 21M5 14H7M17 14H19"},
-        {"clear", "M4 6H20M4 10H20M4 14H20M4 18H20"},
+        {"iso", "c2;M5 12H19;c1;M4 8.5H20M4 15.5H20"},
+        {"drill", "c1;M10 3H14V11L12 14L10 11ZM10 6L14 8M10 9L14 11;c2;M7 19H17;o 12 19 2"},
+        {"contour", "c2;M6 6H18V18H6Z;c1;M12 3V6M12 18V21M3 12H6M18 12H21"},
+        {"laser", "c1;M9 3H15V8H9Z;c2;M12 8V17M8 20L12 17L16 20;c1;M5 20H19"},
+        {"clear", "c1;M4 4H20V20H4Z;c2;M8 8H16M8 12H16M8 16H16"},
         {"pin", "M9 4H15L14 10L17 13H7L10 10ZM12 13V20"},
         {"edit", "M4 20H8L20 8L16 4L4 16ZM14 6L18 10"},
         {"bolt", "M13 3L5 14H11L10 21L18 10H12Z"},
@@ -182,7 +184,9 @@ QPixmap pixmap(const QString &name, int size, const QColor &color)
     const QString def = defs().value(name);
     if (def.isEmpty())
         return pm;
-    const QColor col = color.isValid() ? color : theme::text();
+    const QColor primaryCol = color.isValid() ? color : theme::text();
+    const QColor secondaryCol = color.isValid() ? color : theme::accent();
+    QColor col = primaryCol;
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
     p.scale(size / 24.0, size / 24.0);
@@ -192,7 +196,11 @@ QPixmap pixmap(const QString &name, int size, const QColor &color)
     for (const QString &part : def.split(';', Qt::SkipEmptyParts)) {
         const QString t = part.trimmed();
         const QStringList w = t.split(' ', Qt::SkipEmptyParts);
-        if (w.first() == QLatin1String("o") && w.size() == 4) {
+        if (w.first() == QLatin1String("c1") || w.first() == QLatin1String("c2")) {
+            col = w.first() == QLatin1String("c1") ? primaryCol : secondaryCol;
+            pen.setColor(col);
+            p.setPen(pen);
+        } else if (w.first() == QLatin1String("o") && w.size() == 4) {
             p.drawEllipse(QPointF(w[1].toDouble(), w[2].toDouble()), w[3].toDouble(), w[3].toDouble());
         } else if (w.first() == QLatin1String("a") && w.size() == 6) {
             const double r = w[3].toDouble();
