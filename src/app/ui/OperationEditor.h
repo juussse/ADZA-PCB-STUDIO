@@ -66,7 +66,7 @@ private:
     void updateRows();
     void updateWidthInfo();
     void applyVisibility();
-    int section(const QString &title, bool expanded = true);
+    int section(const QString &title, bool expanded = true, bool header = true);
     void addRow(int sec, const QString &label, QWidget *field, QWidget *key = nullptr);
 
     struct Section {

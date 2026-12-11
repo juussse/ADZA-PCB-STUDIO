@@ -825,9 +825,8 @@ void PcbViewer::paintEvent(QPaintEvent *)
             const QPointF sp = worldToScreen().map(o.g->firstPoint);
             p.setPen(QPen(o.color, 1));
             p.setBrush(o.color);
-            p.drawEllipse(sp, 4, 4);
+            p.drawEllipse(sp, 4, 4);   // punto de inicio, sin rótulo encima de la vista
             p.setBrush(Qt::NoBrush);
-            p.drawText(sp + QPointF(7, -7), QStringLiteral("inicio (paso %1)").arg(o.index + 1));
         }
     }
     drawMeasurement(p);
@@ -1346,14 +1345,7 @@ void PcbViewer::drawWorkMaterial(QPainter &p)
     p.drawEllipse(o, 6, 6);
     p.drawLine(o + QPointF(-10, 0), o + QPointF(10, 0));
     p.drawLine(o + QPointF(0, -10), o + QPointF(0, 10));
-    p.drawText(o + QPointF(mirror() > 0 ? 10 : -170, 18), QStringLiteral("X0 Y0 · Z0 en la superficie"));
-    p.setPen(materialColor(m.type).lighter(130));
-    p.drawText(QRectF(s.left(), s.top() - 22, std::max(320.0, s.width()), 18), Qt::AlignLeft | Qt::AlignBottom,
-               QStringLiteral("%1 · %2 × %3 mm · altura %4 mm")
-                   .arg(QString::fromUtf8(board::materialTypeName(m.type)))
-                   .arg(m.width, 0, 'f', 1)
-                   .arg(m.height, 0, 'f', 1)
-                   .arg(m.thickness, 0, 'f', 2));
+    // Sin rótulos sobre la vista: material y origen van en el navegador y en la ayuda
 }
 
 void PcbViewer::drawStock(QPainter &p)
@@ -1373,14 +1365,8 @@ void PcbViewer::drawStock(QPainter &p)
     p.drawEllipse(o, 6, 6);
     p.drawLine(o + QPointF(-10, 0), o + QPointF(10, 0));
     p.drawLine(o + QPointF(0, -10), o + QPointF(0, 10));
-    p.drawText(o + QPointF(mirror() > 0 ? 10 : -120, 18), QStringLiteral("X0 Y0 (trabajo)"));
-    p.setPen(QColor(220, 200, 150));
-    // A la derecha de «X0 Y0 (trabajo)», que va debajo de la misma esquina
-    p.drawText(QRectF(s.left() + 130, s.bottom() + 4, std::max(260.0, s.width() - 130), 18), Qt::AlignLeft | Qt::AlignTop,
-               QStringLiteral("Material %1 × %2 × %3 mm")
-                   .arg(b.stockWidth, 0, 'f', 1)
-                   .arg(b.stockHeight, 0, 'f', 1)
-                   .arg(b.thickness, 0, 'f', 2));
+    // Sin rótulos sobre la vista (como en A1): las medidas del material están en el
+    // navegador y la cruz ya marca el origen de trabajo
 }
 
 void PcbViewer::drawMeasurement(QPainter &p)

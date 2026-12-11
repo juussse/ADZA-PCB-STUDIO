@@ -309,7 +309,7 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     resultDiag_->setObjectName(QStringLiteral("mensajesResultado"));
     rl->addWidget(resultStats_);
     rl->addWidget(resultDiag_);
-    editor_->addSection(QStringLiteral("Resultado"), resBox);
+    editor_->addSection(QStringLiteral("Resultado"), resBox, false);   // plegado: la vista ya lo muestra
     btnGen_ = new QPushButton(icons::icon(QStringLiteral("play"), Qt::white), QStringLiteral("Generar trayectorias"));
     btnGen_->setObjectName(QStringLiteral("generarOperacion"));
     theme::setRole(btnGen_, theme::Role::Primary);
@@ -916,6 +916,12 @@ void OperationsPage::showResult(int i)
                     .arg(c, tag, QString::fromStdString(d.message).toHtmlEscaped());
     }
     resultDiag_->setText(rows.join(QString()));
+    // «Resultado» va plegado; se abre solo si hay algo que revisar (avisos o errores)
+    bool attention = op.status == OpStatus::Stale;
+    for (const auto &d : op.result->diagnostics)
+        attention = attention || d.severity != Severity::Info;
+    if (attention)
+        editor_->setSectionExpanded(QStringLiteral("Resultado"), true);
 }
 
 // ---------------------------------------------------------------------------

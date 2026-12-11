@@ -175,6 +175,9 @@ signals:
     void closed();
 
 protected:
+    void showEvent(QShowEvent *e) override;
+    void keepContentHeight();
+    bool settingMin_ = false;
     bool eventFilter(QObject *o, QEvent *e) override;
 
 private:

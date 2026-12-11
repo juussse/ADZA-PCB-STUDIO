@@ -1640,12 +1640,7 @@ void SimulationView::paintEvent(QPaintEvent *)
         } else {
             drawToolPlan(p, pos, liveOn_);
         }
-        p.setPen(QColor(210, 210, 210));
-        p.drawText(QRectF(8, height() - 22, width() - 16, 18), Qt::AlignLeft | Qt::AlignVCenter,
-                   QStringLiteral("X %1  Y %2  Z %3 mm · sin programa cargado")
-                       .arg(pos.x, 0, 'f', 3)
-                       .arg(pos.y, 0, 'f', 3)
-                       .arg(pos.z, 0, 'f', 3));
+        // Sin texto de posición encima: la posición ya está en CONTROL (como en A1)
         return;
     }
     if (!pr || pr->moves.empty()) {

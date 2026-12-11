@@ -398,11 +398,8 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         work_ = new QLabel;
         work_->setVisible(false);   // texto completo (pruebas y lectores de pantalla)
         v->addWidget(work_);
-        machinePos_ = new QLabel;
-        machinePos_->setWordWrap(true);
-        machinePos_->setObjectName(QStringLiteral("textoSecundario"));
-        theme::markExpert(machinePos_);
-        v->addWidget(machinePos_);
+        machinePos_ = new QLabel(this);   // coordenadas de máquina y origen G54: en la ayuda de la posición
+        machinePos_->hide();
         // Retener / reanudar / reiniciar (solo con la máquina conectada)
         realtimeBox_ = new QWidget;
         realtimeBox_->setObjectName(QStringLiteral("tiempoReal"));
@@ -667,14 +664,26 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
         tabs->addTab(scroll, QStringLiteral("Calibración"));
     }
     tabs->addTab(new FitScrollArea(buildCorrections(), 80), QStringLiteral("Correcciones"));
-    tabs->setMinimumHeight(150);
     leftSplit->addWidget(tabs);
+    // Como en A1, el panel de abajo empieza plegado (solo las pestañas): el visualizador
+    // ocupa la página. Un clic en una pestaña lo abre; la flecha de la esquina lo pliega.
+    panelToggle_ = new QToolButton;
+    panelToggle_->setObjectName(QStringLiteral("plegarPanelCnc"));
+    panelToggle_->setAutoRaise(true);
+    panelToggle_->setIconSize(QSize(14, 14));
+    tabs->setCornerWidget(panelToggle_, Qt::TopRightCorner);
+    connect(panelToggle_, &QToolButton::clicked, this, [this] { setPanelCollapsed(!panelCollapsed_); });
+    connect(tabs->tabBar(), &QTabBar::tabBarClicked, this, [this](int) {
+        if (panelCollapsed_)
+            setPanelCollapsed(false);
+    });
     leftSplit->setStretchFactor(0, 3);
     leftSplit->setStretchFactor(1, 2);
     leftSplit->setCollapsible(0, false);
     leftSplit->setCollapsible(1, false);
     leftSplit->setSizes({640, 240});
     connect(leftSplit, &QSplitter::splitterMoved, this, [this] { userSplit_ = true; });
+    setPanelCollapsed(true);
     // Ventanas flotantes sobre el visualizador: MÁQUINAS (izquierda) y CONTROL (derecha)
     machinesWindow_ = new FloatingPanel(QStringLiteral("Máquinas"), QStringLiteral("plug"), false, viewHost_);
     machinesWindow_->setObjectName(QStringLiteral("ventanaMaquinas"));
@@ -751,8 +760,26 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
 // ---------------------------------------------------------------------------
 // Envío
 // ---------------------------------------------------------------------------
+void CncPage::setPanelCollapsed(bool collapsed)
+{
+    panelCollapsed_ = collapsed;
+    const int bar = panelTabs_->tabBar()->sizeHint().height() + 2;
+    for (int i = 0; i < panelTabs_->count(); ++i)
+        panelTabs_->widget(i)->setVisible(!collapsed && i == panelTabs_->currentIndex());
+    panelTabs_->setMinimumHeight(collapsed ? bar : 150);
+    panelTabs_->setMaximumHeight(collapsed ? bar : QWIDGETSIZE_MAX);
+    panelToggle_->setIcon(icons::icon(collapsed ? QStringLiteral("up") : QStringLiteral("down")));
+    panelToggle_->setToolTip(collapsed ? QStringLiteral("Abrir el panel") : QStringLiteral("Plegar el panel"));
+    userSplit_ = false;
+    const int H = mainSplit_->height();
+    if (H > 0)
+        mainSplit_->setSizes(collapsed ? QList<int>{H - bar, bar}
+                                       : QList<int>{static_cast<int>(H * 0.7), std::max(150, H - static_cast<int>(H * 0.7))});
+}
+
 void CncPage::showPanelTab(const QString &title)
 {
+    setPanelCollapsed(false);
     for (int i = 0; i < panelTabs_->count(); ++i)
         if (panelTabs_->tabText(i).remove(QLatin1Char('&')) == title)
             panelTabs_->setCurrentIndex(i);
@@ -1043,9 +1070,11 @@ void CncPage::resizeEvent(QResizeEvent *e)
     QWidget::resizeEvent(e);
     if (userSplit_ || !mainSplit_)
         return;
-    // Mientras no se mueva el divisor: el visualizador, el 70 % del alto
+    // Mientras no se mueva el divisor: el visualizador, el 70 % del alto (o todo, plegado)
     const int H = mainSplit_->height();
-    if (H > 0)
+    if (H > 0 && panelCollapsed_)
+        mainSplit_->setSizes({H, 0});
+    else if (H > 0)
         mainSplit_->setSizes({static_cast<int>(H * 0.7), std::max(150, H - static_cast<int>(H * 0.7))});
 }
 
@@ -2212,6 +2241,8 @@ void CncPage::updateLive()
     machinePos_->setText(QStringLiteral("Máquina: X %1  Y %2  Z %3 · origen G54: X %4 Y %5 Z %6")
                              .arg(num(w.x() + o.x()), num(w.y() + o.y()), num(w.z() + o.z()))
                              .arg(num(o.x()), num(o.y()), num(o.z())));
+    for (auto *t : tile_)
+        t->setToolTip(machinePos_->text());
     if (sender_->fileCount() > 0) {
         const int sent = sender_->sentRows(), n = static_cast<int>(sender_->rows().size());
         progress_->setText(QStringLiteral("Archivo %1 de %2 · orden %3 de %4 · %5 / %6")

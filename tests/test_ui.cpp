@@ -1155,13 +1155,12 @@ TEST_CASE("Interfaz 0.7: barra superior, tema azul marino, modo simple, asistent
     page->selectOperation(iso);
     auto *editor = page->findChild<OperationEditor *>();
     REQUIRE(editor);
-    CHECK(editor->visibleSections().contains("Corte"));
-    CHECK(editor->visibleSections().contains("Avances"));
-    CHECK_FALSE(editor->visibleSections().contains("Pausa"));
-    editor->setFilter("pasadas");
-    CHECK(editor->visibleSections() == QStringList({"Corte", "Desplazamientos", "Resultado"}));
+    // Como en A1: lista corta de parámetros principales y el resto en «Más» (plegado)
+    CHECK(editor->visibleSections() == QStringList({"Principal", "Más", "Resultado"}));
+    editor->setFilter("altura");
+    CHECK(editor->visibleSections() == QStringList({"Más", "Resultado"}));
     editor->setFilter(QString());
-    CHECK(editor->visibleSections().contains("General"));
+    CHECK(editor->visibleSections().contains("Principal"));
     auto *toolCombo = page->findChild<QComboBox *>("herramientaOperacion");
     REQUIRE(toolCombo);
     int groups = 0;
@@ -2368,6 +2367,8 @@ TEST_CASE("0.9.8: corte del área de trabajo con radio de esquinas, editable y g
     QApplication::processEvents();
     auto *rad = w.findChild<QDoubleSpinBox *>("radioEsquinas");
     REQUIRE(rad);
+    CHECK_FALSE(rad->isVisibleTo(editor));   // en «Más», plegado
+    editor->setSectionExpanded("Más", true);
     CHECK(rad->isVisibleTo(editor));
     rad->setValue(4.5);
     rad->editingFinished();
@@ -2663,6 +2664,7 @@ TEST_CASE("0.9.9: parámetros de operación: restaurar el valor de la herramient
     auto *link = w.findChild<QCheckBox *>("enlazarTramos");
     REQUIRE(travel);
     REQUIRE(link);
+    editor->setSectionExpanded("Más", true);
     CHECK(travel->isVisibleTo(editor));
     CHECK(link->isVisibleTo(editor));
     CHECK(link->isChecked());
@@ -7534,10 +7536,22 @@ TEST_CASE("Rediseño ronda 2: Dispositivo como A1 (visor grande, CONTROL flotant
     CHECK_FALSE(cnc->machinesWindow()->isVisible());
     w.commands()->action("dispositivo.conexion")->trigger();
     CHECK(cnc->machinesWindow()->isVisible());
-    // Programa, consola, calibración y correcciones abajo; «Correcciones» por su título
-    w.commands()->action("dispositivo.correcciones")->trigger();
+    // Programa, consola, calibración y correcciones abajo, plegados a sus pestañas al empezar
+    // (el visor ocupa la página); pedir una pestaña lo abre y la flecha lo vuelve a plegar
     auto *tabs = cnc->findChild<QTabWidget *>("panelCnc");
     REQUIRE(tabs);
+    CHECK(cnc->isPanelCollapsed());
+    CHECK(tabs->height() < 60);
+    w.commands()->action("dispositivo.correcciones")->trigger();
+    QApplication::processEvents();
+    CHECK_FALSE(cnc->isPanelCollapsed());
+    CHECK(tabs->height() >= 150);
+    cnc->findChild<QToolButton *>("plegarPanelCnc")->click();
+    QApplication::processEvents();
+    CHECK(cnc->isPanelCollapsed());
+    emit tabs->tabBar()->tabBarClicked(1);
+    CHECK_FALSE(cnc->isPanelCollapsed());
+    w.commands()->action("dispositivo.correcciones")->trigger();
     CHECK(tabs->tabText(tabs->currentIndex()).remove('&') == "Correcciones");
     CHECK(tabs->tabText(0).remove('&') == "Programa");
     // Cerrar CONTROL devuelve el sitio al visor; «Control» de la cinta lo vuelve a abrir

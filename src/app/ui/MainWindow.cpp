@@ -1173,6 +1173,7 @@ void MainWindow::registerCommands()
                [this, tabs] {
                    showTab(TabCnc);
                    showInnerTabs(cncPage_, tabs);
+                   cncPage_->setPanelCollapsed(false);   // el panel de abajo empieza plegado
                });
     }
     c->add({QStringLiteral("dispositivo.conexion"), QStringLiteral("Máquinas y conexión"), QStringLiteral("plug"), K(),
@@ -1952,7 +1953,7 @@ void MainWindow::applyWorkMode(bool animated)
             commands_->action(id)->setEnabled(!standard);
     }
     if (modeSelector_)
-        modeSelector_->setText((standard ? QStringLiteral("Sender G-code") : QStringLiteral("Fresado PCB")) + QStringLiteral("  \u25BE"));
+        modeSelector_->setText((standard ? QStringLiteral("SENDER G-CODE") : QStringLiteral("FRESADO PCB")) + QStringLiteral("  \u25BE"));
     veil_->setShown(standard, animated);
     // El modo estándar trabaja con G-code ya generado: sin operaciones ni «Generar»
     animateVisible(tabButtons_[TabOperations], !standard, animated);

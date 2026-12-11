@@ -604,6 +604,8 @@ QWidget *FloatingPanel::setContent(QWidget *w)
     if (w) {
         scroll_->setWidget(w);
         w->show();
+        w->installEventFilter(this);
+        keepContentHeight();
     }
     fitToParent();
     return old;
@@ -613,6 +615,8 @@ QWidget *FloatingPanel::takeContent()
 {
     QWidget *w = content_;
     if (w) {
+        w->removeEventFilter(this);
+        w->setMinimumHeight(0);
         scroll_->takeWidget();
         w->setParent(nullptr);
     }
@@ -687,8 +691,28 @@ void FloatingPanel::setDetached(bool on)
     raise();
 }
 
+void FloatingPanel::showEvent(QShowEvent *e)
+{
+    keepContentHeight();
+    QFrame::showEvent(e);
+}
+
+void FloatingPanel::keepContentHeight()
+{
+    // Con poco alto el contenido se desplaza en la ventana en vez de aplastar sus filas: su
+    // mínimo es su alto natural (los botones compactos no tienen otro mínimo que el texto)
+    if (!content_ || settingMin_)
+        return;
+    settingMin_ = true;
+    content_->setMinimumHeight(0);
+    content_->setMinimumHeight(content_->sizeHint().height());
+    settingMin_ = false;
+}
+
 bool FloatingPanel::eventFilter(QObject *o, QEvent *e)
 {
+    if (o == content_ && e->type() == QEvent::LayoutRequest)
+        keepContentHeight();
     if (o == parentWidget() && e->type() == QEvent::Resize && !detached_) {
         fitToParent();
         return false;

@@ -87,6 +87,9 @@ public:
     void showControlWindow();
     void showMachinesWindow();
     void showPanelTab(const QString &title);
+    /// Pliega el panel de abajo (programa, consola…) a sus pestañas, o lo abre.
+    void setPanelCollapsed(bool collapsed);
+    bool isPanelCollapsed() const { return panelCollapsed_; }
     class FloatingPanel *controlWindow() const { return controlWindow_; }
     class FloatingPanel *machinesWindow() const { return machinesWindow_; }
     /// Máquina simulada (siempre existe; activa salvo con GRBL conectado).
@@ -288,6 +291,8 @@ private:
     QComboBox *step_;
     QSplitter *mainSplit_ = nullptr, *rightSplit_ = nullptr;
     bool userSplit_ = false;   ///< el usuario movió un divisor: se respeta su reparto
+    bool panelCollapsed_ = false;   ///< panel de abajo plegado a sus pestañas
+    QToolButton *panelToggle_ = nullptr;
     QSpinBox *manualFeed_ = nullptr, *spindleRpm_ = nullptr;
     QPushButton *spindleBtn_ = nullptr;
     QPushButton *laserModeBtn_ = nullptr, *pointerBtn_ = nullptr;

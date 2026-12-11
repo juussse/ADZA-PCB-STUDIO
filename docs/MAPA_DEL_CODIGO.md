@@ -1,4 +1,4 @@
-# Mapa del código — Adza PCB Studio (v0.14.6)
+# Mapa del código — Adza PCB Studio (v0.14.7)
 
 Este documento dice **dónde está cada archivo, qué hace y dónde tocar** para cambiar
 algo. Está pensado para adaptar el programa a tu gusto sin tener que leerlo entero.

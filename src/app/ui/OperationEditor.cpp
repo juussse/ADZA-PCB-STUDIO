@@ -65,6 +65,7 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
     search_->setClearButtonEnabled(true);
     search_->addAction(icons::icon(QStringLiteral("search")), QLineEdit::LeadingPosition);
     v->addWidget(search_);
+    search_->hide();   // con «Más» plegado la lista es corta; setFilter() sigue disponible
     sectionsLayout_ = new QVBoxLayout;
     sectionsLayout_->setSpacing(4);
     v->addLayout(sectionsLayout_);
@@ -196,59 +197,54 @@ OperationEditor::OperationEditor(ProjectModel *model, LibraryFn library, QWidget
     feedNote->hide();   // explicación: en la ayuda de los campos
     feedNote->setObjectName(QStringLiteral("textoSecundario"));
 
-    const int sGen = section(QStringLiteral("General"));
-    addRow(sGen, QStringLiteral("Tipo"), type_);
-    addRow(sGen, QStringLiteral("Nombre"), name_);
-    addRow(sGen, QStringLiteral("Cara"), side_);
+    // Como en A1: una lista corta con lo que se ajusta casi siempre (cara, herramienta,
+    // profundidad, pasadas…, avance y husillo) y el resto plegado en «Más».
+    type_->setParent(this);
+    type_->hide();   // el tipo ya va en el título de la ventana
+    const int sMain = section(QStringLiteral("Principal"), true, false);
+    addRow(sMain, QStringLiteral("Cara"), side_);
     // Fiduciales: posiciones, tipo y diámetro (antes en Dispositivo → Calibración)
     fiducials_ = new FiducialEditor(model_);
     fiducials_->setObjectName(QStringLiteral("editorFiduciales"));
-    const int sFid = section(QStringLiteral("Fiduciales"));
-    addRow(sFid, QString(), fiducials_);
-    const int sTool = section(QStringLiteral("Herramienta"));
-    addRow(sTool, QStringLiteral("Herramienta"), tool_);
-    addRow(sTool, QString(), widthInfo_);
-    const int sCut = section(QStringLiteral("Corte"));
-    addRow(sCut, QStringLiteral("Profundidad"), withReset(depth_), depth_);
-    addRow(sCut, QStringLiteral("Solapamiento"), withReset(overlap_), overlap_);
-    addRow(sCut, QStringLiteral("Pasadas"), passes_);
-    addRow(sCut, QStringLiteral("Distancia al cobre"), clearance_);
-    addRow(sCut, QStringLiteral("Límite"), boundary_);
-    addRow(sCut, QStringLiteral("Tolerancia de broca"), drillTol_);
-    addRow(sCut, QStringLiteral("Exceso bajo la placa"), breakthrough_);
-    addRow(sCut, QStringLiteral("Incluir"), plated_);
-    addRow(sCut, QStringLiteral("No metalizados"), nonPlated_);
-    addRow(sCut, QStringLiteral("Lado del corte"), contourSide_);
-    addRow(sCut, QStringLiteral("Radio de esquinas"), cornerRadius_);
-    const int sTabs = section(QStringLiteral("Pestañas de sujeción"));
-    addRow(sTabs, QStringLiteral("Pestañas"), tabCount_);
-    addRow(sTabs, QStringLiteral("Ancho de pestaña"), tabWidth_);
-    addRow(sTabs, QStringLiteral("Alto de pestaña"), tabHeight_);
-    const int sRef = section(QStringLiteral("Agujero de referencia"));
-    addRow(sRef, QStringLiteral("X desde el borde izquierdo"), refHoleX_);
-    addRow(sRef, QStringLiteral("Y desde el borde inferior"), refHoleY_);
-    const int sMoves = section(QStringLiteral("Desplazamientos"));
-    addRow(sMoves, QStringLiteral("Altura de desplazamiento"), travelZ_);
-    addRow(sMoves, QStringLiteral("Enlazar tramos"), linkPaths_);
-    addRow(sMoves, QStringLiteral("Pasadas"), skipCleared_);
-    const int sLaser = section(QStringLiteral("Láser"));
-    addRow(sLaser, QStringLiteral("Uso"), laserPurpose_);
-    addRow(sLaser, QStringLiteral("Expansión de las aberturas"), maskExpansion_);
-    addRow(sLaser, QStringLiteral("Modo"), laserMode_);
-    addRow(sLaser, QStringLiteral("Anillos"), rings_);
-    addRow(sLaser, QStringLiteral("Ángulo de relleno"), hatch_);
-    addRow(sLaser, QStringLiteral("Polaridad inversa"), invert_);
-    const int sFeed = section(QStringLiteral("Avances"), true);
-    addRow(sFeed, QStringLiteral("Avance XY"), withReset(feedXY_), feedXY_);
-    addRow(sFeed, QStringLiteral("Avance Z"), withReset(feedZ_), feedZ_);
-    addRow(sFeed, QStringLiteral("Por pasada"), withReset(stepDown_), stepDown_);
-    addRow(sFeed, QStringLiteral("Husillo"), withReset(spindle_), spindle_);
-    addRow(sFeed, QString(), feedNote);
-    const int sPause = section(QStringLiteral("Pausa"));
-    addRow(sPause, QStringLiteral("Mensaje"), pauseMsg_);
-    addRow(sPause, QStringLiteral("Automática"), automatic_);
-    addRow(sPause, QStringLiteral("Recalibrar Z"), recal_);
-    addRow(sPause, QString(), pauseInfo_);
+    addRow(sMain, QString(), fiducials_);
+    addRow(sMain, QStringLiteral("Herramienta"), tool_);
+    addRow(sMain, QString(), widthInfo_);
+    addRow(sMain, QStringLiteral("Profundidad"), withReset(depth_), depth_);
+    addRow(sMain, QStringLiteral("Pasadas"), passes_);
+    addRow(sMain, QStringLiteral("Solapamiento"), withReset(overlap_), overlap_);
+    addRow(sMain, QStringLiteral("Distancia al cobre"), clearance_);
+    addRow(sMain, QStringLiteral("Límite"), boundary_);
+    addRow(sMain, QStringLiteral("Incluir"), plated_);
+    addRow(sMain, QStringLiteral("No metalizados"), nonPlated_);
+    addRow(sMain, QStringLiteral("Lado del corte"), contourSide_);
+    addRow(sMain, QStringLiteral("Pestañas"), tabCount_);
+    addRow(sMain, QStringLiteral("Ancho de pestaña"), tabWidth_);
+    addRow(sMain, QStringLiteral("X desde el borde izquierdo"), refHoleX_);
+    addRow(sMain, QStringLiteral("Y desde el borde inferior"), refHoleY_);
+    addRow(sMain, QStringLiteral("Uso"), laserPurpose_);
+    addRow(sMain, QStringLiteral("Expansión de las aberturas"), maskExpansion_);
+    addRow(sMain, QStringLiteral("Modo"), laserMode_);
+    addRow(sMain, QStringLiteral("Anillos"), rings_);
+    addRow(sMain, QStringLiteral("Ángulo de relleno"), hatch_);
+    addRow(sMain, QStringLiteral("Mensaje"), pauseMsg_);
+    addRow(sMain, QStringLiteral("Automática"), automatic_);
+    addRow(sMain, QStringLiteral("Recalibrar Z"), recal_);
+    addRow(sMain, QString(), pauseInfo_);
+    addRow(sMain, QStringLiteral("Avance XY"), withReset(feedXY_), feedXY_);
+    addRow(sMain, QStringLiteral("Husillo"), withReset(spindle_), spindle_);
+    const int sMore = section(QStringLiteral("Más"), false);
+    addRow(sMore, QStringLiteral("Nombre"), name_);
+    addRow(sMore, QStringLiteral("Avance Z"), withReset(feedZ_), feedZ_);
+    addRow(sMore, QStringLiteral("Por pasada"), withReset(stepDown_), stepDown_);
+    addRow(sMore, QStringLiteral("Tolerancia de broca"), drillTol_);
+    addRow(sMore, QStringLiteral("Exceso bajo la placa"), breakthrough_);
+    addRow(sMore, QStringLiteral("Radio de esquinas"), cornerRadius_);
+    addRow(sMore, QStringLiteral("Alto de pestaña"), tabHeight_);
+    addRow(sMore, QStringLiteral("Polaridad inversa"), invert_);
+    addRow(sMore, QStringLiteral("Altura de desplazamiento"), travelZ_);
+    addRow(sMore, QStringLiteral("Enlazar tramos"), linkPaths_);
+    addRow(sMore, QStringLiteral("Pasadas"), skipCleared_);
+    delete feedNote;   // explicación: ya está en la ayuda de los campos
 
     auto changed = [this] {
         if (!loading_)
@@ -454,13 +450,11 @@ void OperationEditor::updateRows()
     for (auto &r : rows_) {
         if (vis.contains(r.key))
             r.typeVisible = vis.value(r.key);
-        else if (sections_[r.sec].title == QLatin1String("Avances"))
-            r.typeVisible = !pau && s.hasTool;   // la nota acompaña a los avances
     }
     applyVisibility();
 }
 
-int OperationEditor::section(const QString &title, bool expanded)
+int OperationEditor::section(const QString &title, bool expanded, bool header)
 {
     auto *box = new QWidget;
     box->setObjectName(QStringLiteral("seccionParametros"));
@@ -482,6 +476,7 @@ int OperationEditor::section(const QString &title, bool expanded)
     form->setContentsMargins(8, 2, 4, 8);
     form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     body->setVisible(expanded);
+    hdr->setVisible(header);   // sin cabecera: lista siempre abierta
     bv->addWidget(hdr);
     bv->addWidget(body);
     sectionsLayout_->addWidget(box);
