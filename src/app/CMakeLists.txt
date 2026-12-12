@@ -17,6 +17,7 @@ add_library(adza_app_services STATIC
     services/HeightMapHistory.h     services/HeightMapHistory.cpp
     services/UsageLog.h             services/UsageLog.cpp
     services/RecentProjects.h       services/RecentProjects.cpp
+    services/Updater.h              services/Updater.cpp
 )
 target_include_directories(adza_app_services PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(adza_app_services PUBLIC adza_core miniz Qt6::Core Qt6::Gui)
@@ -25,6 +26,11 @@ target_link_libraries(adza_app_services PUBLIC adza_core miniz Qt6::Core Qt6::Gu
 if(TARGET Qt6::SerialPort)
     target_link_libraries(adza_app_services PUBLIC Qt6::SerialPort)
     target_compile_definitions(adza_app_services PUBLIC ADZA_HAVE_SERIALPORT)
+endif()
+# Actualizaciones desde GitHub (Qt Network, opcional: sin él solo no se puede descargar)
+if(TARGET Qt6::Network)
+    target_link_libraries(adza_app_services PUBLIC Qt6::Network)
+    target_compile_definitions(adza_app_services PUBLIC ADZA_HAVE_NETWORK)
 endif()
 set_target_properties(adza_app_services PROPERTIES AUTOMOC ON)
 
@@ -74,6 +80,7 @@ add_library(adza_app_ui STATIC
     ui/kit/NavigatorPanel.h    ui/kit/NavigatorPanel.cpp
     ui/kit/Ribbon.h            ui/kit/Ribbon.cpp
     ui/HomePage.h              ui/HomePage.cpp
+    ui/UpdateDialog.h          ui/UpdateDialog.cpp
 )
 target_link_libraries(adza_app_ui PUBLIC adza_app_services Qt6::Widgets Qt6::Concurrent)
 target_compile_definitions(adza_app_ui PRIVATE ADZA_VERSION="${PROJECT_VERSION}")

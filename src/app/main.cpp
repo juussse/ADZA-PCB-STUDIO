@@ -7,7 +7,7 @@
 //   --pestana <n>             pestaña a mostrar en la captura (0 Preparar, 1 Operaciones, 2 Simular,
 //                             3 Dispositivo; 8 = herramientas; 9 = máquinas; 10 = ventana de cambio
 //                             de herramienta; 11 = lista de seguridad; 12 = diálogo «Enviar a la CNC»;
-//                             20 = página de inicio; 21 = atajos de teclado)
+//                             20 = página de inicio; 21 = atajos de teclado; 22 = buscar actualizaciones)
 //   --tema <claro|oscuro>     tema de la captura
 //   --modo <simple|experto>   nivel de detalle de la interfaz
 //   --vista <s>               superior | inferior | 3d (previsualización)
@@ -22,8 +22,11 @@
 //   --material <AxLxH[:tipo]> con --trabajo estandar: material base en mm (tipo: wood, metal, plastic, other)
 //   --colocar <dx,dy,giro>    con --trabajo estandar: colocación del programa (mm, mm, grados)
 //   --subpestana <nombre>     pestaña interna que se muestra (p. ej. "Calibración" en Dispositivo)
+//   --seccion <clave>         abre con doble clic esa entrada del menú izquierdo (p. ej. programa_1)
 //   --todas-las-capas         muestra todas las capas (máscara, serigrafía, pasta…) en la captura
 #include "ui/MainWindow.h"
+#include "ui/UpdateDialog.h"
+#include "ui/kit/NavigatorPanel.h"
 #include "ui/kit/ShortcutsDialog.h"
 #include "ui/Theme.h"
 #include "ui/PcbViewer.h"
@@ -97,6 +100,8 @@ int main(int argc, char *argv[])
     cli.addOption(placeOpt);
     QCommandLineOption subTabOpt(QStringLiteral("subpestana"), QStringLiteral("Pestaña interna para la captura."), QStringLiteral("nombre"));
     cli.addOption(subTabOpt);
+    QCommandLineOption sectionOpt(QStringLiteral("seccion"), QStringLiteral("Entrada del menú izquierdo que se abre."), QStringLiteral("clave"));
+    cli.addOption(sectionOpt);
     QCommandLineOption allLayersOpt(QStringLiteral("todas-las-capas"), QStringLiteral("Mostrar todas las capas en la captura."));
     cli.addOption(allLayersOpt);
     cli.addPositionalArgument(QStringLiteral("archivos"), QStringLiteral("Gerber, Excellon o ZIP a importar."));
@@ -165,7 +170,17 @@ int main(int argc, char *argv[])
         const bool follow = cli.isSet(followOpt);
         const QString subTab = cli.value(subTabOpt);
         const bool allLayers = cli.isSet(allLayersOpt);
-        auto grab = [&w, out, t, v, mom, fileIdx, follow, subTab, allLayers] {
+        const QString section = cli.value(sectionOpt);
+        auto grab = [&w, out, t, v, mom, fileIdx, follow, subTab, allLayers, section] {
+            if (t == 22) {   // buscar actualizaciones
+                adza::app::UpdateDialog d(&w);
+                d.show();
+                QApplication::processEvents();
+                QTimer::singleShot(300, &d, [&d, out] { d.grab().save(out); d.reject(); });
+                d.exec();
+                QApplication::quit();
+                return;
+            }
             if (t == 21) {   // atajos de teclado
                 adza::app::ShortcutsDialog d(w.commands(), &w);
                 d.show();
@@ -240,6 +255,10 @@ int main(int argc, char *argv[])
                     for (int i = 0; i < tw->count(); ++i)
                         if (tw->tabText(i) == subTab)
                             tw->setCurrentIndex(i);
+            if (!section.isEmpty())
+                if (auto *nav = w.navigator(w.currentTab()))
+                    if (auto *item = nav->item(section))
+                        emit nav->tree()->itemDoubleClicked(item, 0);
             QTimer::singleShot(300, &w, [&w, out] {
                 w.grab().save(out);
                 w.model()->setModified(false); // modo captura: salir sin preguntar

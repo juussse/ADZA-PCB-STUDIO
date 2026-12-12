@@ -15,6 +15,12 @@
 #include <QWidget>
 
 #include <array>
+#include <memory>
+#include <vector>
+
+namespace adza::gcode {
+struct Program;
+}
 
 namespace adza::app {
 
@@ -45,6 +51,8 @@ public:
     explicit PcbViewer3D(ProjectModel *model, QWidget *parent = nullptr);
 
     OrbitCamera &camera() { return cam_; }
+    /// Sender: programas ya colocados; sus cortes se dibujan sobre el material.
+    void setStandardPrograms(std::vector<std::shared_ptr<const gcode::Program>> programs);
 
 public slots:
     void viewIsometric();
@@ -61,6 +69,7 @@ protected:
 
 private:
     QRectF boardRect() const;
+    double thickness() const;   ///< de la placa, o del material en el Sender
     bool planeTransform(double z, const QRectF &rect, QTransform &out) const;
     void drawFace(QPainter &p, const std::array<Vec3, 4> &quad, const QColor &c);
     /// Forma de la placa (contorno colocado, o la caja del diseño) y las texturas de sus caras.
@@ -76,6 +85,8 @@ private:
     QImage face_[2];                   ///< 0 = cara superior, 1 = inferior (vistas desde fuera)
     bool faceDirty_[2] = {true, true};
     QTransform texMap_;                ///< mm → píxel de la textura
+    std::vector<std::shared_ptr<const gcode::Program>> programs_;
+    QPainterPath programPath_;         ///< cortes de los programas (mm), sobre la cara de arriba
 
     ProjectModel *model_;
     OrbitCamera cam_;

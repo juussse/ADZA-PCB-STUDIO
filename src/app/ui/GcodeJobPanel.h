@@ -36,6 +36,8 @@ public:
     int placementTarget() const;
     /// Elige el programa `index` en la lista (sus campos de colocación).
     void selectProgram(int index);
+    /// Programas a los que afecta la colocación (el elegido, su grupo o todos).
+    QList<int> affectedPrograms() const;
     /// Quién aplica las colocaciones nuevas (una por programa); sin él, el modelo directamente. La
     /// ventana principal empareja así lo hecho del corte por secciones.
     using Applier = std::function<void(const QList<gcode::JobTransform> &, const QHash<QString, gcode::JobTransform> &)>;
@@ -45,6 +47,8 @@ signals:
     void openRequested();
     /// «Recargar»: sustituir el texto del programa `index` (lo hace la ventana principal).
     void reloadRequested(int index);
+    /// Cambió el programa elegido o a quién afecta la colocación.
+    void targetsChanged(const QList<int> &programs);
 
 private:
     void refreshList();

@@ -16,6 +16,9 @@
 #include "ui/ToolChangeDialog.h"
 #include "ui/SimulationView.h"
 #include "ui/ViewCube.h"
+#include "ui/UpdateDialog.h"
+#include "services/Updater.h"
+#include <miniz.h>
 #include "ui/CalibrationPage.h"
 #include "ui/CncPage.h"
 #include "ui/Controls.h"
@@ -6936,7 +6939,8 @@ TEST_CASE("Vista 3D como una placa real: verde, dorada en las aberturas, con pla
     CHECK(v3->camera().yawDeg == doctest::Approx(yaw));   // arriba a la izquierda ya no hay cubo
     const double pitch = v3->camera().pitchDeg;
     click(cube.center());                                 // allí sí: el cubo coloca la cámara
-    CHECK((v3->camera().yawDeg != doctest::Approx(yaw) || v3->camera().pitchDeg != doctest::Approx(pitch)));
+    const bool moved = v3->camera().yawDeg != doctest::Approx(yaw) || v3->camera().pitchDeg != doctest::Approx(pitch);
+    CHECK(moved);
     // Sin textos largos encima de la vista: la ayuda va en la ayuda emergente
     CHECK(v3->toolTip().contains("girar"));
     // Vista desde abajo: la otra cara también es verde
@@ -6949,6 +6953,196 @@ TEST_CASE("Vista 3D como una placa real: verde, dorada en las aberturas, con pla
         CHECK(c.green() > c.red() + 30);
     }
     w.model()->setModified(false);
+}
+
+TEST_CASE("Ronda 5: programas G-code marcados en el navegador, material del Sender en 3D y cambio de modo con trabajo")
+{
+    popup::setAutomaticAnswers(true);
+    QTemporaryDir tmp;
+    auto write = [&](const QString &name, const char *c) {
+        const QString f = tmp.path() + "/" + name;
+        QFile o(f);
+        REQUIRE(o.open(QIODevice::WriteOnly));
+        o.write(c);
+        return f;
+    };
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    w.importGcode({write("a.nc", "G21 G90\nM3 S1000\nG0 Z5\nG0 X10 Y10\nG1 Z-1 F200\nG1 X40 Y10 F600\nG0 Z5\nM30\n"),
+                   write("b.nc", "G21 G90\nM3 S1000\nG0 Z5\nG0 X60 Y60\nG1 Z-1 F200\nG1 X90 Y60 F600\nG0 Z5\nM30\n")});
+    auto *m = w.model();
+    REQUIRE(m->gcodePrograms().size() == 2);
+    QApplication::processEvents();
+    auto *nav = w.navigator(MainWindow::TabPrepare);
+    REQUIRE(nav->item("programa_0"));
+    REQUIRE(nav->item("programa_1"));
+    // Un clic en un programa lo resalta en el visor; el doble clic abre la ventana de programas,
+    // con ese programa elegido y marcado en naranja (y el grupo «Programas G-code» también)
+    emit nav->tree()->itemClicked(nav->item("programa_1"), 0);
+    REQUIRE(w.viewer()->highlight().size() == 1);
+    CHECK(w.viewer()->highlight()[0] == w.viewer()->programBounds(1));
+    CHECK(w.viewer()->programBounds(1) != w.viewer()->programBounds(0));
+    CHECK(w.floatingSection().isEmpty());
+    emit nav->tree()->itemDoubleClicked(nav->item("programa_1"), 0);
+    QApplication::processEvents();
+    CHECK(w.floatingSection() == "programa");
+    CHECK(nav->marked().contains("programa"));
+    CHECK(nav->marked().contains("programa_1"));
+    CHECK_FALSE(nav->marked().contains("programa_0"));
+    CHECK(nav->item("programa_1")->foreground(0).color() == theme::accent());
+    // «Aplicar a todos»: se marcan los dos
+    auto *all = w.findChild<QCheckBox *>("colocacionTodos");
+    REQUIRE(all);
+    all->setChecked(true);
+    QApplication::processEvents();
+    CHECK(nav->marked().contains("programa_0"));
+    all->setChecked(false);
+    // Esc cierra la ventana y quita las marcas y el resaltado de los programas
+    CHECK(w.handleEscape());
+    QApplication::processEvents();
+    CHECK(nav->marked().isEmpty());
+    CHECK(w.viewer()->highlight().isEmpty());
+
+    // 3D del Sender: el material con su color (madera), no verde de PCB
+    w.setView(MainWindow::View::ThreeD);
+    QApplication::processEvents();
+    auto *v3 = w.findChild<PcbViewer3D *>();
+    REQUIRE(v3);
+    v3->viewFromTop();
+    const QImage img = v3->grab().toImage().convertToFormat(QImage::Format_RGB32);
+    QPointF sp;
+    REQUIRE(v3->camera().project({m->material().width * 0.8, m->material().height * 0.8, 0}, v3->width(), v3->height(), sp));
+    const QColor c(img.pixel(QPoint(int(sp.x() * img.devicePixelRatio()), int(sp.y() * img.devicePixelRatio()))));
+    const QColor wood = materialColor(board::MaterialType::Wood);
+    CHECK(std::abs(c.red() - wood.red()) < 30);
+    CHECK(std::abs(c.green() - wood.green()) < 30);
+    CHECK(c.red() > c.green());   // no es verde
+    w.setView(MainWindow::View::Top);
+
+    // Cambiar de modo con trabajo: avisa; «Cancelar» no cambia nada
+    popup::lastMessages().clear();
+    CHECK_FALSE(w.requestWorkMode(board::WorkMode::Pcb, 2));
+    CHECK(m->isStandardMode());
+    CHECK(m->gcodePrograms().size() == 2);
+    CHECK(popup::lastMessages().join("\n").contains("se borrará"));
+    CHECK(w.commands()->action("modo.sender")->isChecked());
+    // «Continuar y borrar» pide confirmación: si se responde que no, tampoco cambia
+    CHECK_FALSE(w.requestWorkMode(board::WorkMode::Pcb, 1, false));
+    CHECK(m->gcodePrograms().size() == 2);
+    // «Crear un archivo nuevo»: pestaña nueva en el otro modo; este archivo queda intacto
+    const int docs = w.documentCount();
+    CHECK(w.requestWorkMode(board::WorkMode::Pcb, 0));
+    CHECK(w.documentCount() == docs + 1);
+    CHECK_FALSE(m->isStandardMode());
+    CHECK(m->isEmptyDocument());
+    REQUIRE(w.switchDocument(0));
+    CHECK(m->isStandardMode());
+    CHECK(m->gcodePrograms().size() == 2);
+    // Confirmado: se borra lo hecho y cambia de modo
+    CHECK(w.requestWorkMode(board::WorkMode::Pcb, 1, true));
+    CHECK_FALSE(m->isStandardMode());
+    CHECK(m->gcodePrograms().isEmpty());
+    // Sin trabajo, cambia sin preguntar
+    popup::lastMessages().clear();
+    CHECK(w.requestWorkMode(board::WorkMode::Standard));
+    CHECK(popup::lastMessages().isEmpty());
+    for (int i = w.documentCount() - 1; i >= 0; --i) {
+        w.switchDocument(i);
+        m->setModified(false);
+    }
+    popup::setAutomaticAnswers(false);
+}
+
+namespace {
+QString writeTestZip(const QString &path, const QList<QPair<QString, QByteArray>> &entries)
+{
+    mz_zip_archive zip{};
+    REQUIRE(mz_zip_writer_init_heap(&zip, 0, 0));
+    for (const auto &e : entries)
+        REQUIRE(mz_zip_writer_add_mem(&zip, e.first.toUtf8().constData(), e.second.constData(),
+                                      static_cast<size_t>(e.second.size()), MZ_DEFAULT_COMPRESSION));
+    void *buf = nullptr;
+    size_t size = 0;
+    REQUIRE(mz_zip_writer_finalize_heap_archive(&zip, &buf, &size));
+    QFile f(path);
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(static_cast<const char *>(buf), static_cast<qsizetype>(size));
+    mz_zip_writer_end(&zip);
+    mz_free(buf);
+    return path;
+}
+} // namespace
+
+TEST_CASE("Actualizador: versiones, publicación de GitHub, paquete e instalación")
+{
+    using namespace adza::app::update;
+    // Versiones
+    CHECK(compareVersions("0.14.8", "0.14.7") > 0);
+    CHECK(compareVersions("v0.14.10", "0.14.9") > 0);
+    CHECK(compareVersions("0.15", "0.14.99") > 0);
+    CHECK(compareVersions("v1.0.0", "1.0") == 0);
+    CHECK(compareVersions("0.14.7", "0.14.8") < 0);
+    // Publicación: elige el ZIP portable y su .sha256
+    const QByteArray json = R"({"tag_name":"v0.15.0","name":"Adza 0.15","body":"- Novedad","html_url":"https://github.com/x/y/releases/v0.15.0",
+        "assets":[{"name":"notas.txt","browser_download_url":"https://e/notas.txt","size":10},
+                  {"name":"fuente.zip","browser_download_url":"https://e/fuente.zip","size":5},
+                  {"name":"AdzaPCB_portable.zip","browser_download_url":"https://e/AdzaPCB_portable.zip","size":52428800},
+                  {"name":"AdzaPCB_portable.zip.sha256","browser_download_url":"https://e/AdzaPCB_portable.zip.sha256","size":90}]})";
+    QString err;
+    const auto r = parseRelease(json, err);
+    REQUIRE(r);
+    CHECK(r->version == "0.15.0");
+    CHECK(r->assetName == "AdzaPCB_portable.zip");
+    CHECK(r->assetUrl.toString() == "https://e/AdzaPCB_portable.zip");
+    CHECK(r->checksumUrl.toString() == "https://e/AdzaPCB_portable.zip.sha256");
+    CHECK_FALSE(parseRelease(R"({"tag_name":"v1.0.0","assets":[]})", err));
+    CHECK(err.contains(".zip"));
+    CHECK_FALSE(parseRelease("no es json", err));
+    CHECK(parseChecksum("ABCDEF0123456789abcdef0123456789ABCDEF0123456789abcdef0123456789  AdzaPCB_portable.zip\n")
+          == "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789");
+    CHECK(parseChecksum("nada").isEmpty());
+    // Paquete: se quita la carpeta común y debe traer el ejecutable
+    QTemporaryDir tmp;
+    const QString zip = writeTestZip(tmp.path() + "/p.zip", {{"AdzaPCB_portable/Adza_pcb_studio.exe", "EXE"},
+                                                             {"AdzaPCB_portable/platforms/qwindows.dll", "DLL"},
+                                                             {"AdzaPCB_portable/VERSION.txt", "0.15.0"}});
+    const QString ready = extractPackage(zip, tmp.path() + "/prep", "Adza_pcb_studio.exe", err);
+    INFO(err.toStdString());
+    REQUIRE_FALSE(ready.isEmpty());
+    CHECK(QFile::exists(ready + "/Adza_pcb_studio.exe"));
+    CHECK(QFile::exists(ready + "/platforms/qwindows.dll"));
+    const QString noExe = writeTestZip(tmp.path() + "/n.zip", {{"otra/cosa.txt", "x"}});
+    CHECK(extractPackage(noExe, tmp.path() + "/prep2", "Adza_pcb_studio.exe", err).isEmpty());
+    CHECK(err.contains("Adza_pcb_studio.exe"));
+    // Script: espera al proceso, copia, vuelve a abrir
+    const QString script = installScript("C:/Temp/AdzaActualizacion/nueva_version", "C:/Apps/AdzaPCB_portable", 4242, "Adza_pcb_studio.exe");
+    CHECK(script.contains("PID eq 4242"));
+    CHECK(script.contains("robocopy"));
+    const bool startsExe = script.contains("C:\\Apps\\AdzaPCB_portable\\Adza_pcb_studio.exe")
+                           || script.contains("C:/Apps/AdzaPCB_portable\\Adza_pcb_studio.exe");
+    CHECK(startsExe);
+    // Ventana: con una versión más nueva se puede instalar; con la misma, no
+    UpdateDialog dlg;
+    Release newer = *r;
+    dlg.showRelease(newer);
+    CHECK(dlg.findChild<QPushButton *>("instalarActualizacion")->isEnabled());
+    CHECK(dlg.findChild<QLabel *>("estadoActualizacion")->text().contains("0.15.0"));
+    Release same = *r;
+    same.version = dlg.installedVersion();
+    dlg.showRelease(same);
+    CHECK_FALSE(dlg.findChild<QPushButton *>("instalarActualizacion")->isEnabled());
+    CHECK(dlg.findChild<QLabel *>("estadoActualizacion")->text().contains("última versión"));
+    // Configuración (engrane) → Buscar actualizaciones
+    MainWindow w;
+    auto *menu = w.findChild<QMenu *>("menuConfiguracion");
+    REQUIRE(menu);
+    emit menu->aboutToShow();
+    bool found = false;
+    for (QAction *a : menu->actions())
+        found = found || a == w.commands()->action("ayuda.actualizar");
+    CHECK(found);
 }
 
 // PCB reales (opcional): ADZA_PCB_REALES=<carpeta> con subcarpetas de salidas de CAM
@@ -7460,17 +7654,59 @@ TEST_CASE("Rediseño ronda 2: pestañas de proyectos, navegador flotante y cinta
     CHECK_FALSE(m->at(0).visible);
     eye->click();
     CHECK(m->at(0).visible);
-    // Un clic en «Placa» abre su sección flotante en Preparar
+    // Un clic en «Placa» solo la resalta en el visor; el doble clic abre su ventana (marcada
+    // en naranja en el navegador)
     emit nav->tree()->itemClicked(nav->item("placa"), 0);
+    CHECK(w.floatingSection().isEmpty());
+    CHECK(w.viewer()->highlight().size() == 1);
+    emit nav->tree()->itemDoubleClicked(nav->item("placa"), 0);
     CHECK(w.floatingSection() == "placa");
-    // Operación: aparece en el navegador de Operaciones y la selecciona
+    CHECK(nav->marked().contains("placa"));
+    CHECK(nav->item("placa")->foreground(0).color() == theme::accent());
+    // Esc escalonado: «Medir» → vuelve a «Desplazar»; luego cierra la ventana; luego quita el resaltado
+    w.commands()->action("vista.medir")->trigger();
+    CHECK(w.viewer()->tool() == PcbViewer::Tool::Measure);
+    QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(w.viewer(), &esc);
+    CHECK(w.viewer()->tool() == PcbViewer::Tool::Pan);
+    CHECK(w.findChild<QAction *>("desplazar")->isChecked());
+    CHECK(w.floatingSection() == "placa");
+    QApplication::processEvents();
+    QKeyEvent esc2(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(w.viewer(), &esc2);
+    CHECK(w.floatingSection().isEmpty());
+    CHECK_FALSE(nav->marked().contains("placa"));
+    CHECK(w.handleEscape());
+    CHECK(w.viewer()->highlight().isEmpty());
+    CHECK_FALSE(w.handleEscape());   // ya no queda nada
+    // Operación: un clic la elige sin abrir su ventana; el doble clic la abre; Esc la cierra
     w.operationsPage()->addOperation(adza::cam::OperationType::Contour);
     QApplication::processEvents();
     auto *navOps = w.navigator(MainWindow::TabOperations);
     REQUIRE(navOps->item("operacion_0"));
+    w.operationsPage()->selectOperation(-1);
+    w.showTab(MainWindow::TabOperations);
+    auto *opWin = w.operationsPage()->findChild<FloatingPanel *>();
+    REQUIRE(opWin);
     emit navOps->tree()->itemClicked(navOps->item("operacion_0"), 0);
+    CHECK(w.operationsPage()->selectedOperation() == 0);
+    bool anyOpWindow = false;
+    for (auto *f : w.operationsPage()->findChildren<FloatingPanel *>())
+        anyOpWindow = anyOpWindow || (f->property("ventanaOperacion").toBool() && f->isVisible());
+    CHECK_FALSE(anyOpWindow);
+    emit navOps->tree()->itemDoubleClicked(navOps->item("operacion_0"), 0);
     CHECK(w.currentTab() == MainWindow::TabOperations);
     CHECK(w.operationsPage()->selectedOperation() == 0);
+    anyOpWindow = false;
+    for (auto *f : w.operationsPage()->findChildren<FloatingPanel *>())
+        anyOpWindow = anyOpWindow || (f->property("ventanaOperacion").toBool() && f->isVisible());
+    CHECK(anyOpWindow);
+    CHECK(w.handleEscape());
+    anyOpWindow = false;
+    for (auto *f : w.operationsPage()->findChildren<FloatingPanel *>())
+        anyOpWindow = anyOpWindow || (f->property("ventanaOperacion").toBool() && f->isVisible());
+    CHECK_FALSE(anyOpWindow);
+    w.operationsPage()->selectOperation(0);
     // Pestaña nueva: proyecto vacío; al volver, el primero sigue con sus capas y su operación
     const int opsBefore = m->operationCount();
     CHECK(w.addDocument() == 1);

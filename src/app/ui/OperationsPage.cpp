@@ -524,12 +524,25 @@ int OperationsPage::addOperation(OperationType type)
     return i;
 }
 
-void OperationsPage::selectOperation(int index)
+void OperationsPage::selectOperation(int index, bool openWindow)
 {
+    quietSelect_ = !openWindow;
     if (index >= 0 && index < tree_->topLevelItemCount())
         tree_->setCurrentItem(tree_->topLevelItem(index));
     else
         tree_->setCurrentItem(nullptr);
+    quietSelect_ = false;
+    if (openWindow)
+        updateOperationWindow(selectedOperation());   // ya elegida: solo abre su ventana
+}
+
+bool OperationsPage::closeOperationWindow()
+{
+    if (!opWindow_ || !opWindow_->isVisible())
+        return false;
+    opWindow_->hide();
+    viewer_->setFitInsets(QMargins(navInset_, 0, 0, 50));
+    return true;
 }
 
 int OperationsPage::selectedOperation() const
@@ -1120,7 +1133,8 @@ void OperationsPage::updateOperationWindow(int i)
 {
     if (!opWindow_)
         return;
-    const bool show = !simple_ && i >= 0 && i < model_->operationCount();
+    // Elegir sin abrir (un clic en el navegador): si ya estaba abierta, sigue a la elegida
+    const bool show = !simple_ && i >= 0 && i < model_->operationCount() && (!quietSelect_ || opWindow_->isVisible());
     // Libres: el navegador (izquierda), la ventana de la operación (derecha) y la barra de vista (abajo)
     viewer_->setFitInsets(QMargins(navInset_, 0, show ? opWindow_->width() + 20 : 0, 50));
     if (show) {

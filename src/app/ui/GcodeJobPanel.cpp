@@ -20,6 +20,7 @@
 #include <QInputDialog>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QTimer>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -399,8 +400,23 @@ bool GcodeJobPanel::programBounds(int index, double &x0, double &y0, double &x1,
            && gcode::feedBounds(*job_->programs[static_cast<size_t>(index)], x0, y0, x1, y1);
 }
 
+QList<int> GcodeJobPanel::affectedPrograms() const
+{
+    const auto &progs = model_->gcodePrograms();
+    const int t = placementTarget();
+    QList<int> out;
+    if (t < 0 || t >= progs.size())
+        return out;
+    const bool all = applyAll_->isChecked() && progs.size() > 1 && !editingGroup();
+    for (int i = 0; i < progs.size(); ++i)
+        if (i == t || all || (editingGroup() && progs[i].group == progs[t].group))
+            out << i;
+    return out;
+}
+
 void GcodeJobPanel::populateTransform()
 {
+    QTimer::singleShot(0, this, [this] { emit targetsChanged(affectedPrograms()); });
     loading_ = true;
     const auto &progs = model_->gcodePrograms();
     const bool grp = editingGroup();

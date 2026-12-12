@@ -55,7 +55,11 @@ public:
     OperationsPage(ProjectModel *model, ToolLibraryStore *tools, MachineFn machine, QWidget *parent = nullptr);
 
     int addOperation(cam::OperationType type);
-    void selectOperation(int index);
+    /// Elige la operación `index`. Con `openWindow` falso solo la resalta (un clic en el
+    /// navegador); la ventana de la operación se abre con doble clic.
+    void selectOperation(int index, bool openWindow = true);
+    /// Cierra la ventana de la operación sin cambiar la elegida (Esc).
+    bool closeOperationWindow();
     int selectedOperation() const;
     /// Mueve la seleccionada `delta` posiciones (−1 sube, +1 baja).
     void moveSelected(int delta);
@@ -128,6 +132,7 @@ private:
     QHBoxLayout *chips_ = nullptr;
     QList<QToolButton *> chipButtons_;
     QList<QWidget *> chipSeparators_;
+    bool quietSelect_ = false;   ///< elegir sin abrir la ventana
     int navInset_ = 0;
     QLabel *stripTotal_ = nullptr;
     QStringList lastWarnings_;

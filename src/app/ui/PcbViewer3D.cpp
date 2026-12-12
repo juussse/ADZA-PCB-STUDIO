@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 #include "PcbViewer3D.h"
 #include "Theme.h"
+#include "PcbViewer.h"   // materialColor
 #include "ViewCube.h"
 
+#include "gcode/GcodeProgram.h"
 #include "services/CamContextBuilder.h"
 #include "services/ProjectModel.h"
 
@@ -84,13 +86,40 @@ PcbViewer3D::PcbViewer3D(ProjectModel *model, QWidget *parent) : QWidget(parent)
     connect(model_, &ProjectModel::layerChanged, this, reshape);
     connect(model_, &ProjectModel::boardChanged, this, reshape);
     connect(model_, &ProjectModel::placementChanged, this, reshape);
+    connect(model_, &ProjectModel::materialChanged, this, reshape);
+    connect(model_, &ProjectModel::workModeChanged, this, reshape);
     connect(model_, &ProjectModel::operationChanged, this, [this](int) { update(); });
     connect(model_, &ProjectModel::operationsChanged, this, [this] { update(); });
+}
+
+void PcbViewer3D::setStandardPrograms(std::vector<std::shared_ptr<const gcode::Program>> programs)
+{
+    programs_ = std::move(programs);
+    programPath_ = QPainterPath();
+    for (const auto &pr : programs_) {
+        if (!pr)
+            continue;
+        // Solo lo que corta (por debajo de la superficie); en programas grandes, uno de cada pocos
+        const size_t step = std::max<size_t>(1, pr->moves.size() / 40000);
+        for (size_t i = 0; i < pr->moves.size(); i += step) {
+            const auto &mv = pr->moves[i];
+            if (mv.kind == gcode::MoveKind::Rapid || std::min(mv.from.z, mv.to.z) >= 0)
+                continue;
+            programPath_.moveTo(mv.from.x, mv.from.y);
+            programPath_.lineTo(mv.to.x, mv.to.y);
+        }
+    }
+    update();
 }
 
 void PcbViewer3D::invalidateFaces()
 {
     faceDirty_[0] = faceDirty_[1] = true;
+}
+
+double PcbViewer3D::thickness() const
+{
+    return model_->isStandardMode() ? std::max(0.1, model_->material().thickness) : model_->board().thickness;
 }
 
 QRectF PcbViewer3D::boardRect() const
@@ -104,6 +133,17 @@ void PcbViewer3D::ensureBoard()
     if (!shapeDirty_)
         return;
     shapeDirty_ = false;
+    if (model_->isStandardMode()) {
+        // Sender: el material base (madera, metal, plástico…) desde el origen de trabajo
+        const auto &m = model_->material();
+        boardBounds_ = QRectF(0, 0, std::max(1.0, m.width), std::max(1.0, m.height));
+        boardShape_ = QPainterPath();
+        boardShape_.addRect(boardBounds_);
+        const double k = std::clamp(1024.0 / std::max(boardBounds_.width(), boardBounds_.height()), 1.0, 20.0);
+        texMap_ = QTransform(k, 0, 0, -k, -boardBounds_.left() * k, boardBounds_.bottom() * k);
+        invalidateFaces();
+        return;
+    }
     // La placa es su contorno (aunque la capa esté oculta: es la pieza física), colocado
     // como en el resto de las vistas; sin contorno, la caja del diseño.
     QPainterPath shape;
@@ -151,6 +191,19 @@ QImage PcbViewer3D::renderFace(bool bottom) const
     QPainter p(&img);
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setTransform(texMap_);
+    if (model_->isStandardMode()) {
+        // Material del Sender con su color (no como una PCB), con un leve degradado
+        const QColor c = materialColor(model_->material().type);
+        QLinearGradient g(r.topLeft(), r.bottomRight());
+        g.setColorAt(0, c.lighter(108));
+        g.setColorAt(1, c.darker(108));
+        p.fillPath(boardShape_, g);
+        QPen edge(c.darker(140), 1.2);
+        edge.setCosmetic(true);
+        p.setPen(edge);
+        p.drawPath(boardShape_);
+        return img;
+    }
 
     using LF = layers::LayerFunction;
     const LF copperF = bottom ? LF::BottomCopper : LF::TopCopper;
@@ -214,7 +267,7 @@ QImage PcbViewer3D::renderFace(bool bottom) const
 void PcbViewer3D::fitToBoard()
 {
     const QRectF r = boardRect();
-    cam_.target = {r.center().x(), r.center().y(), -model_->board().thickness / 2};
+    cam_.target = {r.center().x(), r.center().y(), -thickness() / 2};
     const double diag = std::hypot(r.width(), r.height());
     cam_.distance = std::max(30.0, diag / (2 * std::tan(cam_.fovDeg * kDeg / 2)) * 1.25);
     update();
@@ -352,7 +405,7 @@ void PcbViewer3D::drawGround(QPainter &p, const QRectF &board, double z)
     }
     // Ejes X e Y del origen a lo largo del plano, también desvanecidos
     const auto &bd = model_->board();
-    const QPointF o = bd.stockDefined ? QPointF(bd.stockOrigin.x, bd.stockOrigin.y) : QPointF(0, 0);
+    const QPointF o = bd.stockDefined && !model_->isStandardMode() ? QPointF(bd.stockOrigin.x, bd.stockOrigin.y) : QPointF(0, 0);
     p.setRenderHint(QPainter::Antialiasing, true);
     for (int axis = 0; axis < 2; ++axis) {
         const QColor base = axis == 0 ? QColor(230, 110, 70) : QColor(150, 160, 170);
@@ -412,7 +465,8 @@ void PcbViewer3D::drawBoardSides(QPainter &p, double t)
         }
     }
     std::sort(quads.begin(), quads.end(), [](const Quad &a, const Quad &b) { return a.dist > b.dist; });
-    const QColor edge(150, 138, 84);   // canto de FR-4
+    // Canto de FR-4, o del material del Sender
+    const QColor edge = model_->isStandardMode() ? materialColor(model_->material().type).darker(125) : QColor(150, 138, 84);
     const Projector pr(cam_, width(), height());
     for (const Quad &q : quads) {
         QPolygonF poly;
@@ -440,7 +494,7 @@ void PcbViewer3D::paintEvent(QPaintEvent *)
     p.setRenderHint(QPainter::Antialiasing, !moving);
 
     const QRectF r = boardBounds_;
-    const double t = model_->board().thickness;
+    const double t = thickness();
     const Vec3 cam = cam_.position();
     const bool fromAbove = cam.z > 0;
     const bool fromBelow = cam.z < -t;
@@ -466,7 +520,7 @@ void PcbViewer3D::paintEvent(QPaintEvent *)
 
         // Material sin cortar alrededor (si se definió): solo su silueta
         const auto &b = model_->board();
-        if (b.stockDefined) {
+        if (b.stockDefined && !model_->isStandardMode()) {
             const QRectF st(b.stockOrigin.x, b.stockOrigin.y, b.stockWidth, b.stockHeight);
             QTransform Ts;
             if (planeTransform(zFace, st, Ts)) {
@@ -479,6 +533,17 @@ void PcbViewer3D::paintEvent(QPaintEvent *)
                 p.drawRect(st);
                 p.restore();
             }
+        }
+        // Sender: los cortes de los programas sobre el material
+        if (model_->isStandardMode() && fromAbove && !programPath_.isEmpty()) {
+            p.save();
+            p.setTransform(T);
+            QPen pen(QColor(41, 128, 185), 1.4);
+            pen.setCosmetic(true);
+            p.setPen(pen);
+            p.setBrush(Qt::NoBrush);
+            p.drawPath(programPath_);
+            p.restore();
         }
         // Trayectorias de las operaciones de la cara visible
         const auto visSide = fromBelow ? board::MachiningSide::Bottom : board::MachiningSide::Top;
@@ -504,7 +569,7 @@ void PcbViewer3D::paintEvent(QPaintEvent *)
 
     // Ejes en el origen de trabajo (o del diseño)
     const auto &b = model_->board();
-    const Vec3 o = b.stockDefined ? Vec3{b.stockOrigin.x, b.stockOrigin.y, 0} : Vec3{0, 0, 0};
+    const Vec3 o = b.stockDefined && !model_->isStandardMode() ? Vec3{b.stockOrigin.x, b.stockOrigin.y, 0} : Vec3{0, 0, 0};
     const double L = std::max(5.0, std::min(r.width(), r.height()) * 0.15);
     struct Axis {
         Vec3 d;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "MainWindow.h"
+#include "UpdateDialog.h"
 
 #include "BoardSetupPanel.h"
 #include "CalibrationPage.h"
@@ -74,6 +75,7 @@
 #include <QColorDialog>
 #include <QDateTime>
 #include <QDir>
+#include <QProcess>
 #include <QJsonArray>
 #include <QStandardPaths>
 #include <QUrl>
@@ -422,7 +424,19 @@ MainWindow::MainWindow(QWidget *parent)
             showTab(TabOperations);
             opsPage_->selectOperation(i);
         });
+        connect(nav, &NavigatorPanel::programRequested, this, [this](int i) {
+            gcodePanel_->selectProgram(i);
+            refreshNavigatorMarks();
+        });
+        connect(nav, &NavigatorPanel::itemSelected, this, [this, nav](const QString &key) { navigatorSelected(nav, key); });
     }
+    connect(gcodePanel_, &GcodeJobPanel::targetsChanged, this, [this] { refreshNavigatorMarks(); });
+    for (auto sig : {&ProjectModel::layersReset, &ProjectModel::documentReset})
+        connect(model_, sig, this, [this] {
+            viewer_->setHighlight({});
+            opsPage_->viewer()->setHighlight({});
+        });
+    qApp->installEventFilter(this);   // Esc escalonado (handleEscape)
     if (store_->ensureDefault())
         messages_->addMessage(Severity::Info, QString(),
                               QStringLiteral("Se creó el perfil de máquina «Genmitsu 3020-PRO MAX V2» en %1")
@@ -431,6 +445,7 @@ MainWindow::MainWindow(QWidget *parent)
     refreshToolSummary();
     updateTitle();
     setExpertMode(QSettings().value(QStringLiteral("interfaz/experto"), true).toBool());
+    QTimer::singleShot(4000, this, &MainWindow::checkUpdatesAtStart);
     applyWorkMode(false);
     // Como en A1: sin panel lateral fijo; el navegador abre cada sección en una ventana flotante
     setSidebarCollapsed(true);
@@ -523,6 +538,27 @@ QWidget *MainWindow::buildTopBar()
         rec->setMenu(menu);
         connect(menu, &QMenu::aboutToShow, this, [this, menu] { fillHeightMapRecovery(menu); });
         app->addWidget(rec);
+    }
+    // Configuración (engrane): actualizaciones, atajos, nivel de detalle y color de acento
+    {
+        auto *cfg = new QToolButton;
+        cfg->setObjectName(QStringLiteral("botonConfiguracion"));
+        cfg->setIcon(icons::icon(QStringLiteral("cog"), Qt::white));
+        cfg->setIconSize(QSize(16, 16));
+        cfg->setToolTip(QStringLiteral("Configuración"));
+        cfg->setPopupMode(QToolButton::InstantPopup);
+        auto *menu = new QMenu(cfg);
+        menu->setObjectName(QStringLiteral("menuConfiguracion"));
+        cfg->setMenu(menu);
+        connect(menu, &QMenu::aboutToShow, this, [this, menu] {
+            menu->clear();
+            for (const char *id : {"ayuda.actualizar", "ayuda.atajos", "vista.modoExperto"})
+                if (QAction *a = commands_->action(QLatin1String(id)))
+                    menu->addAction(a);
+            if (auto *acc = findChild<QMenu *>(QStringLiteral("menuAcento")))
+                menu->addMenu(acc);
+        });
+        app->addWidget(cfg);
     }
     // Selector del modo de trabajo, a la izquierda de las pestañas
     modeSelector_ = new QToolButton;
@@ -947,6 +983,7 @@ void MainWindow::returnFloatingSection()
         sec.railButton->setChecked(false);
     floating_ = -1;
     floatPanel_->hide();
+    refreshNavigatorMarks();
 }
 
 void MainWindow::toggleFloatingSection(const QString &key)
@@ -985,6 +1022,114 @@ void MainWindow::toggleFloatingSection(const QString &key)
     floatPanel_->raise();
     if (sec.railButton)
         sec.railButton->setChecked(true);
+    refreshNavigatorMarks();
+}
+
+void MainWindow::navigatorSelected(NavigatorPanel *nav, const QString &key)
+{
+    // Un clic en el navegador solo resalta en el visor lo que se ve (capa, placa, material,
+    // programa); la ventana se abre con doble clic
+    PcbViewer *v = nav == navOps_ ? opsPage_->viewer() : viewer_;
+    QList<QRectF> rects;
+    const auto &b = model_->board();
+    if (key.startsWith(QLatin1String("capa_"))) {
+        const QRectF r = model_->placedBounds(key.mid(5).toInt());
+        if (r.isValid())
+            rects << r;
+    } else if (key == QLatin1String("placa")) {
+        const QRectF r = b.stockDefined ? QRectF(b.stockOrigin.x, b.stockOrigin.y, b.stockWidth, b.stockHeight)
+                                        : model_->designBounds();
+        if (r.isValid())
+            rects << r;
+    } else if (key == QLatin1String("material")) {
+        const auto &m = model_->material();
+        rects << QRectF(0, 0, m.width, m.height);
+    } else if (key.startsWith(QLatin1String("programa_"))) {
+        const QRectF r = v->programBounds(key.mid(9).toInt());
+        if (r.isValid())
+            rects << r;
+    } else if (key == QLatin1String("programa")) {
+        for (int i = 0; i < model_->gcodePrograms().size(); ++i)
+            if (const QRectF r = v->programBounds(i); r.isValid())
+                rects << r;
+    } else if (key.startsWith(QLatin1String("operacion_")) && nav == navOps_) {
+        opsPage_->selectOperation(key.mid(10).toInt(), false);
+    }
+    v->setHighlight(rects);
+}
+
+void MainWindow::refreshNavigatorMarks()
+{
+    // En naranja: la sección abierta a la derecha y, en «Programas G-code», los programas
+    // elegidos en su tabla (el elegido, su grupo o todos, según la colocación)
+    QStringList marks;
+    const QString sec = floatingSection();
+    if (!sec.isEmpty())
+        marks << sec;
+    QList<QRectF> rects;
+    if (sec == QLatin1String("programa"))
+        for (int i : gcodePanel_->affectedPrograms()) {
+            marks << QStringLiteral("programa_%1").arg(i);
+            if (const QRectF r = viewer_->programBounds(i); r.isValid())
+                rects << r;
+        }
+    if (navPrep_)
+        navPrep_->setMarked(marks);
+    if (sec == QLatin1String("programa")) {
+        viewer_->setHighlight(rects);
+        programHighlight_ = true;
+    } else if (programHighlight_) {
+        viewer_->setHighlight({});
+        programHighlight_ = false;
+    }
+}
+
+bool MainWindow::handleEscape()
+{
+    const Tab t = currentTab();
+    PcbViewer *v = t == TabPrepare ? viewer_ : t == TabOperations ? opsPage_->viewer() : nullptr;
+    // 1) Lo que esté a medias: una medición, colocar fiduciales…
+    if (v && v->cancelAction())
+        return true;
+    // 2) La herramienta (p. ej. «Medir») se deja: vuelve a «Desplazar»
+    if (v && v->tool() != PcbViewer::Tool::Pan) {
+        if (QAction *pan = v == viewer_ ? findChild<QAction *>(QStringLiteral("desplazar")) : nullptr) {
+            pan->setChecked(true);
+            pan->trigger();
+        }
+        v->setTool(PcbViewer::Tool::Pan);
+        return true;
+    }
+    // 3) Lo resaltado y la ventana flotante de la derecha
+    if (v && !v->highlight().isEmpty() && floatingSection().isEmpty()) {
+        v->setHighlight({});
+        return true;
+    }
+    if (t == TabPrepare && !floatingSection().isEmpty()) {
+        returnFloatingSection();
+        return true;
+    }
+    if (t == TabOperations && opsPage_->closeOperationWindow())
+        return true;
+    if (t == TabCnc && cncPage_->machinesWindow()->isVisible()) {
+        cncPage_->machinesWindow()->hide();
+        return true;
+    }
+    return false;
+}
+
+bool MainWindow::eventFilter(QObject *o, QEvent *e)
+{
+    if (e->type() == QEvent::KeyPress && e != lastEscape_ && static_cast<QKeyEvent *>(e)->key() == Qt::Key_Escape
+        && static_cast<QKeyEvent *>(e)->modifiers() == Qt::NoModifier) {
+        lastEscape_ = e;   // el mismo evento pasa por cada padre: se atiende una vez
+        QTimer::singleShot(0, this, [this] { lastEscape_ = nullptr; });
+        auto *w = qobject_cast<QWidget *>(o);
+        if (w && w->window() == this && !QApplication::activePopupWidget() && !QApplication::activeModalWidget()
+            && handleEscape())
+            return true;
+    }
+    return QMainWindow::eventFilter(o, e);
 }
 
 QWidget *MainWindow::buildPlaceholder(const QString &title, const QString &stage, const QString &body)
@@ -1210,6 +1355,9 @@ void MainWindow::registerCommands()
             K(Qt::CTRL | Qt::SHIFT | Qt::Key_E), g, QStringLiteral("AYUDA"),
             QStringLiteral("Describir un error en el momento en que ocurre (se guarda con lo que se hizo justo antes)")},
            [this] { reportError(); });
+    c->add({QStringLiteral("ayuda.actualizar"), QStringLiteral("Buscar actualizaciones"), QStringLiteral("refresh"), K(), g,
+            QStringLiteral("AYUDA"), QStringLiteral("Descarga e instala la última versión publicada, sin desinstalar nada")},
+           [this] { openUpdateDialog(pendingRelease_); });
     c->add({QStringLiteral("ayuda.atajos"), QStringLiteral("Atajos de teclado"), QStringLiteral("bolt"), K(Qt::CTRL | Qt::SHIFT | Qt::Key_K), g,
             QStringLiteral("AYUDA"), QStringLiteral("Ver y cambiar los atajos de todos los comandos")},
            [this] { openShortcutsDialog(); });
@@ -1221,7 +1369,7 @@ void MainWindow::registerCommands()
                      "G-code ya generado sobre un material base, con la misma calibración, simulación y envío"}}) {
         QAction *a = c->add({QLatin1String(id), QString::fromUtf8(name), QString(), K(), g, QStringLiteral("MODO"),
                              QString::fromUtf8(tip), true},
-                            [this, mode = mode] { setWorkMode(mode); });
+                            [this, mode = mode] { requestWorkMode(mode); });
         modeGroup->addAction(a);
     }
     c->action(QStringLiteral("modo.pcb"))->setChecked(true);
@@ -1331,6 +1479,7 @@ void MainWindow::buildMenus()
     auto *mHelp = menuBar()->addMenu(QStringLiteral("A&yuda"));
     // Registro de uso (monitoreo del flujo de trabajo, solo en este equipo)
     mHelp->addAction(c->action(QStringLiteral("ayuda.atajos")));
+    mHelp->addAction(c->action(QStringLiteral("ayuda.actualizar")));
     mHelp->addAction(c->action(QStringLiteral("ayuda.reportarError")));
     auto *mUsage = mHelp->addMenu(QStringLiteral("Registro de uso"));
     mUsage->setObjectName(QStringLiteral("menuRegistroUso"));
@@ -1663,6 +1812,7 @@ void MainWindow::refreshStandardJob()
         if (standardJob_) {
             standardJob_.reset();
             viewer_->setStandardPrograms({});
+            viewer3d_->setStandardPrograms({});
             simPage_->loadFiles({});
         }
         return;
@@ -1673,6 +1823,7 @@ void MainWindow::refreshStandardJob()
     sectionsView_.reset();
     viewer_->setStandardMoveStates({});
     viewer_->setStandardPrograms(job->programs);
+    viewer3d_->setStandardPrograms(job->programs);
     simPage_->loadFiles(job->job.files, job->programs);   // ya interpretados con los límites de la máquina
     refreshSections();
 }
@@ -1936,6 +2087,88 @@ void MainWindow::setWorkMode(board::WorkMode m, bool animated)
     else
         model_->setWorkMode(m);
     animateMode_ = true;
+}
+
+bool MainWindow::requestWorkMode(board::WorkMode m, int autoChoice, bool autoConfirm)
+{
+    if (m == model_->workMode() || model_->isEmptyDocument()) {
+        setWorkMode(m);
+        return m == model_->workMode();
+    }
+    const bool toStd = m == board::WorkMode::Standard;
+    const QString target = toStd ? QStringLiteral("Sender G-code") : QStringLiteral("Fresado PCB");
+    const QString what = toStd ? QStringLiteral("capas, placa y operaciones de PCB") : QStringLiteral("programas G-code");
+    const int c = popup::choice(this, QStringLiteral("Cambiar a %1").arg(target),
+                                QStringLiteral("Este archivo ya tiene trabajo (%1). Si lo cambia a «%2» se borrará lo hecho "
+                                               "en él.\n\nPuede crear un archivo nuevo en «%2» y conservar este.")
+                                    .arg(what, target),
+                                {QStringLiteral("Crear un archivo nuevo"), QStringLiteral("Continuar y borrar"),
+                                 QStringLiteral("Cancelar")},
+                                autoChoice);
+    if (c == 0) {
+        if (addDocument() < 0) {
+            applyWorkMode(false);
+            return false;
+        }
+        setWorkMode(m);
+        return true;
+    }
+    if (c == 1 && popup::question(this, QStringLiteral("Confirmar"),
+                                  QStringLiteral("¿Seguro? Se borrará %1 de este archivo y no se puede deshacer.").arg(what),
+                                  false, autoConfirm ? 1 : 0)) {
+        ProjectDocument blank;
+        blank.mode = m;
+        blank.filePath = model_->filePath();
+        model_->loadDocument(blank);
+        model_->setModified(true);
+        setWorkMode(m);
+        usage(QStringLiteral("operacion"), {{QStringLiteral("nombre"), QStringLiteral("modo_trabajo_borrando")}});
+        return true;
+    }
+    applyWorkMode(false);   // vuelve a marcar el modo actual en el menú
+    return false;
+}
+
+void MainWindow::openUpdateDialog(const std::optional<update::Release> &known)
+{
+    usage(QStringLiteral("operacion"), {{QStringLiteral("nombre"), QStringLiteral("buscar_actualizaciones")}});
+    UpdateDialog dlg(this);
+    QString script;
+    connect(&dlg, &UpdateDialog::installReady, this, [&script](const QString &s) { script = s; });
+    if (known)
+        dlg.showRelease(*known);
+    else
+        QTimer::singleShot(0, &dlg, &UpdateDialog::check);
+    dlg.exec();
+    if (script.isEmpty())
+        return;
+    // Se cierra como siempre (pide guardar lo pendiente); si se cancela, no se instala
+    if (!close())
+        return;
+    QProcess::startDetached(QStringLiteral("cmd.exe"), {QStringLiteral("/c"), QDir::toNativeSeparators(script)});
+    QTimer::singleShot(0, qApp, &QApplication::quit);
+}
+
+void MainWindow::checkUpdatesAtStart()
+{
+    // Al abrir (si está activado): solo avisa; nada se descarga sin pedirlo
+    if (!QSettings().value(QStringLiteral("actualizaciones/alIniciar"), true).toBool()
+        || QGuiApplication::platformName() == QLatin1String("offscreen") || qEnvironmentVariableIsSet("ADZA_SIN_ACTUALIZAR")
+        || !update::Client::available())
+        return;
+    auto *client = new update::Client(this);
+    connect(client, &update::Client::failed, client, &QObject::deleteLater);
+    connect(client, &update::Client::checked, this, [this, client](const update::Release &r) {
+        client->deleteLater();
+        if (update::compareVersions(r.version, QApplication::applicationVersion()) <= 0)
+            return;
+        pendingRelease_ = r;
+        messages_->addMessage(Severity::Info, QString(),
+                              QStringLiteral("Hay una versión nueva de Adza PCB Studio (%1): Configuración → Buscar "
+                                             "actualizaciones")
+                                  .arg(r.version));
+    });
+    client->checkLatest(update::repository());
 }
 
 board::WorkMode MainWindow::workMode() const

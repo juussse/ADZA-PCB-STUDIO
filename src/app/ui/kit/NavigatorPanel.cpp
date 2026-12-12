@@ -4,6 +4,7 @@
 #include "services/ProjectModel.h"
 #include "layers/LayerClassifier.h"
 #include "ui/Icons.h"
+#include "ui/Theme.h"
 #include "ui/OperationsPage.h"
 
 #include <QEvent>
@@ -62,13 +63,21 @@ NavigatorPanel::NavigatorPanel(ProjectModel *model, QWidget *host) : QFrame(host
     tree_->setIconSize(QSize(14, 14));
     v->addWidget(tree_, 1);
     connect(collapse_, &QToolButton::clicked, this, [this] { setCollapsed(!isCollapsed()); });
+    // Un clic solo elige (y resalta en el visor lo que se ve); el doble clic abre la ventana
+    tree_->setExpandsOnDoubleClick(false);
     connect(tree_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem *it) {
+        emit itemSelected(it->data(0, kKeyRole).toString());
+    });
+    connect(tree_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *it) {
         const QString key = it->data(0, kKeyRole).toString();
         if (key.startsWith(QLatin1String("operacion_")))
             emit operationRequested(key.mid(10).toInt());
         else if (key.startsWith(QLatin1String("capa_")))
             emit sectionRequested(QStringLiteral("capas"));
-        else if (!key.isEmpty() && key != QLatin1String("operaciones") && key != QLatin1String("proyecto"))
+        else if (key.startsWith(QLatin1String("programa_"))) {
+            emit sectionRequested(QStringLiteral("programa"));
+            emit programRequested(key.mid(9).toInt());
+        } else if (!key.isEmpty() && key != QLatin1String("operaciones") && key != QLatin1String("proyecto"))
             emit sectionRequested(key);
     });
     connect(tree_, &QTreeWidget::itemExpanded, this, &NavigatorPanel::place);
@@ -211,8 +220,9 @@ void NavigatorPanel::rebuild()
         add(root, QStringLiteral("material"), QStringLiteral("cube"),
             QStringLiteral("Material: %1 × %2 × %3 mm").arg(mm(m.width), mm(m.height), mm(m.thickness)));
         auto *progs = add(root, QStringLiteral("programa"), QStringLiteral("folder"), QStringLiteral("Programas G-code"));
+        int k = 0;
         for (const auto &g : model_->gcodePrograms())
-            add(progs, QStringLiteral("programa"), QStringLiteral("code"), g.name);
+            add(progs, QStringLiteral("programa_%1").arg(k++), QStringLiteral("code"), g.name);
         progs->setExpanded(!collapsed.contains(QStringLiteral("programa")));
     }
     if (pcb) {
@@ -226,6 +236,7 @@ void NavigatorPanel::rebuild()
         add(root, QStringLiteral("archivos"), QStringLiteral("folder"), QStringLiteral("Archivos importados"));
     }
     root->setExpanded(true);
+    applyMarks();
     // «Material» de PCB abre la misma sección que la placa
     if (auto *it = item(QStringLiteral("material_pcb")))
         it->setData(0, kKeyRole, QStringLiteral("placa"));
@@ -271,6 +282,28 @@ bool NavigatorPanel::eventFilter(QObject *o, QEvent *e)
     if (o == host_ && (e->type() == QEvent::Resize || e->type() == QEvent::Show))
         place();
     return QFrame::eventFilter(o, e);
+}
+
+void NavigatorPanel::setMarked(const QStringList &keys)
+{
+    if (marked_ == keys)
+        return;
+    marked_ = keys;
+    applyMarks();
+}
+
+void NavigatorPanel::applyMarks()
+{
+    // En naranja (acento) lo que tiene abierta su ventana y lo elegido en ella
+    QTreeWidgetItemIterator it(tree_);
+    for (; *it; ++it) {
+        const QString key = (*it)->data(0, kKeyRole).toString();
+        const bool on = !key.isEmpty() && marked_.contains(key);
+        (*it)->setForeground(0, on ? QBrush(theme::accent()) : QBrush());
+        QFont f = (*it)->font(0);
+        f.setBold(on);
+        (*it)->setFont(0, f);
+    }
 }
 
 } // namespace adza::app

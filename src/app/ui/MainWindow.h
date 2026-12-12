@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include "services/Updater.h"
+
 #include "gcode/Transform.h"
 #include "board/WorkMaterial.h"
 #include "machine/MachineProfile.h"
@@ -98,12 +100,22 @@ public:
     class HomePage *homePage() const { return home_; }
     Tab currentTab() const;
     QWidget *page(Tab t) const;
+    /// Esc escalonado: cancela lo que esté a medias en el visor, luego vuelve a «Desplazar»
+    /// y después cierra la ventana flotante de la derecha. False si no había nada que hacer.
+    bool handleEscape();
     /// Modo simple (solo lo esencial) o experto (todos los ajustes).
     void setExpertMode(bool expert);
     bool isExpertMode() const { return expert_; }
     /// Modo de trabajo: PCB o Sender estándar (G-code ya generado sobre un material base).
     /// Se guarda con el proyecto. Al cambiarlo, la interfaz se adapta con una transición.
     void setWorkMode(board::WorkMode m, bool animated = true);
+    /// Cambio de modo pedido por el usuario: si el archivo ya tiene trabajo (capas, operaciones
+    /// o programas), avisa que se borraría y ofrece crear un archivo nuevo en el otro modo;
+    /// «Continuar» pide una segunda confirmación. `autoChoice` = respuesta en las pruebas
+    /// (0 archivo nuevo, 1 continuar y borrar, 2 cancelar). Devuelve true si cambió el modo.
+    /// Configuración → Buscar actualizaciones (con `known`, la ya encontrada al iniciar).
+    void openUpdateDialog(const std::optional<update::Release> &known = std::nullopt);
+    bool requestWorkMode(board::WorkMode m, int autoChoice = 2, bool autoConfirm = false);
     board::WorkMode workMode() const;
     /// Velo verde de la parte superior (modo Sender estándar).
     GradientVeil *modeVeil() const { return veil_; }
@@ -175,6 +187,7 @@ signals:
     void importFinished();
 
 protected:
+    bool eventFilter(QObject *o, QEvent *e) override;
     void closeEvent(QCloseEvent *) override;
     void dragEnterEvent(QDragEnterEvent *) override;
     void dropEvent(QDropEvent *) override;
@@ -283,6 +296,13 @@ private:
     QAction *actViewBottom_ = nullptr;
     QAction *actView3D_ = nullptr;
     QList<QAction *> actions2D_;
+    /// Navegador: un clic resalta en el visor; marcas en naranja de la sección abierta.
+    void navigatorSelected(class NavigatorPanel *nav, const QString &key);
+    void refreshNavigatorMarks();
+    QEvent *lastEscape_ = nullptr;
+    bool programHighlight_ = false;
+    void checkUpdatesAtStart();
+    std::optional<update::Release> pendingRelease_;
     LayerPanel *layerPanel_;
     QDockWidget *messagesDock_ = nullptr;
     static constexpr int kWindowStateVersion = 2;

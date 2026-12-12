@@ -7,6 +7,7 @@
 #include "calib/Calibration.h"
 #include "gcode/GcodeProgram.h"
 #include "machine/MachineProfile.h"
+#include "board/WorkMaterial.h"
 
 #include <QElapsedTimer>
 #include <QFutureWatcher>
@@ -28,6 +29,10 @@ class QVariantAnimation;
 #include <vector>
 
 namespace adza::app {
+
+/// Color del material base según su tipo (modo Sender estándar), en 2D y en 3D.
+QColor materialColor(board::MaterialType t);
+
 
 class ProjectModel;
 struct ToolpathGraphics;
@@ -101,6 +106,14 @@ public:
     /// Trayectorias de las operaciones
     void setShowOperations(bool on);
     void setSelectedOperation(int index);
+    /// Resalta en el color de acento lo elegido en el navegador (cajas en mm del mundo).
+    void setHighlight(const QList<QRectF> &worldRects);
+    /// Caja (mm, ya colocada) del programa G-code `i` del modo estándar; nula si no hay.
+    QRectF programBounds(int i) const;
+    QList<QRectF> highlight() const { return highlight_; }
+    /// Esc: cancela lo que esté a medias (una medición o la colocación de fiduciales).
+    /// Devuelve false si no había nada que cancelar.
+    bool cancelAction();
     void setOnlySelectedOperation(bool on);
     void setShowToolWidth(bool on);
     /// Factor de opacidad de las capas (p. ej. 0.45 para resaltar trayectorias).
@@ -280,6 +293,8 @@ private:
     ViewSide side_ = ViewSide::Top;
     bool showOps_ = true;
     int selectedOp_ = -1;
+    QList<QRectF> highlight_;
+    void drawHighlight(QPainter &p);
     bool onlySelected_ = false;
     bool showToolWidth_ = false;
     double layerDim_ = 1.0;

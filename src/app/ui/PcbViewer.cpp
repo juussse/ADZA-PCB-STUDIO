@@ -24,14 +24,6 @@
 
 namespace adza::app {
 
-namespace {
-const QColor kGridMinor(255, 255, 255, 14);
-const QColor kGridMajor(255, 255, 255, 34);
-const QColor kAxisX(220, 80, 80, 170);
-const QColor kAxisY(80, 200, 120, 170);
-const QColor kMachine(120, 170, 255);
-
-/// Color del material base según su tipo (modo Sender estándar).
 QColor materialColor(board::MaterialType t)
 {
     switch (t) {
@@ -42,6 +34,14 @@ QColor materialColor(board::MaterialType t)
     }
     return QColor(160, 160, 160);
 }
+
+namespace {
+const QColor kGridMinor(255, 255, 255, 14);
+const QColor kGridMajor(255, 255, 255, 34);
+const QColor kAxisX(220, 80, 80, 170);
+const QColor kAxisY(80, 200, 120, 170);
+const QColor kMachine(120, 170, 255);
+
 const QColor kMeasure(255, 220, 90);
 
 QString mm(double v, int dec = 3) { return QString::number(v, 'f', dec); }
@@ -776,6 +776,7 @@ void PcbViewer::paintEvent(QPaintEvent *)
             paintStandardPrograms(p);
         drawSections(p);
         drawProgramDrag(p);
+        drawHighlight(p);
         drawMeasurement(p);
         everPainted_ = true;
         return;
@@ -829,8 +830,56 @@ void PcbViewer::paintEvent(QPaintEvent *)
             p.setBrush(Qt::NoBrush);
         }
     }
+    drawHighlight(p);
     drawMeasurement(p);
     drawOverlay(p);
+}
+
+void PcbViewer::drawHighlight(QPainter &p)
+{
+    if (highlight_.isEmpty())
+        return;
+    QColor fill = theme::accent();
+    fill.setAlpha(28);
+    p.save();
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(QPen(theme::accent(), 2, Qt::DashLine));
+    p.setBrush(fill);
+    for (const QRectF &r : highlight_)
+        p.drawRoundedRect(worldToScreen().mapRect(r).adjusted(-4, -4, 4, 4), 4, 4);
+    p.restore();
+}
+
+QRectF PcbViewer::programBounds(int i) const
+{
+    if (i < 0 || i >= static_cast<int>(stdPrograms_.size()) || !stdPrograms_[static_cast<size_t>(i)])
+        return {};
+    const auto &p = *stdPrograms_[static_cast<size_t>(i)];
+    return p.hasBounds ? QRectF(QPointF(p.minX, p.minY), QPointF(p.maxX, p.maxY)) : QRectF();
+}
+
+void PcbViewer::setHighlight(const QList<QRectF> &worldRects)
+{
+    if (highlight_ == worldRects)
+        return;
+    highlight_ = worldRects;
+    update();
+}
+
+bool PcbViewer::cancelAction()
+{
+    if (placing_ >= 0) {
+        setPlacingFiducials(false);
+        emit placingFinished();
+        return true;
+    }
+    if (measure_ != MeasureState::Idle) {
+        measure_ = MeasureState::Idle;
+        emit measurementChanged({});
+        update();
+        return true;
+    }
+    return false;
 }
 
 void PcbViewer::drawGrid(QPainter &p)
