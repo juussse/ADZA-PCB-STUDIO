@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.16)
 
-project(Adza_pcb_studio VERSION 0.14.9 LANGUAGES C CXX)
+project(Adza_pcb_studio VERSION 0.14.10 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -46,6 +46,13 @@ if(ADZA_BUILD_APP)
     else()
         message(WARNING "No se encontró Qt Serial Port: la aplicación no podrá conectarse a la CNC real "
                         "(instálelo con el Qt Maintenance Tool: Additional Libraries → Qt Serial Port)")
+    endif()
+    # Opcional: actualizaciones desde GitHub (Qt Network). Sin él, «Actualizar» no puede descargar.
+    find_package(Qt6 QUIET COMPONENTS Network)
+    if(TARGET Qt6::Network)
+        message(STATUS "Qt Network encontrado: actualizaciones desde GitHub activadas")
+    else()
+        message(WARNING "No se encontró Qt Network: el programa no podrá actualizarse solo")
     endif()
     qt_standard_project_setup()
     add_subdirectory(src/app)
