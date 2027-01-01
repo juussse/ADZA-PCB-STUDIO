@@ -63,6 +63,7 @@ public:
     void pause();
     void seek(double seconds);
     bool isPlaying() const { return timer_.isActive(); }
+    void togglePlay() { isPlaying() ? pause() : play(); }
     double time() const { return t_; }
     double totalTime() const;
     const gcode::Program *program() const { return prog_.get(); }

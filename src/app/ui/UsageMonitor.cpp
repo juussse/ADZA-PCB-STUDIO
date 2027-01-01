@@ -280,7 +280,10 @@ void UsageMonitor::onWindowShown(QWidget *w)
     if (windowSince_.contains(w))
         return;
     windowSince_.insert(w, clock_.elapsed());
-    connect(w, &QObject::destroyed, this, [this, w] { windowSince_.remove(w); }, Qt::UniqueConnection);
+    // Sin Qt::UniqueConnection: con una lambda Qt no puede comprobarla y escribía un aviso
+    // («unique connections require a pointer to member function») cada vez que se abría una ventana.
+    // Quitar la entrada dos veces no hace daño.
+    connect(w, &QObject::destroyed, this, [this, w] { windowSince_.remove(w); });
     QJsonObject o{{QStringLiteral("titulo"), w->windowTitle().isEmpty() ? className(w) : w->windowTitle()},
                   {QStringLiteral("clase"), className(w)}};
     if (!w->objectName().isEmpty() && !w->objectName().startsWith(QLatin1String("qt_")))

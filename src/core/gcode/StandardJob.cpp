@@ -255,6 +255,19 @@ ProgramTools programTools(const std::string &text)
     return r;
 }
 
+bool looksLikeLaser(const Program &p)
+{
+    bool cuts = false, below = false, m4 = false;
+    for (const auto &m : p.moves) {
+        if (m.kind == MoveKind::Rapid || m.spindleDir == 0 || m.spindle <= 0)
+            continue;
+        cuts = true;
+        m4 = m4 || m.spindleDir == 4;
+        below = below || std::min(m.from.z, m.to.z) < -1e-4;
+    }
+    return cuts && (m4 || !below);
+}
+
 Diagnostics checkAgainstStock(const Program &p, const board::WorkMaterial &mat, const machine::MachineProfile *machine)
 {
     Diagnostics d;

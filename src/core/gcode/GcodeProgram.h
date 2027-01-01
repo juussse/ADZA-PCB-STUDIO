@@ -81,6 +81,9 @@ struct Program {
     double minZ = 0, maxZ = 0;
     bool hasBounds = false;
     double minX = 0, minY = 0, maxX = 0, maxY = 0;   ///< de todos los movimientos
+    /// Programa de láser (lo fija quien lo carga: el operador o looksLikeLaser()). En él cualquier
+    /// avance con el láser encendido, con M3 o con M4, corta a cualquier Z (no hace falta bajar de Z0).
+    bool laser = false;
 
     bool ok() const { return !hasErrors(diagnostics); }
     /// Posición de la herramienta en el instante t (s).

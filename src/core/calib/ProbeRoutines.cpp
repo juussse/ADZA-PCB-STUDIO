@@ -311,6 +311,7 @@ HeightMapRun probeHeightMap(RoutineContext &ctx, const HeightMapParams &p)
     g.z.assign(static_cast<size_t>(p.nx) * p.ny, 0.0);
     g.valid.assign(g.z.size(), 0);
     g.active = active;
+    g.incomplete = true;   // hasta terminar: un mapa a medias nunca corrige nada
     // Punto de referencia: el elegido o, si no, el centro de la zona (las correcciones son relativas a él)
     g.refX = p.customReference ? p.refX : (p.x0 + p.x1) / 2;
     g.refY = p.customReference ? p.refY : (p.y0 + p.y1) / 2;
@@ -398,7 +399,8 @@ HeightMapRun probeHeightMap(RoutineContext &ctx, const HeightMapParams &p)
     else
         P.info("Fije el cero Z de la herramienta de corte en el punto de referencia (X " + fmt(g.refX, 2) + ", Y "
                + fmt(g.refY, 2) + "): las correcciones son relativas a él.");
-    r.ok = !P.failed();
+    r.ok = !P.failed() && done == total;
+    g.incomplete = !r.ok;
     return r;
 }
 

@@ -94,6 +94,14 @@ struct HeightGrid {
     double refX = 0, refY = 0;
 
     bool measured() const { return nx >= 2 && ny >= 2 && z.size() == static_cast<size_t>(nx) * ny; }
+    /// La medición se interrumpió (cancelada, error de GRBL…): las alturas no son de fiar.
+    bool incomplete = false;
+    /// Medido en la máquina simulada: la superficie es inventada y nunca corrige un trabajo real.
+    bool simulated = false;
+    /// ¿Se puede usar para corregir la Z? measured() y además: completo, no simulado, separación
+    /// finita y positiva, tamaños coherentes, todas las alturas y la referencia finitas, desnivel
+    /// razonable (< 3 mm) y, con puntos desactivados, una triangulación válida. `why`: el motivo.
+    bool usable(std::string *why = nullptr, bool allowSimulated = false) const;
     double at(int i, int j) const { return z[static_cast<size_t>(j) * nx + i]; }
     double x1() const { return x0 + dx * (nx - 1); }
     double y1() const { return y0 + dy * (ny - 1); }
@@ -340,6 +348,12 @@ struct SideCalibration {
     std::string heightMapDate, heightMapProbe;
     /// El mapa se recuperó del historial (no se midió en esta sesión).
     bool heightMapRecovered = false;
+    /// Corte por secciones: sección (colocación) en la que se midió el mapa (−1 = ninguna o sin
+    /// secciones) y cero XY de trabajo (G54, mm de máquina) de entonces. Fuera de esa colocación
+    /// el mapa no corresponde a la placa y no se aplica a la sección.
+    int heightMapSection = -1;
+    double heightMapWcoX = 0, heightMapWcoY = 0;
+    bool heightMapWcoKnown = false;
     std::vector<FiducialMeasurement> fiducials;
     RigidFit fiducialFit;
     std::string fiducialDate;
@@ -379,7 +393,13 @@ struct Section {
 struct SectionPlan {
     bool enabled = false;
     double sectionW = 280, sectionH = 180;       ///< tamaño de cada sección
-    double fiducialDiameter = 6;                 ///< agujeros para la sonda 3D
+    double fiducialDiameter = 6;                 ///< agujeros para la sonda 3D (o taladros finos para el láser)
+    /// Cómo se registran los fiduciales en cada colocación: con la sonda 3D (agujeros anchos) o
+    /// marcándolos a mano con el puntero láser (taladros finos y pasantes: el operador centra el haz
+    /// en el agujero y confirma). Las marcas del láser se guardan en el marco del husillo (posición +
+    /// desfase láser↔husillo del perfil), igual que las de la sonda.
+    enum class FiducialKind { Probe, LaserMark };
+    FiducialKind fiducialKind = FiducialKind::Probe;
     std::vector<geo::Point> fiducials;           ///< tres, en la placa
     std::vector<Section> sections;               ///< en el orden en que se cortan
     /// Traslape en los puntos donde una trayectoria se parte entre dos secciones (mm): el trozo
@@ -495,6 +515,8 @@ struct ProjectCalibration {
     SideCalibration sides[2];       ///< 0 = superior, 1 = inferior
     CorrectionSettings settings;
     SectionPlan sections;           ///< modo estándar: placa más grande que la máquina, por secciones
+    /// Solo en un ensayo con la máquina simulada (no se guarda): admite mapas medidos allí.
+    bool allowSimulatedMaps = false;
 
     SideCalibration &side(board::MachiningSide s) { return sides[s == board::MachiningSide::Top ? 0 : 1]; }
     const SideCalibration &side(board::MachiningSide s) const { return sides[s == board::MachiningSide::Top ? 0 : 1]; }

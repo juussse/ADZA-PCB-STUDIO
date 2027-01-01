@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "Controls.h"
 #include <QScrollBar>
+#include <QTimer>
 #include <QAbstractSlider>
 #include <QAbstractSpinBox>
 #include <QApplication>
@@ -583,9 +584,33 @@ FloatingPanel::FloatingPanel(const QString &title, const QString &iconName, bool
     scroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     scroll_->viewport()->setObjectName(QStringLiteral("cuerpoFlotante"));
     v->addWidget(scroll_, 1);
+    // Pie con «Aceptar» (oculto salvo que se pida con setAcceptButton): los cambios ya se
+    // aplican al momento; el botón solo da una forma clara de terminar y cerrar la ventana.
+    footer_ = new QWidget;
+    footer_->setObjectName(QStringLiteral("pieFlotante"));
+    auto *fh = new QHBoxLayout(footer_);
+    fh->setContentsMargins(10, 6, 10, 8);
+    fh->addStretch(1);
+    accept_ = new QPushButton(icons::icon(QStringLiteral("check"), Qt::white), QStringLiteral("Aceptar"));
+    accept_->setObjectName(QStringLiteral("aceptarFlotante"));
+    accept_->setToolTip(QStringLiteral("Terminar y cerrar la ventana (los cambios ya están guardados en el proyecto)"));
+    theme::setRole(accept_, theme::Role::Primary);
+    fh->addWidget(accept_);
+    footer_->hide();
+    connect(accept_, &QPushButton::clicked, this, [this] {
+        hide();
+        emit closed();
+    });
+    v->addWidget(footer_);
     setTitle(title, iconName);
     if (parent)
         parent->installEventFilter(this);
+}
+
+void FloatingPanel::setAcceptButton(bool on)
+{
+    footer_->setVisible(on);
+    fitToParent();
 }
 
 void FloatingPanel::setTitle(const QString &title, const QString &iconName)
@@ -630,7 +655,8 @@ void FloatingPanel::fitToParent()
         return;
     const QSize avail = parentWidget()->size() - QSize(24, 24);
     const int w = std::min(std::max(width(), 300), std::max(260, avail.width()));
-    int h = header_->sizeHint().height() + (content_ ? content_->sizeHint().height() + 14 : 120);
+    const int footer = footer_ && !footer_->isHidden() ? footer_->sizeHint().height() : 0;
+    int h = header_->sizeHint().height() + footer + (content_ ? content_->sizeHint().height() + 14 : 120);
     h = fillHeight_ ? std::max(160, avail.height() + 24 - 2 * margin_) : std::min(h, std::max(160, avail.height()));
     resize(w, h);
     if (anchored_) {
@@ -639,6 +665,22 @@ void FloatingPanel::fitToParent()
     }
     move(std::clamp(x(), 0, std::max(0, parentWidget()->width() - width())),
          std::clamp(y(), 0, std::max(0, parentWidget()->height() - height())));
+}
+
+void FloatingPanel::fitHeightToContent()
+{
+    if (detached_ || fillHeight_ || !content_ || !parentWidget() || !isVisible())
+        return;
+    const int avail = std::max(160, parentWidget()->height() - 24);
+    const int footer = footer_ && !footer_->isHidden() ? footer_->sizeHint().height() : 0;
+    const int want = std::min(avail, header_->sizeHint().height() + footer + content_->sizeHint().height() + 14);
+    if (want == height())
+        return;
+    resize(width(), want);
+    if (anchored_)
+        placeCorner();
+    else
+        move(x(), std::clamp(y(), 0, std::max(0, parentWidget()->height() - height())));
 }
 
 void FloatingPanel::placeCorner()
@@ -711,8 +753,12 @@ void FloatingPanel::keepContentHeight()
 
 bool FloatingPanel::eventFilter(QObject *o, QEvent *e)
 {
-    if (o == content_ && e->type() == QEvent::LayoutRequest)
+    if (o == content_ && e->type() == QEvent::LayoutRequest) {
         keepContentHeight();
+        // Al mostrarse u ocultarse opciones (p. ej. al marcar una casilla) la ventana crece o
+        // encoge con su contenido, sin tener que cerrarla y abrirla otra vez
+        QTimer::singleShot(0, this, [this] { fitHeightToContent(); });
+    }
     if (o == parentWidget() && e->type() == QEvent::Resize && !detached_) {
         fitToParent();
         return false;

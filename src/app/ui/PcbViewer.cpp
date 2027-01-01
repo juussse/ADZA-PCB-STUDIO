@@ -775,6 +775,16 @@ void PcbViewer::paintEvent(QPaintEvent *)
         if (!stdPrograms_.empty())
             paintStandardPrograms(p);
         drawSections(p);
+        // Lengüetas: un cuadrado naranja del largo de la lengüeta
+        if (!stdTabs_.empty()) {
+            const QTransform t = worldToScreen();
+            p.setPen(QPen(QColor(230, 126, 34), 1.5));
+            p.setBrush(QColor(230, 126, 34, 90));
+            for (const auto &c : stdTabs_) {
+                const QRectF r = t.mapRect(QRectF(c.x - stdTabSize_ / 2, c.y - stdTabSize_ / 2, stdTabSize_, stdTabSize_));
+                p.drawRect(r.width() < 6 ? QRectF(r.center() - QPointF(3, 3), QSizeF(6, 6)) : r);
+            }
+        }
         drawProgramDrag(p);
         drawHighlight(p);
         drawMeasurement(p);
@@ -843,6 +853,23 @@ void PcbViewer::drawHighlight(QPainter &p)
     fill.setAlpha(28);
     p.save();
     p.setRenderHint(QPainter::Antialiasing, true);
+    if (highlightLayer_ >= 0 && highlightLayer_ < model_->count() && !model_->isStandardMode()) {
+        // Capa: se ilumina su propia geometría (pistas, pads, contorno…) en el color de acento,
+        // para ver exactamente qué es y no solo la caja que la rodea
+        const LayerItem &l = model_->at(highlightLayer_);
+        p.setTransform(model_->placementTransform() * worldToScreen());
+        QColor glow = theme::accent();
+        glow.setAlpha(150);
+        QPen pen(theme::accent(), 2);
+        pen.setCosmetic(true);
+        p.setPen(pen);
+        p.setBrush(glow);
+        p.drawPath(l.source.fill);
+        p.setBrush(Qt::NoBrush);
+        p.drawPath(l.source.hairlines);
+        p.restore();
+        return;
+    }
     p.setPen(QPen(theme::accent(), 2, Qt::DashLine));
     p.setBrush(fill);
     for (const QRectF &r : highlight_)
@@ -858,11 +885,12 @@ QRectF PcbViewer::programBounds(int i) const
     return p.hasBounds ? QRectF(QPointF(p.minX, p.minY), QPointF(p.maxX, p.maxY)) : QRectF();
 }
 
-void PcbViewer::setHighlight(const QList<QRectF> &worldRects)
+void PcbViewer::setHighlight(const QList<QRectF> &worldRects, int layer)
 {
-    if (highlight_ == worldRects)
+    if (highlight_ == worldRects && highlightLayer_ == layer)
         return;
     highlight_ = worldRects;
+    highlightLayer_ = worldRects.isEmpty() ? -1 : layer;
     update();
 }
 
@@ -985,6 +1013,13 @@ void PcbViewer::drawMachineArea(QPainter &p)
                    .arg(QString::fromStdString(machine_.name),
                         fromWork ? QStringLiteral("desde el origen de trabajo")
                                  : QStringLiteral("desde el origen de los archivos")));
+}
+
+void PcbViewer::setStandardTabs(std::vector<geo::Point> tabs, double size)
+{
+    stdTabs_ = std::move(tabs);
+    stdTabSize_ = size;
+    update();
 }
 
 void PcbViewer::setStandardPrograms(std::vector<std::shared_ptr<const gcode::Program>> programs)

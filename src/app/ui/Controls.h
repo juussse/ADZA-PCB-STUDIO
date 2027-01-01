@@ -170,6 +170,8 @@ public:
     void setDetached(bool on);
     /// Ocupa todo el alto de su padre (ventana de comando con su propia barra de desplazamiento).
     void setFillHeight(bool on);
+    /// Botón «Aceptar» abajo que cierra la ventana (como la ✕, emite closed()).
+    void setAcceptButton(bool on);
 
 signals:
     void closed();
@@ -182,11 +184,14 @@ protected:
 
 private:
     void fitToParent();
+    void fitHeightToContent();
     void placeCorner();
     QWidget *header_;
     QLabel *icon_, *title_;
     QToolButton *pop_;
     QScrollArea *scroll_;
+    QWidget *footer_ = nullptr;
+    QPushButton *accept_ = nullptr;
     QWidget *content_ = nullptr;
     QPointer<QWidget> home_;
     QPoint dragStart_, posStart_;
@@ -224,7 +229,7 @@ protected:
 private:
     void relayout();
 
-    QColor color_{46, 204, 113, 64};
+    QColor color_{46, 204, 113, 32};   // la mitad de opaco: tiñe sin tapar botones ni textos
     double coverage_ = 1.0 / 6.0;
     qreal progress_ = 0;
     bool target_ = false;

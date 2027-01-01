@@ -161,7 +161,9 @@ void SendJobDialog::buildCorrections(QVBoxLayout *v)
     if (!job_.project) {
         for (QWidget *w : {static_cast<QWidget *>(heightMap_), alignRow_, static_cast<QWidget *>(share_)})
             w->setEnabled(false);
-        v->addWidget(rich(QStringLiteral("<span style='color:gray'>Archivo externo: se envía tal cual, sin correcciones.</span>")));
+        v->addWidget(rich(QStringLiteral("<span style='color:gray'>Este trabajo (archivo externo, sección ya corregida o taladrado "
+                                         "de fiduciales) se envía tal cual: sus correcciones, si las lleva, se aplicaron "
+                                         "al cargarlo.</span>")));
     }
     connect(heightMap_, &QCheckBox::toggled, this, [this] { storeCorrections(); });
     connect(share_, &QCheckBox::toggled, this, [this] { storeCorrections(); });
@@ -175,13 +177,16 @@ void SendJobDialog::storeCorrections()
 {
     if (updating_ || !job_.project)
         return;
-    calib::CorrectionSettings s = model_->calibration().settings;
+    const calib::CorrectionSettings before = model_->calibration().settings;
+    calib::CorrectionSettings s = before;
     s.heightMap = heightMap_->isChecked();
     s.align = static_cast<calib::AlignMethod>(std::max(0, align_->checkedId()));
     s.shareAlignment = share_->isChecked();
     model_->setCorrectionSettings(s);
-    if (reload_)
-        reload_(job_);   // el G-code se vuelve a generar con las correcciones elegidas
+    // El G-code se vuelve a generar con las correcciones elegidas. Si no se puede, se vuelve a lo
+    // anterior: lo marcado en el diálogo es siempre lo que se envía
+    if (reload_ && !reload_(job_))
+        model_->setCorrectionSettings(before);
     refresh();
 }
 
@@ -227,12 +232,17 @@ void SendJobDialog::refresh()
     QStringList hm, al;
     for (auto s : {board::MachiningSide::Top, board::MachiningSide::Bottom}) {
         const auto &sc = cal.side(s);
-        hm << (sc.heightMap.measured() ? QStringLiteral("Cara %1: %2 × %3 puntos, desnivel %4 mm")
-                                             .arg(QString::fromUtf8(sideWord(s)))
-                                             .arg(sc.heightMap.nx)
-                                             .arg(sc.heightMap.ny)
-                                             .arg(n2(sc.heightMap.maxZ() - sc.heightMap.minZ(), 3))
-                                       : QStringLiteral("Cara %1: sin medir").arg(QString::fromUtf8(sideWord(s))));
+        std::string why;
+        const bool usable = sc.heightMap.usable(&why, cal.allowSimulatedMaps);
+        hm << (usable ? QStringLiteral("Cara %1: %2 × %3 puntos, desnivel %4 mm")
+                            .arg(QString::fromUtf8(sideWord(s)))
+                            .arg(sc.heightMap.nx)
+                            .arg(sc.heightMap.ny)
+                            .arg(n2(sc.heightMap.maxZ() - sc.heightMap.minZ(), 3))
+               : sc.heightMap.measured()
+                   ? QStringLiteral("Cara %1: <span style='color:#B3261E'>no se aplica: %2</span>")
+                         .arg(QString::fromUtf8(sideWord(s)), QString::fromStdString(why).toHtmlEscaped())
+                   : QStringLiteral("Cara %1: sin medir").arg(QString::fromUtf8(sideWord(s))));
         bool shared = false;
         const calib::Rigid2D *t = calib::alignmentFor(cal, s, &shared);
         al << (t ? QStringLiteral("Cara %1: giro %2°, desplazamiento %3 mm%4")

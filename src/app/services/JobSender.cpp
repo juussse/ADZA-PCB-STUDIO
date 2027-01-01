@@ -212,7 +212,22 @@ bool JobSender::spindleOn() const
     size_t cur = 0;
     p.positionAt(std::min(clock_, total()), &cur);
     const auto &m = p.moves[std::min(cur, p.moves.size() - 1)];
-    return m.spindleDir != 0 && m.spindle > 0;
+    if (m.spindleDir == 0 || m.spindle <= 0)
+        return false;
+    // Láser (modo láser de GRBL, $32=1): solo emite en los movimientos de corte; en los
+    // rápidos (G0) se apaga aunque M3/M4 siga activo.
+    if (m.kind == gcode::MoveKind::Rapid) {
+        const auto &f = files_[static_cast<size_t>(current_)];
+        bool laser = f.hasTool && f.tool.type == tools::ToolType::Laser;
+        for (const auto &[line, tool] : f.toolsByLine) {
+            if (line > m.line)
+                break;
+            laser = tool.type == tools::ToolType::Laser;
+        }
+        if (laser)
+            return false;
+    }
+    return true;
 }
 
 void JobSender::tick()

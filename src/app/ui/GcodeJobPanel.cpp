@@ -16,6 +16,7 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QMenu>
+#include <QSpinBox>
 #include <QLineEdit>
 #include <QInputDialog>
 #include <QMessageBox>
@@ -174,6 +175,48 @@ GcodeJobPanel::GcodeJobPanel(ProjectModel *model, QWidget *parent)
     onlyProgram_->setToolTip(QStringLiteral("Sin marcar, los campos mueven el grupo entero (todos sus programas juntos)."));
     pf->addRow(onlyProgram_);
     pf->addRow(applyAll_);
+    // Fresa o láser (las máquinas que encienden el láser con M3, como el husillo, lo necesitan)
+    kind_ = new QComboBox;
+    kind_->setObjectName(QStringLiteral("tipoPrograma"));
+    kind_->addItems({QStringLiteral("Automático"), QStringLiteral("Fresa / broca"), QStringLiteral("Láser")});
+    kind_->setToolTip(QStringLiteral(
+        "Automático: láser si usa M4 o si corta con M3 sin bajar nunca de Z0.\nLáser: la máquina pasa a modo láser ($32=1) "
+        "para este programa y, en el corte por secciones, cuenta como corte todo avance con el láser encendido (M3 o M4) a "
+        "cualquier Z."));
+    pf->addRow(QStringLiteral("Programa de:"), kind_);
+    connect(kind_, &QComboBox::currentIndexChanged, this, [this](int i) {
+        if (loading_)
+            return;
+        model_->setProgramKind(placementTarget(), i == 2   ? GcodeSource::Kind::Laser
+                                                  : i == 1 ? GcodeSource::Kind::Mill
+                                                           : GcodeSource::Kind::Auto);
+    });
+    // Lengüetas del programa elegido (contornos que atraviesan)
+    tabs_ = new QCheckBox(QStringLiteral("Lengüetas en los contornos que atraviesan la placa"));
+    tabs_->setObjectName(QStringLiteral("lenguetas"));
+    tabs_->setToolTip(QStringLiteral("La fresa sube y deja material en unos tramos para que la pieza no se suelte antes de acabar "
+                                     "(sobre todo en el corte por secciones). Solo en tramos rectos, lejos de las esquinas."));
+    tabCount_ = new QSpinBox;
+    tabCount_->setObjectName(QStringLiteral("numLenguetas"));
+    tabCount_->setRange(1, 50);
+    tabCount_->setValue(4);
+    tabLength_ = spin(0.5, 100, 1, QStringLiteral(" mm"), QStringLiteral("largoLenguetas"));
+    tabLength_->setValue(5);
+    tabHeight_ = spin(0.1, 50, 2, QStringLiteral(" mm"), QStringLiteral("altoLenguetas"));
+    tabHeight_->setValue(1.5);
+    tabHeight_->setToolTip(QStringLiteral("Material que queda sobre el fondo de la placa en cada lengüeta."));
+    auto *tabRow = new QHBoxLayout;
+    tabRow->addWidget(tabCount_);
+    tabRow->addWidget(new QLabel(QStringLiteral("× largo")));
+    tabRow->addWidget(tabLength_);
+    tabRow->addWidget(new QLabel(QStringLiteral("alto")));
+    tabRow->addWidget(tabHeight_);
+    pf->addRow(tabs_);
+    pf->addRow(QStringLiteral("Lengüetas:"), tabRow);
+    connect(tabs_, &QCheckBox::toggled, this, &GcodeJobPanel::applyTabs);
+    connect(tabCount_, &QSpinBox::valueChanged, this, &GcodeJobPanel::applyTabs);
+    connect(tabLength_, &QDoubleSpinBox::valueChanged, this, &GcodeJobPanel::applyTabs);
+    connect(tabHeight_, &QDoubleSpinBox::valueChanged, this, &GcodeJobPanel::applyTabs);
     auto *placeNote = new QLabel(QStringLiteral("<span style='color:gray'>En el visor, Mayús + arrastrar mueve un programa. Z no cambia. La colocación se aplica al simular y "
                                                 "al enviar.</span>"));
     placeNote->setWordWrap(true);
@@ -562,9 +605,36 @@ void GcodeJobPanel::refreshList()
     }
 }
 
+void GcodeJobPanel::populateTabs()
+{
+    const auto &progs = model_->gcodePrograms();
+    const int t = placementTarget();
+    const bool any = t >= 0 && t < progs.size();
+    const bool was = loading_;
+    loading_ = true;
+    if (any) {
+        tabs_->setChecked(progs[t].tabs);
+        tabCount_->setValue(progs[t].tabCount);
+        tabLength_->setValue(progs[t].tabLength);
+        tabHeight_->setValue(progs[t].tabHeight);
+        kind_->setCurrentIndex(progs[t].kind == GcodeSource::Kind::Laser ? 2 : progs[t].kind == GcodeSource::Kind::Mill ? 1 : 0);
+    }
+    for (QWidget *w : std::initializer_list<QWidget *>{tabs_, tabCount_, tabLength_, tabHeight_, kind_})
+        w->setEnabled(any);
+    loading_ = was;
+}
+
+void GcodeJobPanel::applyTabs()
+{
+    if (loading_)
+        return;
+    model_->setProgramTabs(placementTarget(), tabs_->isChecked(), tabCount_->value(), tabLength_->value(), tabHeight_->value());
+}
+
 void GcodeJobPanel::showFile(int index)
 {
     populateTransform();   // los campos de colocación, los de este programa
+    populateTabs();
     notes_->clear();
     if (!job_ || index < 0 || index >= static_cast<int>(job_->programs.size())) {
         summary_->clear();

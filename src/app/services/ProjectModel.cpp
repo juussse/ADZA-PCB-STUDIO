@@ -404,8 +404,11 @@ void ProjectModel::setProgramTransform(int index, const gcode::JobTransform &t)
 calib::ProjectCalibration ProjectModel::persistentCalibration() const
 {
     calib::ProjectCalibration c = calib_;
-    if (rehearsal_)
+    if (rehearsal_) {
         calib::applyShopState(c.sections, realShop_);
+        c.sides[0] = realSides_[0], c.sides[1] = realSides_[1];
+    }
+    c.allowSimulatedMaps = false;
     return c;
 }
 
@@ -414,6 +417,7 @@ void ProjectModel::beginRehearsal(bool copyReal)
     if (rehearsal_)
         return;
     realShop_ = calib::extractShopState(calib_.sections);
+    realSides_[0] = calib_.sides[0], realSides_[1] = calib_.sides[1];
     rehearsal_ = true;
     if (!copyReal)
         calib::applyShopState(calib_.sections, calib::SectionShopState());
@@ -426,10 +430,15 @@ void ProjectModel::endRehearsal()
     if (!rehearsal_)
         return;
     calib::applyShopState(calib_.sections, realShop_);
+    // Lo medido en el ensayo (mapa de alturas, fiduciales, bordes) se descarta: vuelve lo real
+    calib_.sides[0] = realSides_[0], calib_.sides[1] = realSides_[1];
+    realSides_[0] = calib::SideCalibration();
+    realSides_[1] = calib::SideCalibration();
     rehearsal_ = false;
     realShop_ = calib::SectionShopState();
     emit rehearsalChanged(false);
     emit sectionsChanged();
+    emit calibrationChanged();
 }
 
 QStringList ProjectModel::placementGroups() const
@@ -459,6 +468,27 @@ void ProjectModel::setProgramGroup(int index, const QString &group)
     setModified(true);
     emit gcodeChanged();
     emit jobTransformChanged();
+}
+
+void ProjectModel::setProgramTabs(int index, bool on, int count, double length, double height)
+{
+    if (index < 0 || index >= gcode_.size())
+        return;
+    auto &g = gcode_[index];
+    if (g.tabs == on && g.tabCount == count && g.tabLength == length && g.tabHeight == height)
+        return;
+    g.tabs = on, g.tabCount = count, g.tabLength = length, g.tabHeight = height;
+    setModified(true);
+    emit gcodeChanged();
+}
+
+void ProjectModel::setProgramKind(int index, GcodeSource::Kind kind)
+{
+    if (index < 0 || index >= gcode_.size() || gcode_[index].kind == kind)
+        return;
+    gcode_[index].kind = kind;
+    setModified(true);
+    emit gcodeChanged();
 }
 
 void ProjectModel::renamePlacementGroup(const QString &from, const QString &to)
@@ -874,6 +904,9 @@ void ProjectModel::reset(const QList<LayerItem> &layers, const board::BoardSetup
     material_ = material;
     layers_ = layers;
     calib_ = calibration;
+    calib_.allowSimulatedMaps = allowSimulatedMaps_;
+    if (rehearsal_)
+        realSides_[0] = calib_.sides[0], realSides_[1] = calib_.sides[1];   // lo real es lo que se abre
     board_ = b;
     placement_ = placement;
     seq_ = settings;
@@ -933,6 +966,7 @@ void ProjectModel::applySnapshot(const ProjectSnapshot &s)
     placement_ = s.placement;
     seq_ = s.seq;
     calib_ = s.calib;
+    calib_.allowSimulatedMaps = allowSimulatedMaps_;
     material_ = s.material;
     gcode_ = s.gcode;
     jobTransform_ = s.jobTransform;
@@ -992,6 +1026,15 @@ void ProjectModel::setSideCalibration(board::MachiningSide side, const calib::Si
 {
     calib_.side(side) = c;
     setModified(true);
+    emit calibrationChanged();
+}
+
+void ProjectModel::setAllowSimulatedMaps(bool on)
+{
+    allowSimulatedMaps_ = on;
+    if (calib_.allowSimulatedMaps == on)
+        return;
+    calib_.allowSimulatedMaps = on;
     emit calibrationChanged();
 }
 

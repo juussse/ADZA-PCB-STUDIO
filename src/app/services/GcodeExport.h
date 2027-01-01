@@ -28,6 +28,7 @@ struct StandardJob {
     bool transformed = false;       ///< se aplicó la colocación del proyecto (desplazar, girar…)
     double pivotX = 0, pivotY = 0;  ///< centro del giro del primer programa
     std::vector<geo::Point> pivots; ///< centro del giro de cada programa (X0 Y0, su centro o el del conjunto)
+    std::vector<std::vector<geo::Point>> tabs;   ///< lengüetas de cada programa (ya colocadas)
 };
 
 /// Prepara el trabajo del modo estándar a partir de los programas del proyecto. Lo que GRBL

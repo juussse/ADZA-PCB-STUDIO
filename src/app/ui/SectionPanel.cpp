@@ -80,8 +80,18 @@ SectionPanel::SectionPanel(ProjectModel *model, MachineFn machine, QWidget *pare
     travel_ = note();
     travel_->setObjectName(QStringLiteral("recorridoSecciones"));
     f->addRow(QString(), travel_);
-    fidD_ = spin(1, 20, 6, 2, QStringLiteral("diametroFiducialSecciones"));
-    fidD_->setToolTip(QStringLiteral("Diámetro de los agujeros fiduciales (la bola de la sonda 3D tiene que entrar con holgura)."));
+    fidKind_ = new QComboBox;
+    fidKind_->setObjectName(QStringLiteral("tipoFiducialesSecciones"));
+    fidKind_->addItems({QStringLiteral("Agujeros para la sonda 3D"), QStringLiteral("Taladros finos marcados con el láser")});
+    fidKind_->setToolTip(QStringLiteral(
+        "Sonda 3D: agujeros anchos que la sonda mide sola en cada colocación.\n"
+        "Láser: taladros finos y pasantes (Ø 0,8 a 1,5 mm). En cada colocación se centra a mano el puntero láser en cada "
+        "uno y se marca. Para cortar con láser (p. ej. MDF) es lo más preciso: la unión no depende del desfase "
+        "láser↔husillo."));
+    f->addRow(QStringLiteral("Fiduciales:"), fidKind_);
+    fidD_ = spin(0.5, 20, 6, 2, QStringLiteral("diametroFiducialSecciones"));
+    fidD_->setToolTip(QStringLiteral("Diámetro de los agujeros fiduciales (la bola de la sonda 3D tiene que entrar con holgura; "
+                                     "para el láser, el de la broca fina)."));
     f->addRow(QStringLiteral("Fiduciales Ø:"), fidD_);
     overlap_ = spin(0, 5, 0.5, 2, QStringLiteral("traslapeSecciones"));
     overlap_->setToolTip(QStringLiteral(
@@ -263,6 +273,19 @@ SectionPanel::SectionPanel(ProjectModel *model, MachineFn machine, QWidget *pare
             if (!loading_)
                 applyFields();
         });
+    connect(fidKind_, &QComboBox::currentIndexChanged, this, [this](int i) {
+        if (loading_)
+            return;
+        // Al cambiar de tipo, un Ø razonable para ese tipo (si tenía el del otro)
+        const bool laser = i == 1;
+        loading_ = true;
+        if (laser && fidD_->value() > 2.0)
+            fidD_->setValue(1.0);
+        else if (!laser && fidD_->value() < 3.0)
+            fidD_->setValue(6.0);
+        loading_ = false;
+        applyFields();
+    });
     for (QDoubleSpinBox *s : {secX_, secY_})
         connect(s, &QDoubleSpinBox::valueChanged, this, [this] {
             if (!loading_)
@@ -340,6 +363,8 @@ void SectionPanel::applyFields()
     p.sectionW = secW_->value();
     p.sectionH = secH_->value();
     p.fiducialDiameter = fidD_->value();
+    p.fiducialKind = fidKind_->currentIndex() == 1 ? calib::SectionPlan::FiducialKind::LaserMark
+                                                   : calib::SectionPlan::FiducialKind::Probe;
     p.overlap = overlap_->value();
     for (auto &s : p.sections)
         s.w = p.sectionW, s.h = p.sectionH;   // todas del mismo tamaño
@@ -574,6 +599,7 @@ void SectionPanel::refresh()
     secW_->setValue(p.sectionW);
     secH_->setValue(p.sectionH);
     fidD_->setValue(p.fiducialDiameter);
+    fidKind_->setCurrentIndex(p.fiducialKind == calib::SectionPlan::FiducialKind::LaserMark ? 1 : 0);
     overlap_->setValue(p.overlap);
     travel_->setText(QStringLiteral("Como mucho el recorrido de la máquina: %1 × %2 mm ($130/$131).")
                          .arg(num(m.travelX), num(m.travelY)));

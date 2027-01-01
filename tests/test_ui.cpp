@@ -46,6 +46,7 @@
 #include "services/UsageLog.h"
 #include "calib/DoubleSide.h"
 #include <QKeyEvent>
+#include <QWindow>
 #include <QKeySequenceEdit>
 #include "services/GrblLink.h"
 #include "services/JobSender.h"
@@ -750,7 +751,9 @@ TEST_CASE("Etapa F: calibración en la máquina simulada y correcciones del G-co
     popup::lastMessages().clear();
     REQUIRE(cal->measureHeightMap());
     CHECK(popup::lastMessages().join("\n").contains("Puntos sobre taladros"));
-    CHECK(cal->heightMapHoleConflicts().empty());
+    // Por defecto solo se dejan de medir los puntos sobre agujeros (el resto, interpolado)
+    CHECK(cal->heightMapHoleConflicts().size() == 3);
+    CHECK(m->calibration().side(board::MachiningSide::Bottom).heightMap.scattered());
     // Vistas del mapa: colores, relieve exagerado (planta y 3D) y solo puntos
     cal->setHeightMapView(CalibrationPage::HeightView::Relief);
     cnc->visualizer()->grab();
@@ -6743,6 +6746,301 @@ TEST_CASE("0.12.4: plan de corte en Preparar: tabla, flechas, orden automático,
     popup::setAutomaticAnswers(false);
 }
 
+TEST_CASE("0.12.5: lengüetas en Preparar: por programa, en el G-code y en el visor; sin ellas, igual que antes")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 200;
+    mat.height = 120;
+    mat.thickness = 18;
+    m->setMaterial(mat);
+    QFile f(tmp.path() + "/contorno.nc");
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write("(T1 D=3 CR=0 - ZMIN=-18.5 - fresa)\nG21 G90\nS9000 M3\nG0 X10 Y10 Z5\nG1 Z-18.5 F300\nX150 F800\nY90\nX10\nY10\nG0 Z5\nM5\nM30\n");
+    f.close();
+    w.importGcode({f.fileName()});
+    auto before = w.standardJob()->job.files[0].text;
+    auto *panel = w.findChild<GcodeJobPanel *>();
+    auto *tabs = panel->findChild<QCheckBox *>("lenguetas");
+    REQUIRE(tabs);
+    panel->findChild<QSpinBox *>("numLenguetas")->setValue(6);
+    panel->findChild<QDoubleSpinBox *>("altoLenguetas")->setValue(2.0);
+    CHECK(w.standardJob()->job.files[0].text == before);   // sin activar, nada
+    tabs->setChecked(true);
+    QTest_wait([&] { return w.standardJob() && !w.standardJob()->tabs.empty() && !w.standardJob()->tabs[0].empty(); });
+    const auto job = w.standardJob();
+    CHECK(job->tabs[0].size() == 6);
+    CHECK(job->job.files[0].text.find("Z-16") != std::string::npos);   // −18 + 2
+    CHECK(m->gcodePrograms()[0].tabs);
+    CHECK(m->gcodePrograms()[0].tabCount == 6);
+    // Se guarda con el proyecto
+    const QString path = tmp.path() + "/lenguetas.adza";
+    REQUIRE(saveProject(path, *m, "x"));
+    auto loaded = loadProject(path);
+    REQUIRE(loaded.ok);
+    CHECK(loaded.gcode[0].tabs);
+    CHECK(loaded.gcode[0].tabHeight == doctest::Approx(2.0));
+    // Desactivarlas: el programa, como antes
+    tabs->setChecked(false);
+    QTest_wait([&] { return w.standardJob() && w.standardJob()->job.files[0].text == before; });
+    CHECK(w.standardJob()->job.files[0].text == before);
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("Secciones con láser: taladros finos marcados con el haz, desfase láser↔husillo y la unión de lo cortado")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 450;
+    mat.height = 150;
+    mat.thickness = 6;
+    m->setMaterial(mat);
+    // Programa de láser (M4, en Z0 = foco): un contorno que cruza las dos secciones y cuadrados
+    std::string g = "G21 G90 G94\nG0 Z0\nM4 S0\n";
+    g += "G0 X15 Y15\nG1 X435 Y15 S800 F600\nG1 Y135\nG1 X15\nG1 Y15\nG0 X0 Y0 S0\n";
+    for (int i = 0; i < 5; ++i) {
+        char b[200];
+        const double x = 40 + i * 80;
+        std::snprintf(b, sizeof b, "G0 X%.3f Y40\nG1 X%.3f Y40 S700 F900\nG1 Y70\nG1 X%.3f\nG1 Y40\nG0 X0 Y0 S0\n", x, x + 30, x);
+        g += b;
+    }
+    g += "M5\nM30\n";
+    {
+        QFile f(tmp.path() + "/mdf_laser.nc");
+        REQUIRE(f.open(QIODevice::WriteOnly));
+        f.write(g.c_str());
+        f.close();
+        w.importGcode({f.fileName()});
+    }
+    w.sectionPanel()->setEnabledPlan(true);
+    // Tipo de fiduciales en Preparar: al elegir «láser» el Ø pasa a uno fino
+    auto *kind = w.sectionPanel()->findChild<QComboBox *>("tipoFiducialesSecciones");
+    REQUIRE(kind);
+    kind->setCurrentIndex(1);
+    CHECK(m->sectionPlan().fiducialKind == calib::SectionPlan::FiducialKind::LaserMark);
+    CHECK(m->sectionPlan().fiducialDiameter == doctest::Approx(1.0));
+    {
+        auto p = m->sectionPlan();
+        p.sections.clear();
+        for (double x0 : {0.0, 170.0}) {
+            calib::Section s;
+            s.x0 = x0, s.y0 = -15, s.w = 280, s.h = 180;
+            p.sections.push_back(s);
+        }
+        p.fiducials = {{212.0, 30.0}, {284.0, 30.0}, {248.0, 125.0}};
+        p.fiducialsDrilled = true;
+        m->setSectionPlan(p);
+    }
+    auto *cal = w.calibrationPage();
+    auto *cnc = w.cncPage();
+    w.showTab(MainWindow::TabCnc);
+    // Con fiduciales de láser: se ven los botones de marcar con el haz, no los de la sonda
+    CHECK_FALSE(cal->findChild<QPushButton *>("marcarConLaser")->isHidden());
+    CHECK(cal->findChild<QPushButton *>("medirDesdeAqui")->isHidden());
+    CHECK(cal->findChild<QPushButton *>("medirFiducialesSeccion")->isHidden());
+    // Taladros finos: con broca, pasantes (espesor + 0,3)
+    CHECK(cal->fiducialDrillDepthMm() == doctest::Approx(6.3));
+    CHECK_FALSE(cal->findChild<QComboBox *>("herramientaTaladro")->isEnabled());
+    // «Automático» con la sonda no vale con taladros finos
+    popup::lastMessages().clear();
+    CHECK_FALSE(cal->measureSectionFiducials(0));
+    CHECK(popup::lastMessages().join("\n").contains("márquelos a mano"));
+
+    auto *sim = cal->simulatedMachine();
+    // El láser real está a (+30, −15) del husillo
+    const double trueX = 30.0, trueY = -15.0;
+
+    // Calibración del desfase con un agujero: la broca en el agujero, después el haz centrado en él
+    const double hz = sim->cnc().mz();
+    sim->cnc().setMachinePosition(120.0, 80.0, hz);
+    REQUIRE(cal->storeLaserCalHole());
+    CHECK(cal->laserCalHoleStored());
+    sim->cnc().setMachinePosition(120.0 - trueX + 0.02, 80.0 - trueY - 0.03, hz);   // centrado a ojo
+    REQUIRE(cal->finishLaserCalibration());
+    CHECK_FALSE(cal->laserCalHoleStored());
+    CHECK(cal->laserOffset().x() == doctest::Approx(trueX - 0.02).epsilon(1e-6));
+    CHECK(cal->laserOffset().y() == doctest::Approx(trueY + 0.03).epsilon(1e-6));
+    CHECK(cal->findChild<QLabel *>("desfaseLaser")->text().contains("calibrado"));
+
+    // El operador centra el haz en cada fiducial (con algo de error al centrar) y lo marca
+    const double jitter[3][2] = {{0.03, -0.02}, {-0.02, 0.01}, {0.0, 0.03}};
+    auto beamOn = [&](int f) {
+        double x, y;
+        const auto &fp = m->sectionPlan().fiducials[static_cast<size_t>(f)];
+        sim->cnc().boardToMachine(fp.x, fp.y, x, y);
+        sim->cnc().setMachinePosition(x - trueX + jitter[f][0], y - trueY + jitter[f][1], sim->cnc().mz());
+    };
+    auto mark = [&](int k) {
+        beamOn(0);
+        REQUIRE(cal->startLaserMarking(k, 0));
+        // la máquina lleva el haz cerca del siguiente; el operador lo centra y confirma
+        for (int f = 1; f < 3; ++f) {
+            beamOn(f);
+            REQUIRE(cal->confirmLaserMark());
+        }
+        const auto &s = m->sectionPlan().sections[static_cast<size_t>(k)];
+        REQUIRE(s.fit.ok);
+        CHECK(s.fitSource == "fiduciales (láser)");
+        CHECK(s.fit.maxResidual < 0.06);
+    };
+    // Dónde cae el haz (placa) con cada movimiento de corte del archivo cargado
+    std::vector<CutSeg> cut;
+    auto collect = [&] {
+        for (int f = 0; f < cnc->sender()->fileCount(); ++f) {
+            const auto p = gcode::parseProgram(cnc->sender()->file(f).text, gcode::MotionLimits{});
+            CHECK(cnc->sender()->file(f).text.find("G10") == std::string::npos);
+            for (const auto &mv : p.moves) {
+                if (mv.kind == gcode::MoveKind::Rapid || mv.spindle <= 0)
+                    continue;
+                CHECK(std::fabs(mv.to.z) < 1e-6);   // a la Z del foco
+                double ax, ay, bx, by;
+                sim->cnc().machineToBoard(mv.from.x + sim->cnc().wcoX() + trueX, mv.from.y + sim->cnc().wcoY() + trueY, ax, ay);
+                sim->cnc().machineToBoard(mv.to.x + sim->cnc().wcoX() + trueX, mv.to.y + sim->cnc().wcoY() + trueY, bx, by);
+                cut.push_back({ax, ay, bx, by});
+            }
+        }
+    };
+    for (int k = 0; k < 2; ++k) {
+        cal->placeSimulatedSection(k);   // la placa se coloca (girada y desplazada) para la sección
+        {
+            // (35 mm más a la derecha: el husillo va 30 mm a la izquierda del haz y tiene que alcanzar)
+            auto world = sim->cnc().world();
+            world.cornerX += 35;
+            sim->setWorld(world);
+        }
+        mark(k);
+        popup::lastMessages().clear();
+        const bool loaded = cnc->loadSectionJob(k);
+        INFO(popup::lastMessages().join("\n").toStdString());
+        REQUIRE(loaded);
+        collect();
+    }
+    // La unión de lo que corta el haz en las dos colocaciones es el programa: el error del desfase
+    // guardado (0,02 / 0,03 mm) no se nota porque marcas y corte usan el mismo
+    const auto job = w.standardJob();
+    std::vector<CutSeg> original;
+    for (const auto &mv : gcode::parseProgram(job->job.files[0].text, gcode::MotionLimits{}).moves)
+        if (mv.kind != gcode::MoveKind::Rapid && mv.spindle > 0)
+            original.push_back({mv.from.x, mv.from.y, mv.to.x, mv.to.y});
+    REQUIRE_FALSE(original.empty());
+    // (los trozos partidos cubren cada tramo con varios: se compara por puntos de los tramos)
+    auto nearSeg = [&](double x, double y, const std::vector<CutSeg> &segs, double tol) {
+        for (const auto &s : segs) {
+            const double vx = s.bx - s.ax, vy = s.by - s.ay, L2 = vx * vx + vy * vy;
+            const double t = L2 > 0 ? std::clamp(((x - s.ax) * vx + (y - s.ay) * vy) / L2, 0.0, 1.0) : 0.0;
+            if (std::hypot(s.ax + t * vx - x, s.ay + t * vy - y) < tol)
+                return true;
+        }
+        return false;
+    };
+    double worst = 0;
+    for (const auto &s : original)
+        for (int i = 0; i <= 20; ++i) {
+            const double x = s.ax + (s.bx - s.ax) * i / 20.0, y = s.ay + (s.by - s.ay) * i / 20.0;
+            CHECK(nearSeg(x, y, cut, 0.06));
+        }
+    for (const auto &s : cut)
+        CHECK(nearSeg(0.5 * (s.ax + s.bx), 0.5 * (s.ay + s.by), original, 0.06));
+    (void)worst;
+
+    // Se guarda con el proyecto
+    const QString path = tmp.path() + "/laser.adza";
+    REQUIRE(saveProject(path, *m, "x"));
+    auto loaded = loadProject(path);
+    REQUIRE(loaded.ok);
+    CHECK(loaded.calibration.sections.fiducialKind == calib::SectionPlan::FiducialKind::LaserMark);
+    CHECK(loaded.calibration.sections.sections[0].fitSource == "fiduciales (láser)");
+    // Olvidar el desfase (deja el perfil como estaba)
+    cal->saveLaserOffset(0, 0, QString());
+    CHECK(cal->findChild<QLabel *>("desfaseLaser")->text().contains("sin calibrar"));
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("Programa de láser que se enciende con M3: se reconoce, se puede elegir fresa o láser y se guarda")
+{
+    QTemporaryDir tmp;
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    w.setWorkMode(board::WorkMode::Standard, false);
+    auto *m = w.model();
+    board::WorkMaterial mat;
+    mat.type = board::MaterialType::Wood;
+    mat.width = 450;
+    mat.height = 150;
+    mat.thickness = 6;
+    m->setMaterial(mat);
+    const std::string g = "G21 G90 G94\nG0 Z0\nM3 S0\nG0 X15 Y15\nG1 X435 Y15 S1000 F600\nG1 Y135\nG1 X15\nG1 Y15\nG0 X0 Y0 S0\nM5\nM30\n";
+    {
+        QFile f(tmp.path() + "/mdf_m3.nc");
+        REQUIRE(f.open(QIODevice::WriteOnly));
+        f.write(g.c_str());
+        f.close();
+        w.importGcode({f.fileName()});
+    }
+    REQUIRE(m->gcodePrograms().size() == 1);
+    CHECK(m->gcodePrograms()[0].kind == GcodeSource::Kind::Auto);
+    // Automático: láser (corta con M3 sin bajar de Z0) → modo láser al enviarlo
+    auto job = w.standardJob();
+    REQUIRE(job);
+    CHECK(job->programs[0]->laser);
+    CHECK(job->job.files[0].tool.type == tools::ToolType::Laser);
+    CHECK(fileUsesLaser(job->job.files[0]));
+    // Elegido «Fresa / broca» en el panel: ya no
+    auto *kind = w.findChild<QComboBox *>("tipoPrograma");
+    REQUIRE(kind);
+    kind->setCurrentIndex(1);
+    CHECK(m->gcodePrograms()[0].kind == GcodeSource::Kind::Mill);
+    job = w.standardJob();
+    CHECK_FALSE(job->programs[0]->laser);
+    CHECK_FALSE(fileUsesLaser(job->job.files[0]));
+    kind->setCurrentIndex(2);
+    CHECK(m->gcodePrograms()[0].kind == GcodeSource::Kind::Laser);
+    // Con secciones: el contorno cuenta como corte y se parte entre las dos
+    w.sectionPanel()->setEnabledPlan(true);
+    {
+        auto p = m->sectionPlan();
+        p.sections.clear();
+        for (double x0 : {0.0, 170.0}) {
+            calib::Section s;
+            s.x0 = x0, s.y0 = -15, s.w = 280, s.h = 180;
+            p.sections.push_back(s);
+        }
+        p.fiducials = {{212.0, 30.0}, {284.0, 30.0}, {248.0, 125.0}};
+        m->setSectionPlan(p);
+    }
+    job = w.standardJob();
+    const auto v = sectionsView(*m, *job, machine::MachineProfile{}, 0, false);
+    CHECK(v.trajectories.size() == 1);
+    CHECK_FALSE(v.assignment.splitTrajectories.empty());
+    // Se guarda con el proyecto
+    const QString path = tmp.path() + "/m3.adza";
+    REQUIRE(saveProject(path, *m, "x"));
+    auto loaded = loadProject(path);
+    REQUIRE(loaded.ok);
+    REQUIRE(loaded.gcode.size() == 1);
+    CHECK(loaded.gcode[0].kind == GcodeSource::Kind::Laser);
+    m->setModified(false);
+    popup::setAutomaticAnswers(false);
+}
+
 TEST_CASE("Rediseño fase 3: barra de vista estándar, fondo punteado con viñeta y giro entre caras")
 {
     MainWindow w;
@@ -7908,5 +8206,96 @@ TEST_CASE("Rendimiento de los visores con PCB reales: ms por fotograma (ADZA_PCB
         CHECK(pan2d < 40);
         w.model()->setModified(false);
     }
+    popup::setAutomaticAnswers(false);
+}
+
+TEST_CASE("Reportes de uso 0.14.8: Esc real, Ctrl+2 en el Sender, selección al cambiar herramienta, Supr y reordenar")
+{
+    popup::setAutomaticAnswers(true);
+    MainWindow w;
+    w.resize(1400, 900);
+    w.show();
+    QApplication::processEvents();
+
+    // Esc como lo entrega el sistema: primero a la QWindow nativa y luego al widget con el
+    // foco (antes el paso por la QWindow hacía que se ignorara y no cerraba nada)
+    w.toggleFloatingSection("placa");
+    QApplication::processEvents();
+    REQUIRE(w.floatingSection() == "placa");
+    REQUIRE(w.windowHandle());
+    QKeyEvent escPress(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(w.windowHandle(), &escPress);
+    QApplication::processEvents();
+    CHECK(w.floatingSection().isEmpty());
+
+    // Las ventanas de la izquierda/derecha tienen «Aceptar», que las cierra
+    w.toggleFloatingSection("placa");
+    QApplication::processEvents();
+    QPushButton *accept = nullptr;
+    for (auto *bt : w.findChildren<QPushButton *>("aceptarFlotante"))
+        if (bt->isVisible())
+            accept = bt;
+    REQUIRE(accept);
+    accept->click();
+    QApplication::processEvents();
+    CHECK(w.floatingSection().isEmpty());
+
+    // Selección por id: una pausa automática nueva antes de la operación no cambia la ventana
+    w.showTab(MainWindow::TabOperations);
+    auto *ops = w.operationsPage();
+    const int a = ops->addOperation(cam::OperationType::Isolation);
+    const int b = ops->addOperation(cam::OperationType::Isolation);
+    REQUIRE(a >= 0);
+    REQUIRE(b > a);
+    const std::string idB = w.model()->operation(b).spec.id;
+    const int before = w.model()->operationCount();
+    auto spec = w.model()->operation(b).spec;
+    spec.tool.id = "otra_fresa_de_prueba";
+    spec.tool.name = "Otra fresa";
+    w.model()->setOperationSpec(b, spec);   // cambio de herramienta: se añade una pausa automática
+    QApplication::processEvents();
+    CHECK(w.model()->operationCount() == before + 1);
+    REQUIRE(ops->selectedOperation() >= 0);
+    CHECK(w.model()->operation(ops->selectedOperation()).spec.id == idB);
+
+    // Supr (con advertencia; en las pruebas se responde «Sí») y Deshacer
+    const int n = w.model()->operationCount();
+    CHECK(ops->deleteOperation(w.model()->indexOfOperation(idB)));
+    CHECK(w.model()->indexOfOperation(idB) < 0);
+    CHECK(w.model()->operationCount() < n);
+
+    // Menú del paso con eliminar; reordenar con «Mover después»
+    const int c = ops->addOperation(cam::OperationType::Clearing);
+    const std::string idC = w.model()->operation(c).spec.id;
+    QMenu *m = ops->stepMenu(0);
+    CHECK(m->findChild<QAction *>("eliminarPaso"));
+    delete m;
+    const std::string first = w.model()->operation(0).spec.id;
+    ops->moveOperationAnimated(0, w.model()->operationCount() - 1);
+    CHECK(w.model()->operation(0).spec.id != first);
+    CHECK(w.model()->indexOfOperation(idC) >= 0);
+
+    // Sender G-code: Ctrl+2 no entra en Operaciones (oculta) y avisa
+    w.showTab(MainWindow::TabPrepare);
+    w.setWorkMode(board::WorkMode::Standard, false);
+    QApplication::processEvents();
+    w.commands()->action("pestana.operaciones")->trigger();
+    CHECK(w.currentTab() != MainWindow::TabOperations);
+
+    // «Placa por secciones» se abre ya marcada
+    w.toggleFloatingSection("secciones");
+    QApplication::processEvents();
+    CHECK(w.model()->sectionPlan().enabled);
+    auto *chk = w.findChild<QCheckBox *>("cortePorSecciones");
+    REQUIRE(chk);
+    CHECK(chk->isChecked());
+
+    // Inicio: las pestañas de los proyectos abiertos siguen a la vista
+    w.showHome();
+    QApplication::processEvents();
+    CHECK(w.isHomeVisible());
+    CHECK(w.documentTabs()->isVisible());
+    w.showWork();
+    w.model()->setModified(false);
     popup::setAutomaticAnswers(false);
 }

@@ -30,9 +30,18 @@ std::string num(double v)
     return gcode::formatNumber(v, 4);
 }
 
-bool inMaterial(const gcode::Move &m)
+/// ¿Corta? Bajo Z0 (fresa, broca) o con el láser encendido en modo dinámico (M4 con S > 0) en un
+/// movimiento de corte a cualquier Z (el láser corta en Z0 = foco, sin entrar en el material).
+/// En un programa de láser (`laserProgram`, ver gcode::Program::laser) también con M3: hay
+/// máquinas que encienden el láser con la misma orden que el husillo.
+bool laserCut(const gcode::Move &m, bool laserProgram)
 {
-    return std::min(m.from.z, m.to.z) < -kEps;
+    return m.kind != gcode::MoveKind::Rapid && m.spindle > 0 && (m.spindleDir == 4 || (laserProgram && m.spindleDir == 3));
+}
+
+bool inMaterial(const gcode::Move &m, bool laserProgram = false)
+{
+    return std::min(m.from.z, m.to.z) < -kEps || laserCut(m, laserProgram);
 }
 
 double segDistance(double px, double py, double ax, double ay, double bx, double by)
@@ -107,12 +116,12 @@ std::vector<Trajectory> splitTrajectories(const gcode::Program &p, int program, 
     };
     const auto &mv = p.moves;
     for (size_t i = 0; i < mv.size();) {
-        if (!inMaterial(mv[i])) {
+        if (!inMaterial(mv[i], p.laser)) {
             ++i;
             continue;
         }
         size_t j = i;
-        while (j + 1 < mv.size() && inMaterial(mv[j + 1]))
+        while (j + 1 < mv.size() && inMaterial(mv[j + 1], p.laser))
             ++j;
         Trajectory t;
         t.id = firstId + static_cast<int>(out.size());
@@ -122,6 +131,7 @@ std::vector<Trajectory> splitTrajectories(const gcode::Program &p, int program, 
         t.toolDiameter = toolAt(mv[i].line);
         t.startX = mv[i].from.x, t.startY = mv[i].from.y;
         t.spindle = mv[i].spindle, t.spindleDir = mv[i].spindleDir;
+        t.laser = p.laser || mv[i].spindleDir == 4;
         for (size_t k = i; k <= j; ++k) {
             if (t.feed <= 0 && mv[k].kind != gcode::MoveKind::Rapid)
                 t.feed = mv[k].feed;
@@ -146,7 +156,7 @@ bool destroysFiducial(const Trajectory &t, const gcode::Program &p, const std::v
             continue;
         for (size_t k = t.firstMove; k <= t.lastMove && k < p.moves.size(); ++k) {
             const auto &m = p.moves[k];
-            if (inMaterial(m) && segDistance(f.x, f.y, m.from.x, m.from.y, m.to.x, m.to.y) < reach)
+            if (inMaterial(m, p.laser) && segDistance(f.x, f.y, m.from.x, m.from.y, m.to.x, m.to.y) < reach)
                 return true;
         }
     }
@@ -389,6 +399,9 @@ Diagnostics checkSectionPlan(const SectionPlan &plan, double boardW, double boar
     if (plan.sections.empty())
         err("No hay ninguna sección: añada al menos una");
     const double fr = plan.fiducialDiameter / 2;
+    if (plan.fiducialKind == SectionPlan::FiducialKind::LaserMark && plan.fiducialDiameter > 2.0 + 1e-9)
+        warn("Fiduciales marcados con el láser de Ø " + fmt(plan.fiducialDiameter, 2)
+             + " mm: con taladros finos (Ø 0,8 a 1,5 mm) el haz se centra con más precisión");
     if (plan.fiducials.size() != 3) {
         err("Hacen falta 3 fiduciales (hay " + std::to_string(plan.fiducials.size()) + ")");
     } else {
@@ -600,7 +613,11 @@ SectionProgram sectionProgram(const std::string &text, const gcode::Program &p, 
         if (pc.trajectory < 0 || pc.trajectory >= static_cast<int>(all.size()))
             continue;
         const Trajectory &t = all[static_cast<size_t>(pc.trajectory)];
-        emit("G0 Z" + num(safeZ), -1);
+        // Láser (M4): sin subir a Z seguro ni bajar en G1 entre trozos (el haz se encendería en la
+        // bajada y Z cambiaría el foco): el G0 lo lleva apagado a la Z del original
+        const bool laserT = t.laser;
+        if (!laserT)
+            emit("G0 Z" + num(safeZ), -1);
         if (curTool >= 0 && std::fabs(curTool - t.toolDiameter) > 1e-6)
             emit("M5 M0 (cambio de herramienta: fresa de " + num(t.toolDiameter) + " mm)", -1), curDir = 0;
         curTool = t.toolDiameter;
@@ -616,6 +633,19 @@ SectionProgram sectionProgram(const std::string &text, const gcode::Program &p, 
                 return;
             const auto &a = pts.front();
             emit("G0 X" + num(a.x) + " Y" + num(a.y), pc.id);
+            if (laserT) {
+                emit("G0 Z" + num(a.z), pc.id);
+                double lf = -1;
+                for (size_t q = 1; q < pts.size(); ++q) {
+                    const auto &b = pts[q];
+                    const double f = q - 1 < feeds.size() && feeds[q - 1] > 0 ? feeds[q - 1] : t.feed;
+                    std::string l = "G1 X" + num(b.x) + " Y" + num(b.y) + " Z" + num(b.z);
+                    if (std::fabs(f - lf) > 1e-9)
+                        l += " F" + num(f), lf = f;
+                    emit(l, pc.id);
+                }
+                return;
+            }
             const double above = std::max(a.z, 0.5);
             if (above < safeZ - 1e-9)
                 emit("G0 Z" + num(above), pc.id);
@@ -665,7 +695,9 @@ SectionProgram sectionProgram(const std::string &text, const gcode::Program &p, 
         }
         emit("G0 X" + num(t.startX) + " Y" + num(t.startY), pc.id);
         const double above = std::max(p.moves[t.firstMove].from.z, 0.5);
-        if (above < safeZ - 1e-9)
+        if (laserT)
+            emit("G0 Z" + num(p.moves[t.firstMove].from.z), pc.id);   // a la Z (foco) del original, apagado
+        else if (above < safeZ - 1e-9)
             emit("G0 Z" + num(above), pc.id);
         const int pl = t.firstLine >= 1 && t.firstLine <= static_cast<int>(lines.size()) ? plane[static_cast<size_t>(t.firstLine - 1)]
                                                                                           : 17;
@@ -719,6 +751,52 @@ std::string programsKey(const std::vector<std::string> &texts)
     char b[24];
     std::snprintf(b, sizeof b, "%016llx", h);
     return b;
+}
+
+double fineFiducialDrillDepth(double thickness, double extra)
+{
+    return std::max(0.0, thickness) + std::max(0.0, extra);
+}
+
+gcode::Affine2D sectionAffine(const Rigid2D &t, bool laser, double offX, double offY)
+{
+    gcode::Affine2D af;
+    const double c = std::cos(t.angleRad), s = std::sin(t.angleRad);
+    af.a = c, af.b = -s, af.c = s, af.d = c, af.e = t.tx, af.f = t.ty;
+    if (laser)
+        af.e -= offX, af.f -= offY;
+    return af;
+}
+
+ToolOffsetEstimate estimateToolOffset(const std::vector<geo::Point> &holes, const std::vector<geo::Point> &spindleAt,
+                                      double maxSpread, double maxOffset)
+{
+    ToolOffsetEstimate r;
+    const size_t n = std::min(holes.size(), spindleAt.size());
+    if (n == 0 || holes.size() != spindleAt.size()) {
+        r.message = "Faltan pares agujero ↔ posición para calcular el desfase";
+        return r;
+    }
+    std::vector<geo::Point> d;
+    for (size_t i = 0; i < n; ++i) {
+        d.push_back(geo::Point(holes[i].x - spindleAt[i].x, holes[i].y - spindleAt[i].y));
+        r.dx += d.back().x, r.dy += d.back().y;
+    }
+    r.n = static_cast<int>(n);
+    r.dx /= static_cast<double>(n), r.dy /= static_cast<double>(n);
+    for (const auto &q : d)
+        r.spread = std::max(r.spread, std::hypot(q.x - r.dx, q.y - r.dy));
+    if (r.spread > maxSpread + 1e-12) {
+        r.message = "Los agujeros no dan el mismo desfase (dispersión " + fmt(r.spread, 3)
+                    + " mm): ¿se movió la placa o se desvió la broca?";
+        return r;
+    }
+    if (std::hypot(r.dx, r.dy) > maxOffset + 1e-12) {
+        r.message = "Desfase de " + fmt(std::hypot(r.dx, r.dy), 1) + " mm: demasiado grande, ¿es el agujero correcto?";
+        return r;
+    }
+    r.ok = true;
+    return r;
 }
 
 double fiducialDrillDepth(double thickness, double ballRadius, double contactDepth)
@@ -1125,7 +1203,9 @@ bool assignLastMeasurement(SectionPlan &plan, int target, std::string *why)
     Section measured;
     measured.fiducials = plan.lastFiducials;
     measured.fit = plan.lastFit;
-    measured.fitSource = "fiduciales";
+    // (marcados con el láser: se conserva, el corte de láser lo tiene en cuenta)
+    const bool laser = plan.lastFitSource.find("(láser)") != std::string::npos;
+    measured.fitSource = laser ? "fiduciales (láser)" : "fiduciales";
     measured.wcoX = plan.lastWcoX, measured.wcoY = plan.lastWcoY, measured.wcoKnown = plan.lastWcoKnown;
     Section &src = plan.sections[static_cast<size_t>(from)];
     Section &dst = plan.sections[static_cast<size_t>(target)];
@@ -1136,7 +1216,7 @@ bool assignLastMeasurement(SectionPlan &plan, int target, std::string *why)
     copyAlignment(measured, dst);
     plan.lastFitPrevious = dstBefore;
     plan.lastFitSection = target;
-    plan.lastFitSource = "fiduciales de la sección " + std::to_string(target + 1);
+    plan.lastFitSource = (laser ? "fiduciales (láser) de la sección " : "fiduciales de la sección ") + std::to_string(target + 1);
     return true;
 }
 

@@ -25,6 +25,7 @@
 
 #include "../Diagnostics.h"
 #include "../gcode/GcodeProgram.h"
+#include "../gcode/Transform.h"
 #include "../geometry/Geometry.h"
 #include "Calibration.h"
 
@@ -45,6 +46,7 @@ struct Trajectory {
     double startX = 0, startY = 0;
     double feed = 0, spindle = 0;
     int spindleDir = 0;
+    bool laser = false;         ///< de láser (M4, o M3 en un programa de láser): corta a su Z, sin entrar ni salir
 };
 
 /// Herramienta por línea (la del programa; vacío = `defaultDiameter`).
@@ -172,6 +174,37 @@ double fiducialDrillDepth(double thickness, double ballRadius, double contactDep
 /// (fresa mayor que el agujero: error; igual: taladro directo con aviso; longitud/diámetro > 5: aviso).
 std::string fiducialDrillProgram(const std::vector<geo::Point> &centers, double holeDiameter, double depth, double safeZ,
                                  const FiducialDrillOptions &o, Diagnostics &d);
+
+/// Taladros finos para marcar con el láser: pasantes (el haz se ve caer por el agujero), el espesor
+/// de la placa + `extra` mm en la base.
+double fineFiducialDrillDepth(double thickness, double extra = 0.3);
+
+// --- Corte por secciones con láser -----------------------------------------------------------
+// Los fiduciales se registran a mano con el puntero láser: el operador centra el haz en cada
+// taladro fino y confirma. Lo que se guarda es la posición del husillo + el desfase láser↔husillo
+// del perfil (el marco de siempre: el del husillo). Los archivos de láser se llevan a la máquina con
+// el ajuste y después −desfase. Así el desfase se cancela: el haz cae exactamente donde lo marcó el
+// operador aunque el desfase guardado tenga error. Ese error solo afecta a lo que se haga con el
+// husillo en esa colocación.
+
+/// Afín placa → trabajo para un archivo de la sección: el ajuste rígido `t` y, si es de láser,
+/// desplazado −(`offX`, `offY`) (el husillo va a donde el haz queda sobre el punto).
+gcode::Affine2D sectionAffine(const Rigid2D &t, bool laser, double offX, double offY);
+
+/// Desfase entre una herramienta y el husillo a partir de pares de posiciones de máquina:
+/// `holes[i]` = donde el husillo hizo el agujero i; `spindleAt[i]` = posición del husillo con la otra
+/// herramienta (sonda, láser) centrada en él. Desfase = media de (agujero − husillo). `ok` si la
+/// dispersión entre pares es como mucho `maxSpread` y el desfase como mucho `maxOffset` (si no, la
+/// placa se movió o un agujero salió desviado: `message` lo dice).
+struct ToolOffsetEstimate {
+    bool ok = false;
+    double dx = 0, dy = 0;
+    double spread = 0;      ///< mayor distancia de un par a la media (mm)
+    int n = 0;
+    std::string message;
+};
+ToolOffsetEstimate estimateToolOffset(const std::vector<geo::Point> &holes, const std::vector<geo::Point> &spindleAt,
+                                      double maxSpread = 0.15, double maxOffset = 200.0);
 
 /// Se midieron los fiduciales con la sección equivocada elegida: la última medición
 /// (`lastFitSection`) pasa a la sección `target` (con su ajuste, residuo, medidas y desfase de

@@ -36,6 +36,10 @@
 #include <QWidgetAction>
 #include <QHash>
 #include <QPainter>
+#include <QApplication>
+#include <QMouseEvent>
+#include <QPropertyAnimation>
+#include <QShortcut>
 #include <QtConcurrent/QtConcurrentRun>
 
 namespace adza::app {
@@ -172,7 +176,7 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     tree_->setRootIsDecorated(true);
     tree_->setIndentation(14);
     tree_->setUniformRowHeights(true);
-    tree_->setDragDropMode(QAbstractItemView::InternalMove);
+    tree_->setDragDropMode(QAbstractItemView::NoDragDrop);   // se reordena arrastrando en la línea de tiempo
     tree_->setDefaultDropAction(Qt::MoveAction);
     tree_->setSelectionMode(QAbstractItemView::SingleSelection);
     tree_->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -200,6 +204,10 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     btnDel_->setIcon(icons::icon(QStringLiteral("trash"), QColor(192, 57, 43)));
     for (auto *b : {btnUp_, btnDown_, btnDup_, btnDel_})
         bar->addWidget(b);
+    // Borrar y reordenar se hacen en la línea de tiempo (clic derecho, Supr, arrastrar): el
+    // detalle de la secuencia queda solo para consultar
+    for (auto *b : {btnUp_, btnDown_, btnDel_})
+        b->hide();
     bar->addStretch();
     btnGenAll_ = new QPushButton(icons::icon(QStringLiteral("refresh"), Qt::white), QStringLiteral("Generar todas"));
     btnGenAll_->setObjectName(QStringLiteral("generarTodas"));
@@ -321,6 +329,7 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
     opWindow_->resize(390, 600);
     opWindow_->setContent(opPanel);
     opWindow_->setFillHeight(true);
+    opWindow_->setAcceptButton(true);
     opWindow_->placeAt(Qt::TopRightCorner, 10);
     opWindow_->hide();
     connect(opWindow_, &FloatingPanel::closed, this, [this] { tree_->setCurrentItem(nullptr); });
@@ -433,12 +442,14 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
         if (i >= 0)
             selectOperation(i);
     });
-    connect(btnDel_, &QPushButton::clicked, this, [this] {
-        const int i = selectedOperation();
-        if (i < 0)
-            return;
-        model_->removeOperation(i);
-        selectOperation(std::min(i, model_->operationCount() - 1));
+    connect(btnDel_, &QPushButton::clicked, this, [this] { deleteOperation(selectedOperation()); });
+    // Supr: elimina la operación seleccionada (con advertencia). En un campo de texto Supr
+    // sigue borrando texto: el campo se queda la tecla antes que el atajo.
+    auto *del = new QShortcut(QKeySequence(Qt::Key_Delete), this);
+    del->setObjectName(QStringLiteral("atajoEliminarOperacion"));
+    connect(del, &QShortcut::activated, this, [this] {
+        if (selectedOperation() >= 0)
+            deleteOperation(selectedOperation());
     });
     connect(btnGen_, &QPushButton::clicked, this, [this] { generate(selectedOperation()); });
     connect(btnGenAll_, &QPushButton::clicked, this, &OperationsPage::generateAll);
@@ -508,11 +519,15 @@ OperationsPage::OperationsPage(ProjectModel *model, ToolLibraryStore *tools, Mac
 // ---------------------------------------------------------------------------
 int OperationsPage::addOperation(OperationType type)
 {
-    auto spec = cam::defaultSpec(type, tools_->load(), model_->board().sides == board::Sides::Single
-                                                           ? (model_->board().singleSidedCopper == board::CopperSide::Top
-                                                                  ? board::MachiningSide::Top
-                                                                  : board::MachiningSide::Bottom)
-                                                           : board::MachiningSide::Top);
+    // Una cara: la del cobre. Doble cara: la que se está viendo en el visor (la operación
+    // nueva es para la cara en la que se trabaja en ese momento).
+    const board::MachiningSide side =
+        model_->board().sides == board::Sides::Single
+            ? (model_->board().singleSidedCopper == board::CopperSide::Top ? board::MachiningSide::Top
+                                                                           : board::MachiningSide::Bottom)
+            : (viewer_->viewSide() == PcbViewer::ViewSide::Bottom ? board::MachiningSide::Bottom
+                                                                  : board::MachiningSide::Top);
+    auto spec = cam::defaultSpec(type, tools_->load(), side);
     if (type == OperationType::Fiducials && model_->calibration().fiducials.positions.size() < static_cast<size_t>(board::kMinFiducials)) {
         // Posiciones de partida en las esquinas (se ajustan en la sección «Fiduciales»)
         auto f = model_->calibration().fiducials;
@@ -602,9 +617,17 @@ void OperationsPage::moveSelected(int delta)
 
 void OperationsPage::rebuildTree()
 {
-    const std::string selId = selectedOperation() >= 0 && selectedOperation() < model_->operationCount()
-                                  ? model_->operation(selectedOperation()).spec.id
-                                  : std::string();
+    // La seleccionada por su id guardado en la fila, no por su posición: la secuencia ya
+    // cambió (p. ej. una pausa automática nueva antes de ella al cambiar de herramienta) y
+    // en esa posición ahora puede haber otra operación.
+    std::string selId;
+    {
+        auto *cur = tree_->currentItem();
+        while (cur && cur->parent())
+            cur = cur->parent();
+        if (cur)
+            selId = cur->data(0, Qt::UserRole).toString().toStdString();
+    }
     rebuilding_ = true;
     tree_->clear();
     for (int i = 0; i < model_->operationCount(); ++i) {
@@ -848,6 +871,16 @@ void OperationsPage::refreshStrip()
         if (!sp.enabled)
             b->setProperty("desactivado", true);
         connect(b, &QToolButton::clicked, this, [this, i] { selectOperation(i); });
+        // Clic derecho: menú del paso. Arrastrar: reordenar (ver eventFilter)
+        b->setProperty("opId", QString::fromStdString(sp.id));
+        b->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(b, &QToolButton::customContextMenuRequested, this, [this, b, i](const QPoint &pos) {
+            selectOperation(i, false);
+            QMenu *m = stepMenu(i);
+            m->setAttribute(Qt::WA_DeleteOnClose);
+            m->popup(b->mapToGlobal(pos));
+        });
+        b->installEventFilter(this);
         chips_->insertWidget(chips_->count() - 1, b);
         chipButtons_ << b;
         if (sp.isPause()) {
@@ -861,6 +894,193 @@ void OperationsPage::refreshStrip()
     stripTotal_->setText(model_->operationCount() == 0
                              ? QString()
                              : QStringLiteral("<b>%1</b>%2").arg(minutes(total), pending ? QStringLiteral(" · %1 sin generar").arg(pending) : QString()));
+}
+
+QMenu *OperationsPage::stepMenu(int i)
+{
+    auto *m = new QMenu(this);
+    m->setObjectName(QStringLiteral("menuPaso"));
+    if (i < 0 || i >= model_->operationCount())
+        return m;
+    const auto &sp = model_->operation(i).spec;
+    m->addAction(icons::icon(QStringLiteral("edit")), QStringLiteral("Abrir la ventana de la operación"), this,
+                 [this, i] { selectOperation(i); });
+    if (!sp.isPause())
+        m->addAction(icons::icon(QStringLiteral("play")), QStringLiteral("Generar trayectorias"), this, [this, i] { generate(i); });
+    m->addAction(icons::icon(QStringLiteral("copy")), QStringLiteral("Duplicar"), this, [this, i] {
+        const int k = model_->duplicateOperation(i);
+        if (k >= 0)
+            selectOperation(k, false);
+    });
+    m->addSeparator();
+    QAction *before = m->addAction(icons::icon(QStringLiteral("left")), QStringLiteral("Mover antes"), this,
+                                   [this, i] { moveOperationAnimated(i, i - 1); });
+    before->setEnabled(i > 0);
+    QAction *after = m->addAction(icons::icon(QStringLiteral("right")), QStringLiteral("Mover después"), this,
+                                  [this, i] { moveOperationAnimated(i, i + 1); });
+    after->setEnabled(i + 1 < model_->operationCount());
+    m->addAction(sp.enabled ? QStringLiteral("Desactivar") : QStringLiteral("Activar"), this,
+                 [this, i, on = !sp.enabled] { model_->setOperationEnabled(i, on); });
+    m->addSeparator();
+    QAction *del = m->addAction(icons::icon(QStringLiteral("trash"), QColor(192, 57, 43)), QStringLiteral("Eliminar…"), this,
+                                [this, i] { deleteOperation(i); });
+    del->setShortcut(QKeySequence(Qt::Key_Delete));   // solo se muestra: el atajo es el de la página
+    del->setObjectName(QStringLiteral("eliminarPaso"));
+    return m;
+}
+
+bool OperationsPage::deleteOperation(int i)
+{
+    if (i < 0 || i >= model_->operationCount())
+        return false;
+    const auto &sp = model_->operation(i).spec;
+    const QString what = sp.isPause() ? QStringLiteral("la pausa «%1»").arg(QString::fromStdString(sp.name))
+                                      : QStringLiteral("la operación «%1»").arg(QString::fromStdString(sp.name));
+    if (!popup::question(this, QStringLiteral("Eliminar"),
+                         QStringLiteral("¿Eliminar %1 (paso %2)?\n\nSe puede recuperar con Deshacer (Ctrl+Z).").arg(what).arg(i + 1),
+                         false, 1))
+        return false;
+    model_->removeOperation(i);
+    if (model_->operationCount() > 0)
+        selectOperation(std::min(i, model_->operationCount() - 1), false);
+    return true;
+}
+
+void OperationsPage::moveOperationAnimated(int from, int to)
+{
+    const int n = model_->operationCount();
+    if (from < 0 || from >= n || to < 0 || to >= n || from == to)
+        return;
+    chipOldX_.clear();
+    for (auto *c : chipButtons_)
+        chipOldX_.insert(c->property("opId").toString(), c->x());
+    const std::string id = model_->operation(from).spec.id;
+    model_->moveOperation(from, to);
+    const int k = model_->indexOfOperation(id);
+    if (k >= 0)
+        selectOperation(k, false);
+    // Cuando la fila de pasos ya tiene sus posiciones nuevas, cada paso se desliza desde donde estaba
+    QTimer::singleShot(0, this, [this] { animateChips(); });
+}
+
+void OperationsPage::animateChips()
+{
+    if (chipOldX_.isEmpty() || chipButtons_.isEmpty())
+        return;
+    if (QWidget *host = chipButtons_.first()->parentWidget(); host && host->layout()) {
+        host->layout()->invalidate();   // devuelve a su sitio también al que se arrastró
+        host->layout()->activate();
+    }
+    for (auto *c : chipButtons_) {
+        const auto it = chipOldX_.constFind(c->property("opId").toString());
+        const QPoint end = c->pos();
+        if (it == chipOldX_.constEnd() || *it == end.x())
+            continue;
+        auto *a = new QPropertyAnimation(c, "pos", c);
+        a->setDuration(260);
+        a->setEasingCurve(QEasingCurve::OutCubic);
+        a->setStartValue(QPoint(*it, end.y()));
+        a->setEndValue(end);
+        a->start(QAbstractAnimation::DeleteWhenStopped);
+    }
+    chipOldX_.clear();
+}
+
+int OperationsPage::dropIndex(int centerX) const
+{
+    // Cuántos de los otros pasos quedan a la izquierda del centro del que se arrastra
+    int k = 0;
+    for (auto *c : chipButtons_)
+        if (c != drag_.chip && c->geometry().center().x() < centerX)
+            ++k;
+    return k;
+}
+
+bool OperationsPage::eventFilter(QObject *o, QEvent *e)
+{
+    auto *chip = qobject_cast<QToolButton *>(o);
+    if (!chip || !chipButtons_.contains(chip))
+        return QWidget::eventFilter(o, e);
+    switch (e->type()) {
+    case QEvent::MouseButtonPress: {
+        auto *me = static_cast<QMouseEvent *>(e);
+        if (me->button() == Qt::LeftButton) {
+            drag_ = ChipDrag{};
+            drag_.chip = chip;
+            drag_.from = chipButtons_.indexOf(chip);
+            drag_.press = me->globalPosition().toPoint();
+            drag_.startX = chip->x();
+        }
+        break;
+    }
+    case QEvent::MouseMove: {
+        auto *me = static_cast<QMouseEvent *>(e);
+        if (drag_.chip != chip || !(me->buttons() & Qt::LeftButton))
+            break;
+        const int dx = me->globalPosition().toPoint().x() - drag_.press.x();
+        if (!drag_.active && std::abs(dx) < QApplication::startDragDistance())
+            break;
+        if (!drag_.active) {
+            drag_.active = true;
+            chip->setDown(false);
+            chip->raise();
+            chip->setCursor(Qt::ClosedHandCursor);
+            if (!dropMarker_) {
+                dropMarker_ = new QWidget(chip->parentWidget());
+                dropMarker_->setObjectName(QStringLiteral("marcaSoltarPaso"));
+                dropMarker_->setAttribute(Qt::WA_TransparentForMouseEvents);
+                dropMarker_->setAutoFillBackground(true);
+                QPalette pal = dropMarker_->palette();
+                pal.setColor(QPalette::Window, theme::accent());
+                dropMarker_->setPalette(pal);
+            }
+        }
+        // El paso sigue al ratón y una línea marca dónde quedará
+        const int maxX = std::max(0, chip->parentWidget()->width() - chip->width());
+        chip->move(std::clamp(drag_.startX + dx, 0, maxX), chip->y());
+        const int to = dropIndex(chip->geometry().center().x());
+        int mx = 0;
+        QList<QToolButton *> others;
+        for (auto *c : chipButtons_)
+            if (c != chip)
+                others << c;
+        if (others.isEmpty())
+            mx = chip->x();
+        else if (to < others.size())
+            mx = others[to]->x() - 3;
+        else
+            mx = others.last()->geometry().right() + 2;
+        dropMarker_->setGeometry(mx, chip->y(), 2, chip->height());
+        dropMarker_->show();
+        dropMarker_->raise();
+        chip->raise();
+        return true;
+    }
+    case QEvent::MouseButtonRelease: {
+        if (drag_.chip != chip || !drag_.active) {
+            drag_ = ChipDrag{};
+            break;
+        }
+        const int from = drag_.from;
+        const int to = dropIndex(chip->geometry().center().x());
+        chip->unsetCursor();
+        chip->setDown(false);
+        if (dropMarker_)
+            dropMarker_->hide();
+        drag_ = ChipDrag{};
+        if (to != from) {
+            moveOperationAnimated(from, to);
+        } else {
+            // Sin cambio: vuelve a su sitio deslizándose
+            chipOldX_.insert(chip->property("opId").toString(), chip->x());
+            QTimer::singleShot(0, this, [this] { animateChips(); });
+        }
+        return true;   // sin «clic»
+    }
+    default:
+        break;
+    }
+    return QWidget::eventFilter(o, e);
 }
 
 void OperationsPage::refreshHeader(int i)

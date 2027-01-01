@@ -4,6 +4,7 @@
 #include "ArchiveReader.h"
 #include "ToolLibraryStore.h"
 
+#include <cmath>
 #include <QDateTime>
 #include <QFile>
 #include <QJsonArray>
@@ -304,6 +305,8 @@ QJsonObject sectionsToJson(const calib::SectionPlan &p)
                        {"sectionW", p.sectionW},
                        {"sectionH", p.sectionH},
                        {"fiducialDiameter", p.fiducialDiameter},
+                       {"fiducialKind", p.fiducialKind == calib::SectionPlan::FiducialKind::LaserMark ? QStringLiteral("laser")
+                                                                                                       : QStringLiteral("sonda")},
                        {"overlap", p.overlap},
                        {"fiducials", pointsToJson(p.fiducials)},
                        {"sections", secs},
@@ -365,6 +368,8 @@ calib::SectionPlan sectionsFromJson(const QJsonObject &o, double boardW, double 
     p.sectionW = o.value("sectionW").toDouble(p.sectionW);
     p.sectionH = o.value("sectionH").toDouble(p.sectionH);
     p.fiducialDiameter = o.value("fiducialDiameter").toDouble(p.fiducialDiameter);
+    p.fiducialKind = o.value("fiducialKind").toString() == QLatin1String("laser") ? calib::SectionPlan::FiducialKind::LaserMark
+                                                                                  : calib::SectionPlan::FiducialKind::Probe;
     p.overlap = o.value("overlap").toDouble(p.overlap);
     p.fiducials = pointsFromJson(o.value("fiducials"));
     for (const auto &v : o.value("sections").toArray()) {
@@ -469,12 +474,14 @@ QJsonObject calibrationToJson(const calib::ProjectCalibration &c)
         sides.append(QJsonObject{
             {"heightMap", QJsonObject{{"x0", h.x0}, {"y0", h.y0}, {"dx", h.dx}, {"dy", h.dy}, {"nx", h.nx}, {"ny", h.ny},
                                       {"z", z}, {"valid", valid}, {"active", active}, {"extend", h.extend}, {"refX", h.refX},
-                                      {"refY", h.refY}}},
+                                      {"refY", h.refY}, {"incomplete", h.incomplete}, {"simulated", h.simulated}}},
             {"heightSelection", selection(sc.heightSelection)},
             {"edgeSelection", selection(sc.edgeSelection)},
             {"heightMapDate", QString::fromStdString(sc.heightMapDate)},
             {"heightMapProbe", QString::fromStdString(sc.heightMapProbe)},
             {"heightMapRecovered", sc.heightMapRecovered},
+            {"heightMapSection", sc.heightMapSection},
+            {"heightMapWco", QJsonObject{{"known", sc.heightMapWcoKnown}, {"x", sc.heightMapWcoX}, {"y", sc.heightMapWcoY}}},
             {"fiducials", fid},
             {"fiducialFit", QJsonObject{{"ok", sc.fiducialFit.ok}, {"angle", sc.fiducialFit.t.angleRad},
                                         {"tx", sc.fiducialFit.t.tx}, {"ty", sc.fiducialFit.t.ty}, {"residuals", res},
@@ -605,8 +612,11 @@ calib::ProjectCalibration calibrationFromJson(const QJsonObject &o, const board:
         g.dx = h.value("dx").toDouble(1), g.dy = h.value("dy").toDouble(1);
         g.nx = h.value("nx").toInt(), g.ny = h.value("ny").toInt();
         g.refX = h.value("refX").toDouble(), g.refY = h.value("refY").toDouble();
-        for (const auto &v : h.value("z").toArray())
+        bool badZ = false;   // null, texto o NaN guardado: el mapa no se puede usar
+        for (const auto &v : h.value("z").toArray()) {
+            badZ = badZ || !v.isDouble() || !std::isfinite(v.toDouble());
             g.z.push_back(v.toDouble());
+        }
         for (const auto &v : h.value("valid").toArray())
             g.valid.push_back(v.toBool() ? 1 : 0);
         for (const auto &v : h.value("active").toArray())
@@ -614,7 +624,11 @@ calib::ProjectCalibration calibrationFromJson(const QJsonObject &o, const board:
         if (g.active.size() != g.z.size())
             g.active.clear();   // proyectos anteriores: todos activos
         g.extend = h.value("extend").toDouble(0.0);
-        if (!g.measured() || g.valid.size() != g.z.size())
+        g.incomplete = h.value("incomplete").toBool(false);
+        g.simulated = h.value("simulated").toBool(false);
+        // Un mapa con datos rotos se descarta: nunca se corrige la Z con alturas inventadas
+        if (!g.measured() || g.valid.size() != g.z.size() || badZ || !(g.dx > 1e-6) || !(g.dy > 1e-6)
+            || !std::isfinite(g.x0) || !std::isfinite(g.y0))
             g = calib::HeightGrid{};
         auto selection = [](const QJsonObject &o) {
             calib::PointSelection s;
@@ -628,6 +642,14 @@ calib::ProjectCalibration calibrationFromJson(const QJsonObject &o, const board:
         sc.heightMapDate = so.value("heightMapDate").toString().toStdString();
         sc.heightMapProbe = so.value("heightMapProbe").toString().toStdString();
         sc.heightMapRecovered = so.value("heightMapRecovered").toBool(false);
+        sc.heightMapSection = so.value("heightMapSection").toInt(-1);
+        {
+            const QJsonObject w = so.value("heightMapWco").toObject();
+            sc.heightMapWcoKnown = w.value("known").toBool(false);
+            sc.heightMapWcoX = w.value("x").toDouble(), sc.heightMapWcoY = w.value("y").toDouble();
+        }
+        if (!g.measured())
+            sc.heightMapSection = -1, sc.heightMapWcoKnown = false;
         for (const auto &v : so.value("fiducials").toArray()) {
             const QJsonObject m = v.toObject();
             sc.fiducials.push_back({m.value("measured").toBool(), m.value("x").toDouble(), m.value("y").toDouble(),
@@ -709,6 +731,10 @@ bool saveProject(const QString &path, const ProjectModel &model, const QString &
         gcode.append(QJsonObject{{"name", g.name}, {"originalPath", g.origin}, {"source", entry},
                                  {"transform", jobTransformToJson(g.transform)},
                                  {"group", g.group},
+                                 {"kind", g.kind == GcodeSource::Kind::Laser ? QStringLiteral("laser")
+                                          : g.kind == GcodeSource::Kind::Mill ? QStringLiteral("fresa")
+                                                                              : QStringLiteral("auto")},
+                                 {"tabs", QJsonObject{{"on", g.tabs}, {"count", g.tabCount}, {"length", g.tabLength}, {"height", g.tabHeight}}},
                                  {"groupTransform", jobTransformToJson(g.groupTransform)}});
     }
     const QJsonObject root{
@@ -818,6 +844,19 @@ ProjectLoadResult loadProject(const QString &path)
         if (g.hasOwnTransform)
             g.transform = jobTransformFromJson(o.value("transform").toObject());
         g.group = o.value("group").toString();
+        {
+            const QString k = o.value("kind").toString();
+            g.kind = k == QLatin1String("laser") ? GcodeSource::Kind::Laser
+                     : k == QLatin1String("fresa") ? GcodeSource::Kind::Mill
+                                                   : GcodeSource::Kind::Auto;
+        }
+        {
+            const QJsonObject t = o.value("tabs").toObject();
+            g.tabs = t.value("on").toBool(false);
+            g.tabCount = std::clamp(t.value("count").toInt(4), 1, 50);
+            g.tabLength = std::clamp(t.value("length").toDouble(5.0), 0.5, 100.0);
+            g.tabHeight = std::clamp(t.value("height").toDouble(1.5), 0.1, 50.0);
+        }
         if (!g.group.isEmpty())
             g.groupTransform = jobTransformFromJson(o.value("groupTransform").toObject());
         r.gcode.append(g);

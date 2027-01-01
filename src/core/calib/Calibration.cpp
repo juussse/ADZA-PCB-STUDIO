@@ -743,6 +743,42 @@ void HeightGrid::fillInvalid()
     }
 }
 
+bool HeightGrid::usable(std::string *why, bool allowSimulated) const
+{
+    auto no = [&](const char *m) {
+        if (why)
+            *why = m;
+        return false;
+    };
+    if (!measured())
+        return no("el mapa no se ha medido");
+    if (incomplete)
+        return no("la medición del mapa no terminó (se canceló o falló)");
+    if (simulated && !allowSimulated)
+        return no("el mapa se midió en la máquina simulada");
+    if (!(std::isfinite(dx) && std::isfinite(dy) && dx > 1e-6 && dy > 1e-6) || !std::isfinite(x0) || !std::isfinite(y0))
+        return no("la separación de la rejilla no es válida");
+    if (!valid.empty() && valid.size() != z.size())
+        return no("los datos del mapa están incompletos");
+    if (!active.empty() && active.size() != z.size())
+        return no("los datos del mapa están incompletos");
+    for (double v : z)
+        if (!std::isfinite(v))
+            return no("el mapa tiene alturas no válidas");
+    if (!std::isfinite(refX) || !std::isfinite(refY) || !std::isfinite(extend))
+        return no("el punto de referencia no es válido");
+    if (maxZ() - minZ() > 3.0)
+        return no("el desnivel del mapa es absurdo (más de 3 mm)");
+    if (scattered()) {
+        const ScatterMesh *m = mesh();
+        if (!m || m->tris.empty())
+            return no("los puntos medidos están alineados: no se puede interpolar");
+    }
+    if (!std::isfinite(correction(refX, refY)) || !std::isfinite(correction(x0, y0)) || !std::isfinite(correction(x1(), y1())))
+        return no("el mapa da correcciones no válidas");
+    return true;
+}
+
 bool HeightGrid::covers(double minX, double minY, double maxX, double maxY, double tol) const
 {
     return measured() && minX >= x0 - tol && minY >= y0 - tol && maxX <= x1() + tol && maxY <= y1() + tol;
@@ -1271,10 +1307,15 @@ std::vector<Notice> correctionNotices(const ProjectCalibration &pc, const std::v
         const std::string cara = std::string(" (cara ") + sideName(side) + ")";
         if (st.heightMap) {
             const HeightGrid &h = sc.heightMap;
+            std::string why;
             if (!h.measured()) {
                 add(NoticeLevel::Warning, "Mapa de alturas sin calcular" + cara,
                     "El mapa de alturas está activado pero todavía no se ha medido para esta cara: no se aplicará "
                     "ninguna corrección de altura y el resultado puede ser inadecuado.");
+            } else if (!h.usable(&why, pc.allowSimulatedMaps)) {
+                add(NoticeLevel::Critical, "Mapa de alturas no válido" + cara,
+                    "El mapa guardado no se aplicará porque " + why
+                        + ". El G-code sale sin corregir la altura: vuelva a medir el mapa en Dispositivo → Calibración.");
             } else {
                 if (h.invalidCount() > 0)
                     add(NoticeLevel::Warning, "Puntos del mapa sin contacto" + cara,

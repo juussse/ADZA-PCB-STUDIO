@@ -53,6 +53,10 @@ tools::Tool defaultProgramTool();
 
 ProgramTools programTools(const std::string &text);
 
+/// ¿Parece un programa de láser? Usa M4 (potencia dinámica) para cortar, o corta con M3 sin bajar
+/// nunca de Z0 (una fresa así no cortaría nada: es un láser que se enciende con M3, como el husillo).
+bool looksLikeLaser(const Program &p);
+
 /// Comprueba el programa frente al material y la máquina (si se da). Solo advertencias.
 Diagnostics checkAgainstStock(const Program &p, const board::WorkMaterial &material,
                               const machine::MachineProfile *machine);

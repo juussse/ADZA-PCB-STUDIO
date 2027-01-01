@@ -19,6 +19,8 @@
 #include <QSplitter>
 #include <QVBoxLayout>
 
+#include <cmath>
+
 namespace adza::app {
 
 using namespace adza::machine;
@@ -160,6 +162,26 @@ MachineProfileDialog::MachineProfileDialog(MachineProfileStore *store, QWidget *
     fm->addRow(QStringLiteral("S máximo del láser:"), laserMaxS_);
     fm->addRow(QStringLiteral("S del puntero láser:"), laserPointerS_);
     fm->addRow(QString(), autoLaser_);
+    // Desfase láser↔husillo (se calibra en Calibración → Secciones; aquí se puede ver o corregir)
+    laserOffX_ = spin(-500, 500, 3, QStringLiteral(" mm"),
+                      QStringLiteral("Desfase X del punto del láser respecto al husillo (láser = husillo + desfase).\n"
+                                     "Se calibra en Calibración → Secciones → Desfase láser↔husillo."));
+    laserOffX_->setObjectName(QStringLiteral("desfaseLaserX"));
+    laserOffY_ = spin(-500, 500, 3, QStringLiteral(" mm"), laserOffX_->toolTip().replace(QStringLiteral("Desfase X"),
+                                                                                          QStringLiteral("Desfase Y")));
+    laserOffY_->setObjectName(QStringLiteral("desfaseLaserY"));
+    {
+        auto *row = new QHBoxLayout;
+        row->addWidget(new QLabel(QStringLiteral("X")));
+        row->addWidget(laserOffX_, 1);
+        row->addWidget(new QLabel(QStringLiteral("Y")));
+        row->addWidget(laserOffY_, 1);
+        fm->addRow(QStringLiteral("Desfase láser↔husillo:"), row);
+    }
+    laserOffInfo_ = new QLabel;
+    laserOffInfo_->setObjectName(QStringLiteral("infoDesfaseLaser"));
+    laserOffInfo_->setWordWrap(true);
+    fm->addRow(QString(), laserOffInfo_);
     connect(laserShares_, &QCheckBox::toggled, this, [this](bool on) {
         laserMaxS_->setEnabled(!on);
         if (on)
@@ -323,7 +345,7 @@ MachineProfileDialog::MachineProfileDialog(MachineProfileStore *store, QWidget *
     for (auto *le : {name_, model_, firmware_})
         connect(le, &QLineEdit::textEdited, this, [this] { setDirty(); });
     for (auto *sp : {travelX_, travelY_, travelZ_, feedXY_, feedZ_, rpmMin_, rpmMax_, safeZ_, accelXY_, accelZ_,
-                     junction_, toolChangeZ_, spinup_, laserMaxS_, laserPointerS_})
+                     junction_, toolChangeZ_, spinup_, laserMaxS_, laserPointerS_, laserOffX_, laserOffY_})
         connect(sp, &QDoubleSpinBox::valueChanged, this, [this] { setDirty(); });
     for (auto *c : {laserShares_, autoLaser_})
         connect(c, &QCheckBox::toggled, this, [this] { setDirty(); });
@@ -489,6 +511,11 @@ void MachineProfileDialog::populate()
         laserMaxS_->setValue(current_.spindleMaxRpm);
     laserPointerS_->setValue(current_.laserPointerS);
     autoLaser_->setChecked(current_.autoLaserMode);
+    laserOffX_->setValue(current_.laserOffsetX);
+    laserOffY_->setValue(current_.laserOffsetY);
+    laserOffInfo_->setText(current_.laserOffsetKnown()
+                               ? QStringLiteral("Calibrado: %1.").arg(QString::fromStdString(current_.laserOffsetDate))
+                               : QStringLiteral("Sin calibrar."));
     probeIndex_ = current_.probes.empty() ? -1 : std::max(0, current_.activeProbe);
     loading_ = false;
     refreshProbeList();
@@ -521,6 +548,13 @@ void MachineProfileDialog::collect()
     current_.laserSharesSpindleMax = laserShares_->isChecked();
     current_.laserPointerS = laserPointerS_->value();
     current_.autoLaserMode = autoLaser_->isChecked();
+    if (std::fabs(laserOffX_->value() - current_.laserOffsetX) > 1e-9 || std::fabs(laserOffY_->value() - current_.laserOffsetY) > 1e-9) {
+        // Corregido a mano: vale como calibrado salvo que se deje en 0, 0
+        current_.laserOffsetX = laserOffX_->value();
+        current_.laserOffsetY = laserOffY_->value();
+        current_.laserOffsetDate = std::hypot(current_.laserOffsetX, current_.laserOffsetY) < 1e-9 ? std::string()
+                                                                                                    : std::string("introducido a mano");
+    }
     current_.activeProbe = activeProbe_->currentIndex();
     collectProbe();
 }

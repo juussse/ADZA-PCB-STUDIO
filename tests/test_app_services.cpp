@@ -463,6 +463,8 @@ TEST_CASE("Perfil de máquina: los campos nuevos se guardan y se validan")
     p.laserSharesSpindleMax = false;
     p.laserPointerS = 30;
     p.autoLaserMode = false;
+    CHECK_FALSE(p.laserOffsetKnown());
+    p.laserOffsetX = 32.4, p.laserOffsetY = -18.75, p.laserOffsetDate = "2026-12-05 21:40";
     CHECK(p.effectiveLaserMaxS() == doctest::Approx(255));
     REQUIRE(store.save(p));
     machine::MachineProfile q;
@@ -474,6 +476,10 @@ TEST_CASE("Perfil de máquina: los campos nuevos se guardan y se validan")
     CHECK_FALSE(q.laserSharesSpindleMax);
     CHECK(q.laserPointerS == doctest::Approx(30));
     CHECK_FALSE(q.autoLaserMode);
+    CHECK(q.laserOffsetKnown());
+    CHECK(q.laserOffsetX == doctest::Approx(32.4));
+    CHECK(q.laserOffsetY == doctest::Approx(-18.75));
+    CHECK(q.laserOffsetDate == "2026-12-05 21:40");
     q.laserPointerS = 300;   // por encima del máximo del láser
     CHECK(hasErrors(machine::validate(q)));
     q.laserPointerS = 30;

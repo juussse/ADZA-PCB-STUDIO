@@ -92,7 +92,8 @@ bool confirmCalibrationNotices(QWidget *parent, const std::vector<calib::Notice>
 
 bool fileUsesLaser(const cam::GcodeFile &f)
 {
-    return f.text.find("\nM4 ") != std::string::npos;
+    // M4 (potencia dinámica) o un programa marcado como de láser (hay máquinas que lo encienden con M3)
+    return f.tool.type == tools::ToolType::Laser || f.text.find("\nM4 ") != std::string::npos;
 }
 
 QStringList safetyChecklistItems(const cam::GcodeFile &file, bool laser)

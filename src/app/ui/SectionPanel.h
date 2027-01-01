@@ -73,6 +73,7 @@ private:
     QPushButton *place_, *suggest_, *add_, *remove_, *tile_, *reset_;
     QListWidget *list_;
     QComboBox *order_ = nullptr;
+    QComboBox *fidKind_ = nullptr;   ///< sonda 3D / taladros finos marcados con el láser
     QListWidget *noMix_ = nullptr;
     QLabel *cutOrder_ = nullptr;
     QComboBox *strategy_ = nullptr;

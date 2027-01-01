@@ -6,13 +6,17 @@
 #include "calib/Calibration.h"
 #include "calib/ProbeRoutines.h"
 #include "calib/Sections.h"
+#include "calib/GcodeCorrector.h"
 #include "gcode/GcodeProgram.h"
+#include "gcode/StandardJob.h"
+#include "gcode/Tabs.h"
 #include "gcode/Transform.h"
 #include "sim/MaterialSim.h"
 #include "sim/VirtualCnc.h"
 
 #include <cmath>
 #include <map>
+#include <set>
 
 using namespace adza;
 
@@ -1084,4 +1088,370 @@ TEST_CASE("0.12.4: plan de corte: estrategia, orden a mano, avisos, error críti
     const auto bad = calib::cutPlanSteps(a, 3, false, {}, true, 0, idsOf, kinds, names, keys);
     CHECK(bad[0].hazard);
     CHECK(bad[0].critical);
+}
+
+TEST_CASE("0.12.5: lengüetas en un contorno pasante: número, altura, contorno cerrado y sin ellas idéntico")
+{
+    // Contorno de 60 × 40 en dos pasadas (Z −9 y Z −18,5) en una placa de 18 mm, y un arco
+    const std::string g = "G21 G90\nS9000 M3\nG0 X10 Y10 Z5\n"
+                          "G1 Z-9 F300\nX70 F800\nY50\nX10\nY10\n"
+                          "G1 Z-18.5 F300\nX70 F800\nY50\nX10\nY10\nG0 Z5\nM5\nM30\n";
+    gcode::TabOptions o;
+    o.count = 4, o.length = 5, o.height = 1.5, o.thickness = 18, o.toolDiameter = 3;
+    const auto r = gcode::addTabs(g, o);
+    REQUIRE(r.tabs.size() == 4);
+    CHECK(r.contours == 1);
+    // La altura de la lengüeta (−18 + 1,5) sale 4 veces (solo en la pasada de −18,5)
+    size_t n = 0;
+    for (size_t p = r.text.find("Z-16.5"); p != std::string::npos; p = r.text.find("Z-16.5", p + 1))
+        ++n;
+    CHECK(n == 8);   // 4 subidas a la lengüeta + 4 tramos sobre ella
+    CHECK(r.text.find("(Adza: lengüeta)") != std::string::npos);
+    // El contorno sigue cerrado en XY y pasa por sus 4 esquinas en la pasada honda
+    const auto prog = gcode::parseProgram(r.text, {});
+    double minZ = 0;
+    int corners = 0;
+    for (const auto &mv : prog.moves) {
+        minZ = std::min(minZ, mv.to.z);
+        if (mv.to.z < -16.6)
+            for (const auto &c : {geo::Point(70, 10), geo::Point(70, 50), geo::Point(10, 50), geo::Point(10, 10)})
+                corners += std::hypot(mv.to.x - c.x, mv.to.y - c.y) < 1e-6;
+    }
+    CHECK(minZ == doctest::Approx(-18.5));
+    CHECK(corners == 5);   // la bajada en (10, 10) y las 4 esquinas
+    for (size_t i = 1; i < prog.moves.size(); ++i)
+        CHECK(std::hypot(prog.moves[i].from.x - prog.moves[i - 1].to.x, prog.moves[i].from.y - prog.moves[i - 1].to.y) < 1e-6);
+    // Cada lengüeta, en un tramo recto y lejos de las esquinas
+    for (const auto &t : r.tabs) {
+        const bool onEdge = std::fabs(t.y - 10) < 1e-6 || std::fabs(t.y - 50) < 1e-6 || std::fabs(t.x - 10) < 1e-6 || std::fabs(t.x - 70) < 1e-6;
+        CHECK(onEdge);
+        for (const auto &c : {geo::Point(70, 10), geo::Point(70, 50), geo::Point(10, 50), geo::Point(10, 10)})
+            CHECK(std::hypot(t.x - c.x, t.y - c.y) > 2.5 + 1.5);
+    }
+    // Ningún corte baja de la lengüeta (placa más gruesa): el programa queda idéntico
+    o.thickness = 30;
+    const auto same = gcode::addTabs(g, o);
+    CHECK(same.tabs.empty());
+    CHECK(same.text == g);
+}
+
+TEST_CASE("0.12.x: mapa de alturas en el corte por secciones: en el trabajo de la colocación, arcos en tramos y líneas")
+{
+    const std::string text = bigProgram();
+    const auto prog = gcode::parseProgram(text, gcode::MotionLimits{});
+    const auto all = calib::splitTrajectories(prog, 0, 0, {{1, 3.175}});
+    const auto plan = fourSections();
+    const auto hz = hazards(all, prog, plan);
+    const auto as = calib::assignSections(plan, all, {&prog});
+    const int k = 1;
+    const auto ids = idsOf(as, k, hz);
+    REQUIRE_FALSE(ids.empty());
+    const auto sp = calib::sectionProgram(text, prog, all, as.pieces, ids);
+    REQUIRE_FALSE(hasErrors(sp.diagnostics));
+    // Colocación de la sección 2: girada 0,3° y desplazada (placa → trabajo)
+    const double ang = 0.3 * kPi / 180;
+    gcode::Affine2D af;
+    af.a = std::cos(ang), af.b = -std::sin(ang), af.c = std::sin(ang), af.d = std::cos(ang), af.e = -150, af.f = 4;
+    const auto tr = gcode::transformProgram(sp.text, af);
+    REQUIRE_FALSE(hasErrors(tr.diagnostics));
+    // Mapa medido en esta colocación (en su trabajo): plano inclinado, amplio
+    calib::ProjectCalibration pc;
+    pc.sections = plan;
+    pc.settings.heightMap = true;
+    pc.settings.segmentLength = 2;
+    auto &sc = pc.side(board::MachiningSide::Top);
+    auto &g = sc.heightMap;
+    g.x0 = -400, g.y0 = -400, g.dx = 800, g.dy = 800, g.nx = 2, g.ny = 2;
+    g.z = {0, 0.4, 0.2, 0.6};
+    g.valid = {1, 1, 1, 1};
+    g.refX = 0, g.refY = 0;
+    std::string why;
+    // Guardas: medido en otra sección, sin colocación, desactivado, otro cero XY, a medias
+    sc.heightMapSection = 0;
+    CHECK_FALSE(calib::sectionCorrections(pc, board::MachiningSide::Top, k, 0, 0, false, &why).any());
+    CHECK_FALSE(why.empty());
+    sc.heightMapSection = -1;
+    CHECK_FALSE(calib::sectionCorrections(pc, board::MachiningSide::Top, k, 0, 0, false).any());
+    sc.heightMapSection = k;
+    pc.settings.heightMap = false;
+    why = "x";
+    CHECK_FALSE(calib::sectionCorrections(pc, board::MachiningSide::Top, k, 0, 0, false, &why).any());
+    CHECK(why.empty());
+    pc.settings.heightMap = true;
+    sc.heightMapWcoKnown = true, sc.heightMapWcoX = 20, sc.heightMapWcoY = 15;
+    CHECK_FALSE(calib::sectionCorrections(pc, board::MachiningSide::Top, k, 120, 15, true).any());
+    g.incomplete = true;
+    CHECK_FALSE(calib::sectionCorrections(pc, board::MachiningSide::Top, k, 20, 15, true).any());
+    g.incomplete = false;
+    const auto hc = calib::sectionCorrections(pc, board::MachiningSide::Top, k, 20, 15, true);
+    REQUIRE(hc.any());
+    CHECK_FALSE(hc.align);   // la alineación ya va en el ajuste de la sección
+    const auto cp = calib::applyCorrections(tr.text, hc);
+    REQUIRE(cp.ok());
+    CHECK(cp.text.find("G2 ") == std::string::npos);
+    CHECK(cp.text.find("G3 ") == std::string::npos);
+    REQUIRE(cp.lineMap.size() == static_cast<size_t>(cp.linesOut));
+    const auto pp = gcode::parseProgram(cp.text, gcode::MotionLimits{});
+    REQUIRE(pp.ok());
+    // Sin mapa, el mismo texto: las Z de corte originales. Con mapa: original + corrección en ese XY
+    const auto p0 = gcode::parseProgram(tr.text, gcode::MotionLimits{});
+    std::set<long> depths;
+    for (const auto &mv : p0.moves)
+        if (mv.kind == gcode::MoveKind::Feed && mv.to.z < -0.01)
+            depths.insert(std::lround(mv.to.z * 1000));
+    REQUIRE_FALSE(depths.empty());
+    int checked = 0;
+    for (const auto &mv : pp.moves)
+        if (mv.kind == gcode::MoveKind::Feed) {
+            const double z0 = mv.to.z - g.correction(mv.to.x, mv.to.y);
+            if (z0 > -0.01)
+                continue;
+            double best = 1e9;
+            for (long d : depths)
+                best = std::min(best, std::fabs(z0 - d / 1000.0));
+            // los tramos de bajada interpolan entre profundidades: solo se comprueban los de profundidad fija
+            if (best < 0.05) {
+                CHECK(best < 2e-3);
+                ++checked;
+            }
+        }
+    CHECK(checked > 50);
+    CHECK(cp.maxDz > cp.minDz);
+    // Líneas: resultado → girado → programa de la sección; todo confirmado = todos sus trozos hechos
+    std::vector<char> confirmed(sp.lineTrajectory.size(), 0);
+    for (int l : cp.lineMap) {
+        const int orig = l < 1 ? 0 : tr.lineMap.empty() ? l : tr.lineMap[static_cast<size_t>(l - 1)];
+        if (orig >= 1 && orig <= static_cast<int>(confirmed.size()))
+            confirmed[static_cast<size_t>(orig - 1)] = 1;
+    }
+    CHECK(calib::trajectoriesConfirmed(sp, confirmed).size() == ids.size());
+}
+
+TEST_CASE("Secciones con láser: fiduciales finos marcados con el haz, desfase láser↔husillo y unión exacta")
+{
+    // Placa de 500 × 300 en dos secciones; tres taladros finos en la franja central
+    calib::SectionPlan plan;
+    plan.enabled = true;
+    plan.fiducialKind = calib::SectionPlan::FiducialKind::LaserMark;
+    plan.fiducialDiameter = 1.0;
+    plan.sectionW = 280, plan.sectionH = 300;
+    plan.fiducials = {geo::Point(250.0, 20.0), geo::Point(250.0, 150.0), geo::Point(250.0, 280.0)};
+    calib::Section a, b;
+    a.x0 = 0, a.w = 280, a.h = 300;
+    b.x0 = 220, b.w = 280, b.h = 300;
+    plan.sections = {a, b};
+
+    // El láser real está a (+32,4, −18,7) del husillo; el desfase guardado tiene 0,6 mm de error
+    const double trueX = 32.4, trueY = -18.7, savedX = 32.0, savedY = -18.25;
+    // Dos colocaciones reales de la placa (giro + desplazamiento) que el programa no conoce
+    calib::Rigid2D placeA, placeB;
+    placeA.angleRad = 0.004, placeA.tx = 3.1, placeA.ty = 1.7;
+    placeB.angleRad = -0.006, placeB.tx = -216.4, placeB.ty = 2.9;
+
+    auto markAndFit = [&](const calib::Rigid2D &place) {
+        // El operador centra el haz en cada taladro: el husillo queda en agujero − desfase real.
+        // Se guarda posición + desfase guardado (como hace la página de calibración)
+        std::vector<geo::Point> marked;
+        for (const auto &f : plan.fiducials) {
+            const geo::Point hole = place.apply(f);
+            const geo::Point spindle(hole.x - trueX, hole.y - trueY);
+            marked.push_back(geo::Point(spindle.x + savedX, spindle.y + savedY));
+        }
+        return calib::fitRigid(plan.fiducials, marked);
+    };
+    const auto fitA = markAndFit(placeA), fitB = markAndFit(placeB);
+    REQUIRE(fitA.ok);
+    REQUIRE(fitB.ok);
+    CHECK(fitA.maxResidual < 1e-9);
+
+    // Un punto de la unión (x = 250) cortado en las dos secciones: el haz cae en el mismo punto de
+    // la placa en las dos, aunque el desfase guardado no sea el real
+    for (const geo::Point q : {geo::Point(250.0, 60.0), geo::Point(230.0, 10.0), geo::Point(270.0, 295.0)}) {
+        geo::Point onBoard[2];
+        int n = 0;
+        for (const auto &pr : {std::make_pair(fitA, placeA), std::make_pair(fitB, placeB)}) {
+            const auto af = calib::sectionAffine(pr.first.t, true, savedX, savedY);
+            double sx, sy;
+            af.apply(q.x, q.y, sx, sy);   // donde va el husillo
+            const geo::Point beam(sx + trueX, sy + trueY);   // donde cae el haz (trabajo)
+            onBoard[n++] = pr.second.inverse().apply(beam);
+        }
+        CHECK(onBoard[0].x == doctest::Approx(q.x).epsilon(1e-9));
+        CHECK(onBoard[0].y == doctest::Approx(q.y).epsilon(1e-9));
+        CHECK(onBoard[1].x == doctest::Approx(q.x).epsilon(1e-9));
+        CHECK(onBoard[1].y == doctest::Approx(q.y).epsilon(1e-9));
+    }
+
+    // Sin láser (husillo) el afín es el ajuste tal cual
+    const auto afS = calib::sectionAffine(fitA.t, false, savedX, savedY);
+    CHECK(afS.e == doctest::Approx(fitA.t.tx));
+    CHECK(afS.f == doctest::Approx(fitA.t.ty));
+
+    // El aviso de Ø grande solo con fiduciales de láser
+    auto has = [](const Diagnostics &d, const std::string &s) {
+        for (const auto &x : d)
+            if (x.message.find(s) != std::string::npos)
+                return true;
+        return false;
+    };
+    CHECK_FALSE(has(calib::checkSectionPlan(plan, 500, 300, 300, 300), "marcados con el láser"));
+    plan.fiducialDiameter = 6;
+    CHECK(has(calib::checkSectionPlan(plan, 500, 300, 300, 300), "marcados con el láser"));
+    plan.fiducialKind = calib::SectionPlan::FiducialKind::Probe;
+    CHECK_FALSE(has(calib::checkSectionPlan(plan, 500, 300, 300, 300), "marcados con el láser"));
+
+    CHECK(calib::fineFiducialDrillDepth(6) == doctest::Approx(6.3));
+}
+
+TEST_CASE("Secciones con láser: desfase a partir de agujeros taladrados y del haz centrado")
+{
+    // Tres agujeros (máquina) y el husillo con el haz centrado en cada uno
+    const std::vector<geo::Point> holes = {geo::Point(100.0, 50.0), geo::Point(180.0, 120.0), geo::Point(40.0, 160.0)};
+    std::vector<geo::Point> at;
+    const double jit[3][2] = {{0.02, -0.01}, {-0.015, 0.02}, {0.0, -0.01}};
+    for (size_t i = 0; i < 3; ++i)
+        at.push_back(geo::Point(holes[i].x - 32.4 + jit[i][0], holes[i].y + 18.7 + jit[i][1]));
+    auto r = calib::estimateToolOffset(holes, at);
+    REQUIRE(r.ok);
+    CHECK(r.n == 3);
+    CHECK(r.dx == doctest::Approx(32.4).epsilon(0.002));
+    CHECK(r.dy == doctest::Approx(-18.7).epsilon(0.002));
+    CHECK(r.spread < 0.05);
+
+    // Uno solo: vale (calibración con un agujero)
+    r = calib::estimateToolOffset({holes[0]}, {at[0]});
+    CHECK(r.ok);
+    CHECK(r.spread == doctest::Approx(0));
+
+    // La placa se movió entre taladrar y marcar uno de ellos: no se acepta
+    at[1].x += 0.8;
+    r = calib::estimateToolOffset(holes, at);
+    CHECK_FALSE(r.ok);
+    CHECK(r.message.find("dispersión") != std::string::npos);
+
+    // Sin pares o pares desparejados
+    CHECK_FALSE(calib::estimateToolOffset({}, {}).ok);
+    CHECK_FALSE(calib::estimateToolOffset(holes, {at[0]}).ok);
+    // Desfase absurdo
+    CHECK_FALSE(calib::estimateToolOffset({geo::Point(0.0, 0.0)}, {geo::Point(-500.0, 0.0)}).ok);
+}
+
+TEST_CASE("Secciones con láser: un programa de láser a Z0 (M4) se reparte y parte entre secciones sin subir ni bajar Z")
+{
+    // Contorno de 460 × 100 mm cortado con láser en Z0 (dos pasadas), en una placa de 500 × 150
+    std::string g = "G21 G90 G94\nG0 Z0\nM4 S0\n";
+    for (int pass = 0; pass < 2; ++pass)
+        g += "G0 X20 Y20\nG1 X480 Y20 S800 F600\nG1 Y120\nG1 X20\nG1 Y20\nG0 X0 Y0 S0\n";
+    g += "G0 X100 Y60\nG1 X140 Y60 S600 F900\nG1 Y90\nG1 X100\nG1 Y60\nG0 X0 Y0 S0\nM5\nM30\n";
+    const auto prog = gcode::parseProgram(g, gcode::MotionLimits{});
+    const auto all = calib::splitTrajectories(prog, 0, 0, {{1, 0.1}}, 0.1);
+    // Tres trayectorias (dos pasadas del contorno y el cuadrado pequeño), aunque nunca baja de Z0
+    REQUIRE(all.size() == 3);
+
+    calib::SectionPlan plan;
+    plan.enabled = true;
+    plan.fiducialKind = calib::SectionPlan::FiducialKind::LaserMark;
+    plan.fiducialDiameter = 1;
+    plan.overlap = 0;
+    plan.sectionW = 280, plan.sectionH = 150;
+    plan.fiducials = {geo::Point(250.0, 5.0), geo::Point(250.0, 75.0), geo::Point(250.0, 145.0)};
+    calib::Section a, b;
+    a.x0 = 0, a.y0 = 0, a.w = 280, a.h = 150;
+    b.x0 = 220, b.y0 = 0, b.w = 280, b.h = 150;
+    plan.sections = {a, b};
+    const auto as = calib::assignSections(plan, all, {&prog});
+    CHECK(as.unplaceable.empty());
+    CHECK_FALSE(as.splitTrajectories.empty());   // el contorno grande se parte
+    for (int k = 0; k < 2; ++k) {
+        std::vector<int> ids;
+        for (size_t i = 0; i < as.pieces.size(); ++i)
+            if (as.owner[i] == k)
+                ids.push_back(static_cast<int>(i));
+        REQUIRE_FALSE(ids.empty());
+        const auto sp = calib::sectionProgram(g, prog, all, as.pieces, ids, 5.0);
+        REQUIRE_FALSE(hasErrors(sp.diagnostics));
+        CHECK(sp.text.find("M4 S") != std::string::npos);
+        // Entre trozos nunca sube a Z seguro ni baja en G1: todo lo que corta, a Z0
+        const auto out = gcode::parseProgram(sp.text, gcode::MotionLimits{});
+        bool zOnlyCut = false, cutAbove = false;
+        size_t i = 0;
+        for (const auto &m : out.moves) {
+            const bool last = ++i == out.moves.size();
+            if (m.kind != gcode::MoveKind::Rapid && std::fabs(m.from.z - m.to.z) > 1e-9 && m.from.x == m.to.x && m.from.y == m.to.y)
+                zOnlyCut = true;
+            if (m.kind != gcode::MoveKind::Rapid && m.spindle > 0 && std::fabs(m.to.z) > 1e-9)
+                cutAbove = true;
+            if (!last && m.kind == gcode::MoveKind::Rapid && m.to.z > 1e-9 && m.from.z <= 1e-9 && m.line > 3
+                && sp.lineTrajectory[static_cast<size_t>(m.line - 1)] >= 0)
+                cutAbove = true;
+        }
+        CHECK_FALSE(zOnlyCut);
+        CHECK_FALSE(cutAbove);
+        CHECK(sp.text.find("G0 Z5\nM4") == std::string::npos);
+    }
+}
+
+TEST_CASE("Secciones con láser: asignar la última medición a otra sección conserva que se marcó con el láser")
+{
+    calib::SectionPlan plan;
+    plan.enabled = true;
+    plan.fiducials = {geo::Point(250.0, 20.0), geo::Point(250.0, 150.0), geo::Point(250.0, 280.0)};
+    plan.sections.resize(2);
+    calib::RigidFit fit;
+    fit.ok = true;
+    fit.t.tx = 3;
+    plan.sections[0].fit = fit;
+    plan.sections[0].fitSource = "fiduciales (láser)";
+    plan.lastFit = fit;
+    plan.lastFitSection = 0;
+    plan.lastFitSource = "fiduciales (láser) de la sección 1";
+    plan.lastFiducials.resize(3);
+    REQUIRE(calib::assignLastMeasurement(plan, 1));
+    CHECK(plan.sections[1].fitSource == "fiduciales (láser)");
+    CHECK(plan.lastFitSource == "fiduciales (láser) de la sección 2");
+}
+
+TEST_CASE("Secciones con láser: un láser que se enciende con M3 (como el husillo) también se reparte")
+{
+    // El mismo contorno, con M3 y en Z0
+    std::string g = "G21 G90 G94\nG0 Z0\nM3 S0\nG0 X20 Y20\nG1 X480 Y20 S1000 F600\nG1 Y120\nG1 X20\nG1 Y20\nG0 X0 Y0 S0\nM5\nM30\n";
+    auto prog = gcode::parseProgram(g, gcode::MotionLimits{});
+    // Se reconoce como láser (corta con M3 sin bajar nunca de Z0); un fresado no
+    CHECK(gcode::looksLikeLaser(prog));
+    CHECK_FALSE(gcode::looksLikeLaser(gcode::parseProgram("G21 G90\nM3 S10000\nG0 X0 Y0 Z5\nG1 Z-1 F100\nG1 X10\nG0 Z5\nM5\n",
+                                                        gcode::MotionLimits{})));
+    CHECK(gcode::looksLikeLaser(gcode::parseProgram("G21 G90\nM4 S500\nG0 X0 Y0\nG1 X10 F600\nM5\n", gcode::MotionLimits{})));
+    CHECK_FALSE(gcode::looksLikeLaser(gcode::parseProgram("G21 G90\nG0 X0 Y0\nG0 X10\n", gcode::MotionLimits{})));
+    // Sin marcarlo como láser, M3 a Z0 no corta nada (como antes)
+    CHECK(calib::splitTrajectories(prog, 0, 0, {{1, 0.1}}, 0.1).empty());
+    prog.laser = true;
+    const auto all = calib::splitTrajectories(prog, 0, 0, {{1, 0.1}}, 0.1);
+    REQUIRE(all.size() == 1);
+    CHECK(all[0].laser);
+    calib::SectionPlan plan;
+    plan.enabled = true;
+    plan.overlap = 0;
+    plan.sectionW = 280, plan.sectionH = 150;
+    plan.fiducials = {geo::Point(250.0, 5.0), geo::Point(250.0, 75.0), geo::Point(250.0, 145.0)};
+    calib::Section a, b;
+    a.w = 280, a.h = 150;
+    b.x0 = 220, b.w = 280, b.h = 150;
+    plan.sections = {a, b};
+    const auto as = calib::assignSections(plan, all, {&prog});
+    CHECK(as.unplaceable.empty());
+    CHECK_FALSE(as.splitTrajectories.empty());
+    for (int k = 0; k < 2; ++k) {
+        std::vector<int> ids;
+        for (size_t i = 0; i < as.pieces.size(); ++i)
+            if (as.owner[i] == k)
+                ids.push_back(static_cast<int>(i));
+        REQUIRE_FALSE(ids.empty());
+        const auto sp = calib::sectionProgram(g, prog, all, as.pieces, ids, 5.0);
+        REQUIRE_FALSE(hasErrors(sp.diagnostics));
+        CHECK(sp.text.find("M3 S1000") != std::string::npos);   // conserva M3
+        CHECK(sp.text.find("G0 Z5\nM3") == std::string::npos);  // sin subir a Z seguro entre trozos
+        for (const auto &m : gcode::parseProgram(sp.text, gcode::MotionLimits{}).moves)
+            if (m.kind != gcode::MoveKind::Rapid && m.spindle > 0)
+                CHECK(std::fabs(m.to.z) < 1e-9);
+    }
 }

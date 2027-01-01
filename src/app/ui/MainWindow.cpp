@@ -266,19 +266,22 @@ MainWindow::MainWindow(QWidget *parent)
         statusBar()->showMessage(QStringLiteral("Perfil «%1» actualizado con los ajustes de GRBL").arg(QString::fromStdString(p.name)), 6000);
     });
 
+    // La barra de arriba (menú, pestañas de los proyectos abiertos, configuración) queda fuera
+    // de la pila: en Inicio se siguen viendo los proyectos abiertos para volver a ellos con un
+    // clic. Solo el cuerpo de la cinta (pestañas y comandos) se oculta en Inicio.
     auto *central = new QWidget;
     auto *cl = new QVBoxLayout(central);
     cl->setContentsMargins(0, 0, 0, 0);
     cl->setSpacing(0);
     cl->addWidget(buildTopBar());
-    cl->addWidget(pages_, 1);
     // Raíz: página de inicio (proyectos recientes y creación rápida) o espacio de trabajo
     home_ = new HomePage;
     rootStack_ = new QStackedWidget;
     rootStack_->addWidget(home_);
-    rootStack_->addWidget(central);
-    rootStack_->setCurrentWidget(central);
-    setCentralWidget(rootStack_);
+    rootStack_->addWidget(pages_);
+    rootStack_->setCurrentWidget(pages_);
+    cl->addWidget(rootStack_, 1);
+    setCentralWidget(central);
     connect(home_, &HomePage::createRequested, this, &MainWindow::createFromHome);
     connect(home_, &HomePage::openRequested, this, [this](const QString &path) {
         if (maybeSave() && openProject(path))
@@ -506,6 +509,11 @@ QWidget *MainWindow::buildTopBar()
             const QSignalBlocker block(docTabs_);
             docTabs_->setCurrentIndex(activeDoc_);
         }
+    });
+    // Desde Inicio, un clic en la pestaña de un proyecto abierto (también la actual) vuelve a él
+    connect(docTabs_, &QTabBar::tabBarClicked, this, [this](int i) {
+        if (i >= 0 && isHomeVisible())
+            QTimer::singleShot(0, this, [this] { showWork(); });
     });
     app->addSpacing(12);
     app->addWidget(docTabs_, 0, Qt::AlignBottom);
@@ -917,6 +925,7 @@ QWidget *MainWindow::buildViewerPane()
     viewBar_->floatOver(viewArea_);   // píldora flotante abajo al centro, como en A1
     floatPanel_ = new FloatingPanel(QString(), QString(), false, viewArea_);
     floatPanel_->resize(400, 420);
+    floatPanel_->setAcceptButton(true);
     floatPanel_->hide();
     connect(floatPanel_, &FloatingPanel::closed, this, &MainWindow::returnFloatingSection);
     actions2D_ = {actPan, actMeasure, actGrid, actArea};
@@ -1004,6 +1013,9 @@ void MainWindow::toggleFloatingSection(const QString &key)
     if (!isSidebarCollapsed())
         setSidebarCollapsed(true);
     auto &sec = sections_[idx];
+    // «Placa por secciones» se abre para cortar por secciones: la casilla ya viene marcada
+    if (sec.widget == sectionPanel_ && !model_->sectionPlan().enabled)
+        sectionPanel_->setEnabledPlan(true);
     sideLayout_->removeWidget(sec.widget);
     sec.widget->setVisible(true);
     if (auto *g = qobject_cast<QGroupBox *>(sec.widget)) {
@@ -1015,7 +1027,7 @@ void MainWindow::toggleFloatingSection(const QString &key)
     floatPanel_->setTitle(sec.title, sec.icon);
     floatPanel_->setContent(sec.widget);
     const int want = std::max(400, sec.widget->sizeHint().width() + 34);
-    const int wantH = sec.widget->sizeHint().height() + 70;
+    const int wantH = sec.widget->sizeHint().height() + 115;   // cabecera y pie con «Aceptar»
     floatPanel_->resize(std::min(want, viewArea_->width() - 24), std::min(wantH, viewArea_->height() - 24));
     floatPanel_->placeAt(Qt::TopRightCorner);   // a la izquierda está el navegador
     floatPanel_->show();
@@ -1031,9 +1043,11 @@ void MainWindow::navigatorSelected(NavigatorPanel *nav, const QString &key)
     // programa); la ventana se abre con doble clic
     PcbViewer *v = nav == navOps_ ? opsPage_->viewer() : viewer_;
     QList<QRectF> rects;
+    int layer = -1;
     const auto &b = model_->board();
     if (key.startsWith(QLatin1String("capa_"))) {
-        const QRectF r = model_->placedBounds(key.mid(5).toInt());
+        layer = key.mid(5).toInt();
+        const QRectF r = model_->placedBounds(layer);
         if (r.isValid())
             rects << r;
     } else if (key == QLatin1String("placa")) {
@@ -1055,7 +1069,7 @@ void MainWindow::navigatorSelected(NavigatorPanel *nav, const QString &key)
     } else if (key.startsWith(QLatin1String("operacion_")) && nav == navOps_) {
         opsPage_->selectOperation(key.mid(10).toInt(), false);
     }
-    v->setHighlight(rects);
+    v->setHighlight(rects, layer);
 }
 
 void MainWindow::refreshNavigatorMarks()
@@ -1121,11 +1135,15 @@ bool MainWindow::handleEscape()
 bool MainWindow::eventFilter(QObject *o, QEvent *e)
 {
     if (e->type() == QEvent::KeyPress && e != lastEscape_ && static_cast<QKeyEvent *>(e)->key() == Qt::Key_Escape
-        && static_cast<QKeyEvent *>(e)->modifiers() == Qt::NoModifier) {
-        lastEscape_ = e;   // el mismo evento pasa por cada padre: se atiende una vez
+        && static_cast<QKeyEvent *>(e)->modifiers() == Qt::NoModifier && o->isWidgetType()) {
+        // El mismo QKeyEvent llega primero a la QWindow nativa (no es un QWidget) y después al
+        // widget con el foco y a cada uno de sus padres: se atiende una vez, y solo cuando ya va
+        // por los widgets. Antes se marcaba en el paso por la QWindow y el de los widgets se
+        // ignoraba, así que Esc no cerraba nada en la aplicación real.
+        lastEscape_ = e;
         QTimer::singleShot(0, this, [this] { lastEscape_ = nullptr; });
-        auto *w = qobject_cast<QWidget *>(o);
-        if (w && w->window() == this && !QApplication::activePopupWidget() && !QApplication::activeModalWidget()
+        auto *w = static_cast<QWidget *>(o);
+        if (w->window() == this && !QApplication::activePopupWidget() && !QApplication::activeModalWidget()
             && handleEscape())
             return true;
     }
@@ -1220,7 +1238,17 @@ void MainWindow::registerCommands()
     for (int i = 0; i < tabButtons_.size() && i < 4; ++i)
         c->add({QStringLiteral("pestana.") + QLatin1String(tabIds[i]), tabButtons_[i]->text(), QString(),
                 K(Qt::CTRL | static_cast<Qt::Key>(Qt::Key_1 + i)), g, QStringLiteral("PESTANAS")},
-               [this, i] { showTab(static_cast<Tab>(i)); });
+               [this, i] {
+                   // En el modo Sender G-code la pestaña Operaciones está oculta: no se entra en
+                   // ella (sus comandos están desactivados y confundía); se avisa por qué.
+                   if (i == TabOperations && model_->isStandardMode()) {
+                       notifications_->notify(Severity::Info, QStringLiteral("Operaciones"),
+                                              QStringLiteral("La pestaña Operaciones no se usa en el modo Sender G-code. "
+                                                             "Cambie a Fresado PCB para crear operaciones."));
+                       return;
+                   }
+                   showTab(static_cast<Tab>(i));
+               });
     // Operaciones: crear (una letra; en un campo de texto la letra se escribe, no lanza el comando)
     using T = cam::OperationType;
     struct Op { const char *id; const char *name; const char *icon; int key; T type; };
@@ -1268,11 +1296,18 @@ void MainWindow::registerCommands()
     c->add({QStringLiteral("operaciones.simular"), QStringLiteral("Simular"), QStringLiteral("play"), K(Qt::Key_F5),
             QStringLiteral("simular"), QStringLiteral("REPRODUCIR")},
            [this] {
+               // Ya en «Simular» con un trabajo cargado: el botón (y F5) reproduce o pausa sin
+               // recargar, para no perder la posición de la simulación.
+               if (currentTab() == TabSimulation && simPage_->fileCount() > 0) {
+                   simPage_->togglePlay();
+                   return;
+               }
                if (model_->isStandardMode())
                    refreshStandardJob();
                else
                    opsPage_->simulate();
                showTab(TabSimulation);
+               simPage_->play();
            });
     c->add({QStringLiteral("dispositivo.enviar"), QStringLiteral("Enviar a la CNC"), QStringLiteral("send"), K(Qt::CTRL | Qt::Key_Return),
             QStringLiteral("dispositivo"), QStringLiteral("TRABAJO")},
@@ -1824,6 +1859,16 @@ void MainWindow::refreshStandardJob()
     viewer_->setStandardMoveStates({});
     viewer_->setStandardPrograms(job->programs);
     viewer3d_->setStandardPrograms(job->programs);
+    {
+        std::vector<geo::Point> tabs;
+        double size = 5;
+        for (size_t i = 0; i < job->tabs.size(); ++i) {
+            tabs.insert(tabs.end(), job->tabs[i].begin(), job->tabs[i].end());
+            if (i < static_cast<size_t>(model_->gcodePrograms().size()) && !job->tabs[i].empty())
+                size = model_->gcodePrograms()[static_cast<int>(i)].tabLength;
+        }
+        viewer_->setStandardTabs(std::move(tabs), size);
+    }
     simPage_->loadFiles(job->job.files, job->programs);   // ya interpretados con los límites de la máquina
     refreshSections();
 }
@@ -2574,6 +2619,8 @@ void MainWindow::showHome()
     UsageLog::instance().setPage(QStringLiteral("Inicio"));
     home_->refresh();
     rootStack_->setCurrentWidget(home_);
+    if (auto *body = ribbon_ ? ribbon_->findChild<QWidget *>(QStringLiteral("cuerpoCinta")) : nullptr)
+        body->hide();
     statusBar()->hide();
 }
 
@@ -2582,6 +2629,8 @@ void MainWindow::showWork()
     if (!rootStack_ || rootStack_->currentWidget() != home_)
         return;
     rootStack_->setCurrentIndex(1);
+    if (auto *body = ribbon_ ? ribbon_->findChild<QWidget *>(QStringLiteral("cuerpoCinta")) : nullptr)
+        body->show();
     statusBar()->show();
     if (pages_->currentIndex() >= 0 && pages_->currentIndex() < tabButtons_.size())
         UsageLog::instance().setPage(tabButtons_[pages_->currentIndex()]->text());

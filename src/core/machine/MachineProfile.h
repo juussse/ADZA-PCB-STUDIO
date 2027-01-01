@@ -107,6 +107,14 @@ struct MachineProfile {
     /// Activar el modo láser de GRBL ($32=1) antes de los archivos de láser y
     /// desactivarlo ($32=0) antes de los de fresa, automáticamente.
     bool autoLaserMode = true;
+    /// Desfase láser↔husillo (mm, ejes de la máquina): el punto del láser está en la posición del
+    /// husillo + este desfase. Se mide taladrando un agujero fino con la broca y centrando después
+    /// el haz en él (desfase = agujero − posición del husillo con el haz centrado). En el corte por
+    /// secciones, los archivos de láser se desplazan −desfase para que el haz caiga donde manda el
+    /// programa. Fecha vacía = sin calibrar.
+    double laserOffsetX = 0.0, laserOffsetY = 0.0;
+    std::string laserOffsetDate;
+    bool laserOffsetKnown() const { return !laserOffsetDate.empty(); }
 
     /// S que corresponde al 100 % del láser.
     double effectiveLaserMaxS() const { return laserSharesSpindleMax ? spindleMaxRpm : laserMaxS; }

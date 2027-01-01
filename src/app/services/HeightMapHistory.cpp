@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #include "HeightMapHistory.h"
 
+#include <cmath>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -50,7 +51,7 @@ QJsonObject toJson(const HeightMapRecord &r)
         {"probe", r.probe},
         {"grid", QJsonObject{{"x0", g.x0}, {"y0", g.y0}, {"dx", g.dx}, {"dy", g.dy}, {"nx", g.nx}, {"ny", g.ny},
                              {"refX", g.refX}, {"refY", g.refY}, {"z", z}, {"valid", valid}, {"active", active},
-                             {"extend", g.extend}}},
+                             {"extend", g.extend}, {"simulated", g.simulated}}},
     };
 }
 
@@ -66,8 +67,11 @@ bool fromJson(const QJsonObject &o, HeightMapRecord &r)
     h.dx = g.value("dx").toDouble(1), h.dy = g.value("dy").toDouble(1);
     h.nx = g.value("nx").toInt(), h.ny = g.value("ny").toInt();
     h.refX = g.value("refX").toDouble(), h.refY = g.value("refY").toDouble();
-    for (const auto &v : g.value("z").toArray())
+    bool badZ = false;
+    for (const auto &v : g.value("z").toArray()) {
+        badZ = badZ || !v.isDouble() || !std::isfinite(v.toDouble());
         h.z.push_back(v.toDouble());
+    }
     for (const auto &v : g.value("valid").toArray())
         h.valid.push_back(v.toBool() ? 1 : 0);
     if (h.valid.size() != h.z.size())
@@ -77,18 +81,21 @@ bool fromJson(const QJsonObject &o, HeightMapRecord &r)
     if (h.active.size() != h.z.size())
         h.active.clear();
     h.extend = g.value("extend").toDouble(0.0);
-    return h.measured();
+    h.simulated = g.value("simulated").toBool(false);   // recuperado sigue siendo simulado: nunca para la máquina real
+    // Datos rotos (alturas no numéricas, separación nula): no se ofrece recuperarlo
+    return h.measured() && !badZ && h.dx > 1e-6 && h.dy > 1e-6 && h.usable(nullptr, true);
 }
 } // namespace
 
 QString HeightMapRecord::label() const
 {
-    return QStringLiteral("%1 · cara %2 · %3 × %4 puntos · %5")
+    return QStringLiteral("%1 · cara %2 · %3 × %4 puntos · %5%6")
         .arg(when.toString(QStringLiteral("dd/MM HH:mm")),
              side == board::MachiningSide::Top ? QStringLiteral("superior") : QStringLiteral("inferior"))
         .arg(grid.nx)
         .arg(grid.ny)
-        .arg(project.isEmpty() ? QStringLiteral("sin guardar") : project);
+        .arg(project.isEmpty() ? QStringLiteral("sin guardar") : project,
+             grid.simulated ? QStringLiteral(" · máquina simulada") : QString());
 }
 
 QString HeightMapHistory::directory()
@@ -107,7 +114,7 @@ HeightMapRecord HeightMapHistory::save(const calib::HeightGrid &grid, board::Mac
                                        const QString &probe, const QDateTime &when)
 {
     HeightMapRecord r;
-    if (!grid.measured())
+    if (!grid.usable(nullptr, true))   // nunca un mapa a medias o con datos rotos (los simulados, marcados)
         return r;
     QDir dir(directory());
     if (!dir.mkpath(QStringLiteral(".")))

@@ -249,7 +249,27 @@ public:
     /// devuelve la desviación máxima del centro respecto a la media y la típica (mm).
     bool probeRepeatability(int k, int f, int n, double &maxDev, double &stdDev);
     /// La calibración pendiente del desfase deja de valer (otro corte cargado, búsqueda de origen…).
+    /// (También la del desfase láser↔husillo.)
     void invalidatePendingProbeCalibration();
+
+    // --- Secciones con láser: fiduciales finos marcados a mano con el puntero ------------------
+    /// Desfase del punto del láser respecto al husillo (el del perfil de máquina: láser = husillo + desfase).
+    QPointF laserOffset() const;
+    /// Guarda el desfase láser↔husillo en el perfil de máquina (vacío `date` = olvidarlo).
+    bool saveLaserOffset(double dx, double dy, const QString &date);
+    /// Marcado guiado: el haz del puntero está centrado en el fiducial `first` de la sección `k`
+    /// (el operador lo acercó). Se marca ahí; la máquina lleva el haz (solo XY, sin tocar Z) a donde
+    /// espera el siguiente y espera a confirmLaserMark(); igual con el tercero. Al terminar, el
+    /// ajuste rígido con su residuo. Si los fiduciales se acaban de taladrar sin mover la placa,
+    /// ofrece calibrar con ellos el desfase láser↔husillo.
+    bool startLaserMarking(int k, int first);
+    /// «El haz está en el centro de FN: marcar» (posición actual).
+    bool confirmLaserMark();
+    /// Calibración del desfase con un agujero fino: 1) la broca está en el agujero recién taladrado
+    /// (se guarda la posición de máquina); 2) el haz está centrado en él: desfase = agujero − husillo.
+    bool storeLaserCalHole();
+    bool finishLaserCalibration();
+    bool laserCalHoleStored() const { return laserCalHole_.has_value(); }
     /// Pruebas: respuesta automática a «¿La placa NO se ha movido?» (−1 = la de por defecto, no).
     static void setProbeCalibrationAutoAnswer(int answer);
     /// Máquina simulada: coloca la placa como la pondría el operador para la sección `k` (−1 =
@@ -316,6 +336,8 @@ signals:
     /// Corte por secciones: cargar en Dispositivo el taladrado de los fiduciales o el corte de una sección.
     void drillFiducialsRequested();
     void cutSectionRequested(int section);
+    /// Encender (true) o apagar el puntero láser (en modo láser; lo hace la página del dispositivo).
+    void laserPointerRequested(bool on);
 
 private:
 
@@ -455,6 +477,8 @@ private:
         size_t step = 0;
         std::vector<calib::FiducialMeasurement> meas;
         calib::RoutineResult all;
+        bool laser = false;                 ///< marcado con el puntero láser (no con la sonda)
+        std::vector<geo::Point> raw;        ///< láser: posición de máquina del husillo en cada marca
     };
     Guide guide_;
     QFrame *guideBox_ = nullptr;
@@ -465,7 +489,20 @@ private:
     bool measureOneSectionFiducial(int k, size_t f, double x, double y, calib::FiducialMeasurement &m,
                                    calib::RoutineResult &all);
     /// Ajuste rígido de la sección con las tres mediciones; lo guarda y lo informa.
-    bool finishSectionFit(int k, const std::vector<calib::FiducialMeasurement> &meas, calib::RoutineResult &all);
+    bool finishSectionFit(int k, const std::vector<calib::FiducialMeasurement> &meas, calib::RoutineResult &all,
+                          bool laser = false, const std::vector<geo::Point> &raw = {});
+    // Láser: calibración pendiente con los fiduciales recién taladrados (máquina), desfase de
+    // trabajo de entonces, el agujero de la calibración suelta y la interfaz
+    std::vector<geo::Point> pendingLaserCal_;
+    QVector3D pendingLaserWco_;
+    std::optional<geo::Point> laserCalHole_;
+    QLabel *laserOffsetInfo_ = nullptr, *fidHereLabel_ = nullptr;
+    QPushButton *laserCalBeam_ = nullptr, *calPointer_ = nullptr;
+    QList<QWidget *> probeOnly_, laserOnly_;   ///< se ven según el tipo de fiduciales del plan
+    void updateLaserOffsetInfo();
+    bool laserFiducials() const;
+    /// Lleva el husillo a (x, y) de trabajo solo en XY (el láser sigue a su altura de foco).
+    bool moveXY(double x, double y);
     // Superficie medida al empezar cada rutina (las alturas son relativas a ella, no al cero Z)
     QDoubleSpinBox *surfSearch_ = nullptr;
     QLabel *surfaceInfo_ = nullptr;

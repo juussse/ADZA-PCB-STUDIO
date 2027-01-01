@@ -3,6 +3,8 @@
 
 #include <QHash>
 
+#include "gcode/Tabs.h"
+
 #include "calib/DoubleSide.h"
 
 #include "calib/GcodeCorrector.h"
@@ -51,7 +53,7 @@ SectionsView sectionsView(const ProjectModel &model, const StandardJob &job, con
         std::vector<calib::ToolAt> tools;
         if (i < job.job.files.size()) {
             const auto &f = job.job.files[i];
-            texts.push_back(f.text);
+            texts.push_back(prog->laser ? f.text + "\n(laser)" : f.text);   // (el tipo cambia los trozos)
             if (f.hasTool)
                 tools.push_back({1, f.tool.diameter});
             for (const auto &t : f.toolsByLine)
@@ -152,8 +154,23 @@ StandardJob buildStandardJob(const ProjectModel &model, const machine::MachinePr
     const auto lim = motionLimits(machine);
     const int n = static_cast<int>(files.size());
     std::vector<gcode::ToolChangeRewrite> rewrites;
-    for (const auto &src : files)
+    std::vector<std::vector<geo::Point>> tabPoints(static_cast<size_t>(n));
+    std::vector<Diagnostics> tabDiags(static_cast<size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        const auto &src = files[i];
         rewrites.push_back(gcode::rewriteToolChanges(src.text.toStdString()));
+        // Lengüetas en los contornos que atraviesan (en las coordenadas del programa; se colocan con él)
+        if (src.tabs) {
+            gcode::TabOptions to;
+            to.count = src.tabCount, to.length = src.tabLength, to.height = src.tabHeight;
+            to.thickness = model.material().thickness;
+            to.toolDiameter = gcode::programTools(rewrites.back().text).byLine.front().second.diameter;
+            auto tr = gcode::addTabs(rewrites.back().text, to);
+            rewrites.back().text = std::move(tr.text);
+            tabPoints[static_cast<size_t>(i)] = std::move(tr.tabs);
+            tabDiags[static_cast<size_t>(i)] = std::move(tr.diagnostics);
+        }
+    }
     // Colocación de cada programa: se gira, espeja y escala alrededor de su X0 Y0, del centro de
     // lo que corta o del centro de lo que cortan todos juntos
     std::vector<geo::BBox> boxes(static_cast<size_t>(n));
@@ -254,7 +271,18 @@ StandardJob buildStandardJob(const ProjectModel &model, const machine::MachinePr
                     x.line = lineMap[static_cast<size_t>(x.line - 1)];
             return v;
         };
+        // Las lengüetas, donde queda el programa colocado
+        for (auto &t : tabPoints[static_cast<size_t>(i)]) {
+            double x = t.x, y = t.y;
+            if (!src.transform.identity() || (!src.group.isEmpty() && !src.groupTransform.identity()))
+                affines[static_cast<size_t>(i)].apply(t.x, t.y, x, y);
+            t = geo::Point(x, y);
+        }
+        s.tabs.push_back(tabPoints[static_cast<size_t>(i)]);
+        d.insert(d.end(), tabDiags[static_cast<size_t>(i)].begin(), tabDiags[static_cast<size_t>(i)].end());
         auto prog = std::make_shared<gcode::Program>(gcode::parseProgram(rw.text, lim));
+        prog->laser = files[i].kind == GcodeSource::Kind::Laser
+                      || (files[i].kind == GcodeSource::Kind::Auto && gcode::looksLikeLaser(*prog));
         const Diagnostics pd = toOriginal(prog->diagnostics);
         d.insert(d.end(), pd.begin(), pd.end());
         const Diagnostics st = toOriginal(gcode::checkAgainstStock(*prog, model.material(), &machine));
@@ -276,6 +304,14 @@ StandardJob buildStandardJob(const ProjectModel &model, const machine::MachinePr
         f.lines = prog->lineCount;
         // Herramientas del programa (cabecera de Fusion y palabras T): la simulación usa su diámetro
         gcode::ProgramTools pt = gcode::programTools(rw.text);
+        if (prog->laser) {
+            // Láser (también si se enciende con M3): la máquina pasa a modo láser ($32=1) para él
+            for (auto &tl : pt.byLine) {
+                if (tl.second.type != tools::ToolType::Laser)
+                    tl.second.name = "Láser";
+                tl.second.type = tools::ToolType::Laser;
+            }
+        }
         f.toolsByLine = pt.byLine;
         f.tool = pt.byLine.front().second;
         f.hasTool = true;
@@ -389,10 +425,17 @@ int applyCalibration(cam::PostResult &r, const ProjectModel &model)
         if (!c.any())
             continue;
         const calib::CorrectedProgram cp = calib::applyCorrections(f.text, c);
+        if (!cp.ok()) {
+            // Un archivo que no se puede corregir no bloquea el trabajo: ese va sin corregir (aviso) y
+            // los demás sí llevan sus correcciones
+            for (const auto &d : cp.diagnostics)
+                if (d.severity == Severity::Error)
+                    r.diagnostics.push_back({Severity::Warning, 0, f.name + ", línea " + std::to_string(d.line) + ": " + d.message});
+            r.diagnostics.push_back({Severity::Warning, 0, f.name + ": SE ENVÍA SIN CORREGIR (ni mapa de alturas ni alineación)"});
+            continue;
+        }
         for (const auto &d : cp.diagnostics)
             r.diagnostics.push_back({d.severity, 0, f.name + ", línea " + std::to_string(d.line) + ": " + d.message});
-        if (!cp.ok())
-            continue;
         f.text = cp.text;
         const gcode::Program p = gcode::parseProgram(f.text, {});
         f.lines = static_cast<int>(std::count(f.text.begin(), f.text.end(), '\n'));

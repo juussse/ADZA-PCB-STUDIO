@@ -14,7 +14,7 @@
 //   --demo-operaciones <tipos> crea y genera una secuencia antes de la captura,
 //                             p. ej. "aislamiento,perforacion,contorno" (también vaciado, laser, pausa)
 //   --exportar <carpeta>      con --demo-operaciones: guarda el G-code generado en la carpeta
-//   --momento <0..1>          con --pestana 2: instante de la simulación para la captura
+//   --momento <0..1>          con --pestana 2: instan|te de la simulación para la captura
 //   --archivo <n>             con --pestana 2: archivo del trabajo (0 = primero)
 //   --seguir                  con --pestana 2: cámara siguiendo la herramienta
 //   --trabajo <pcb|estandar>  modo de trabajo (PCB o Sender estándar)

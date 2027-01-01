@@ -79,6 +79,7 @@ QByteArray UndoHistory::keyOf(const ProjectSnapshot &s) const
         gcode.append(QJsonObject{{"n", g.name}, {"h", QString::number(qHash(g.text))}, {"s", g.text.size()},
                                  {"t", jobTransformToJson(g.transform)},
                                  {"g", g.group},
+                                 {"tb", QJsonObject{{"on", g.tabs}, {"n", g.tabCount}, {"l", g.tabLength}, {"h", g.tabHeight}}},
                                  {"gt", jobTransformToJson(g.groupTransform)}});
     const QJsonObject root{{"layers", layers},
                            {"board", boardToJson(s.board)},

@@ -44,6 +44,9 @@ QJsonObject toJson(const MachineProfile &p)
     o["laserSharesSpindleMax"] = p.laserSharesSpindleMax;
     o["laserPointerS"] = p.laserPointerS;
     o["autoLaserMode"] = p.autoLaserMode;
+    o["laserOffsetX"] = p.laserOffsetX;
+    o["laserOffsetY"] = p.laserOffsetY;
+    o["laserOffsetDate"] = QString::fromStdString(p.laserOffsetDate);
     QJsonArray probes;
     for (const auto &s : p.probes) {
         probes.append(QJsonObject{
@@ -108,6 +111,9 @@ MachineProfile profileFromJson(const QJsonObject &o, QString *error)
     p.laserSharesSpindleMax = o.value("laserSharesSpindleMax").toBool(p.laserSharesSpindleMax);
     p.laserPointerS = num(o, "laserPointerS", p.laserPointerS);
     p.autoLaserMode = o.value("autoLaserMode").toBool(p.autoLaserMode);
+    p.laserOffsetX = num(o, "laserOffsetX", 0.0);
+    p.laserOffsetY = num(o, "laserOffsetY", 0.0);
+    p.laserOffsetDate = o.value("laserOffsetDate").toString().toStdString();
     p.probes.clear();
     for (const auto &v : o.value("probes").toArray()) {
         const QJsonObject s = v.toObject();

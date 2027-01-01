@@ -83,7 +83,15 @@ struct GcodeSource {
     /// guardan la misma.
     QString group;
     gcode::JobTransform groupTransform;
+    /// Lengüetas en los contornos que atraviesan la placa (ver gcode/Tabs.h).
+    bool tabs = false;
+    int tabCount = 4;
+    double tabLength = 5.0, tabHeight = 1.5;
     bool hasOwnTransform = true;    ///< (al leer un proyecto: false = de antes de la v0.11.12)
+    /// Fresa o láser. Automático: láser si usa M4 o corta con M3 sin bajar de Z0 (gcode::looksLikeLaser).
+    /// Hay máquinas que encienden el láser con M3, como el husillo: entonces lo dice el operador.
+    enum class Kind { Auto, Mill, Laser };
+    Kind kind = Kind::Auto;
 };
 
 struct ProjectSnapshot {
@@ -183,6 +191,9 @@ public:
     /// Mete el programa en un grupo (con la colocación del grupo si ya existe) o lo saca (vacío).
     void setProgramGroup(int index, const QString &group);
     void renamePlacementGroup(const QString &from, const QString &to);
+    /// Lengüetas del programa `index`.
+    void setProgramTabs(int index, bool on, int count, double length, double height);
+    void setProgramKind(int index, GcodeSource::Kind kind);
     /// Colocación de cada programa y de cada grupo a la vez (y, con `plan`, el plan de secciones).
     void setPlacement(const QList<gcode::JobTransform> &own, const QHash<QString, gcode::JobTransform> &groups,
                       const calib::SectionPlan *plan = nullptr);
@@ -246,6 +257,9 @@ public:
     void setSectionPlan(const calib::SectionPlan &p);
     /// Qué correcciones se aplican al G-code (pestaña CNC).
     void setCorrectionSettings(const calib::CorrectionSettings &s);
+    /// Conectado a la máquina simulada: se admiten los mapas de alturas medidos en ella (su
+    /// superficie es inventada). Con la máquina real nunca se aplican. No se guarda.
+    void setAllowSimulatedMaps(bool on);
 
     // --- Estado del documento ---------------------------------------------
     bool isModified() const { return modified_; }
@@ -311,6 +325,10 @@ private:
     gcode::JobTransform jobTransform_;
     bool rehearsal_ = false;
     calib::SectionShopState realShop_;   ///< lo real, apartado durante un ensayo
+    /// Calibración real de cada cara (mapa de alturas, fiduciales, bordes), apartada durante un
+    /// ensayo: lo medido en la máquina simulada nunca se mezcla con lo real.
+    calib::SideCalibration realSides_[2];
+    bool allowSimulatedMaps_ = false;
     bool modified_ = false;
     QString filePath_;
     quint64 revisionBase_ = 1'000'000;   ///< revisiones nuevas al restaurar (los cálculos en curso se descartan)

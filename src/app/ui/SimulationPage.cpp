@@ -378,6 +378,8 @@ void SimulationPage::pushJobToView()
     b.copperOnTop = st.doubleSided || st.copperOnTopSide;
     b.copperOnBottom = st.doubleSided || !st.copperOnTopSide;
     b.customMaterial = st.customMaterial;
+    if (st.customMaterial)
+        b.copperOnTop = b.copperOnBottom = false;   // material base (MDF, madera…): ninguna cara tiene cobre
     // Exageración de la profundidad: ×10 en una PCB (cortes de décimas de mm); con un
     // material base, sus proporciones reales (×1). Solo al cambiar de uno a otro.
     if (st.customMaterial != realProportions_) {

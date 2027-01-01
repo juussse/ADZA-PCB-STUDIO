@@ -37,6 +37,7 @@
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QTimer>
 #include <QSpinBox>
 #include <QStandardItemModel>
 #include <QTabWidget>
@@ -99,6 +100,8 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
       link_(link)
 {
     machine_ = machineFn_();
+    if (link_)
+        model_->setAllowSimulatedMaps(link_->isSimulated());
     auto *right = new QVBoxLayout(this);
     right->setContentsMargins(0, 0, 0, 0);
     steps_ = new StepIndicator({QStringLiteral("Sonda"), QStringLiteral("Cero Z"), QStringLiteral("Mapa de alturas"),
@@ -581,13 +584,23 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         row->addWidget(secChoice_, 1);
         v->addLayout(row);
         // Medir desde un fiducial al que se acerca la sonda: no depende de dónde esté X0 Y0
-        v->addWidget(note(QStringLiteral(
+        auto *probeNote = note(QStringLiteral(
             "<b>2a.</b> Acerque la sonda (moviéndola con los botones o el teclado) hasta tenerla sobre uno de los "
             "fiduciales, elija cuál y pulse «medir desde aquí». Después la máquina va a donde espera cada uno de los "
             "otros dos y se para: compruébelo en la vista ampliada, acerque la sonda si hace falta y confirme. No hace "
-            "falta poner X0 Y0 en la esquina de la sección: el programa se lleva a donde esté la placa.")));
+            "falta poner X0 Y0 en la esquina de la sección: el programa se lleva a donde esté la placa."));
+        v->addWidget(probeNote);
+        // Láser: el operador centra el haz del puntero en cada taladro fino y lo marca
+        auto *laserNote = note(QStringLiteral(
+            "<b>2a (láser).</b> Encienda el puntero, mueva el haz hasta el centro de uno de los taladros finos, elija cuál "
+            "y pulse «marcar con el láser». Después la máquina lleva el haz (sin tocar Z) a donde espera cada uno de los "
+            "otros dos: céntrelo si hace falta y confirme. La unión entre secciones no depende del desfase láser↔husillo: "
+            "las marcas y el corte usan el mismo."));
+        laserNote->setObjectName(QStringLiteral("notaMarcarLaser"));
+        v->addWidget(laserNote);
         auto *rowF = new QHBoxLayout;
-        rowF->addWidget(new QLabel(QStringLiteral("La sonda está sobre")));
+        fidHereLabel_ = new QLabel(QStringLiteral("La sonda está sobre"));
+        rowF->addWidget(fidHereLabel_);
         secFid_ = new QComboBox;
         secFid_->setObjectName(QStringLiteral("fiducialDesdeAqui"));
         secFid_->addItems({QStringLiteral("F1"), QStringLiteral("F2"), QStringLiteral("F3")});
@@ -597,7 +610,22 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         connect(bHere, &QPushButton::clicked, this,
                 [this] { startGuidedFiducials(sectionChoice(), secFid_->currentIndex()); });
         rowF->addWidget(bHere, 1);
+        auto *bMark = new QPushButton(QStringLiteral("marcar con el láser"));
+        bMark->setObjectName(QStringLiteral("marcarConLaser"));
+        bMark->setToolTip(QStringLiteral("El haz del puntero está en el centro del fiducial elegido: se marca y la máquina "
+                                         "lleva el haz al siguiente."));
+        connect(bMark, &QPushButton::clicked, this, [this] { startLaserMarking(sectionChoice(), secFid_->currentIndex()); });
+        rowF->addWidget(bMark, 1);
+        calPointer_ = new QPushButton(QStringLiteral("Puntero"));
+        calPointer_->setObjectName(QStringLiteral("punteroSecciones"));
+        calPointer_->setCheckable(true);
+        calPointer_->setToolTip(QStringLiteral("Enciende o apaga el puntero láser (potencia mínima visible; pasa la máquina a "
+                                               "modo láser $32=1 si hace falta). Use gafas de protección."));
+        connect(calPointer_, &QPushButton::toggled, this, [this](bool on) { emit laserPointerRequested(on); });
+        rowF->addWidget(calPointer_);
         v->addLayout(rowF);
+        probeOnly_ << probeNote << bHere;
+        laserOnly_ << laserNote << bMark;
         // Guía: la máquina espera sobre el siguiente fiducial previsto
         guideBox_ = new QFrame;
         guideBox_->setObjectName(QStringLiteral("guiaFiducial"));
@@ -617,7 +645,12 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
             gr->addWidget(gc);
             gv->addWidget(guideText_);
             gv->addLayout(gr);
-            connect(guideConfirm_, &QPushButton::clicked, this, [this] { confirmGuidedFiducial(); });
+            connect(guideConfirm_, &QPushButton::clicked, this, [this] {
+                if (guide_.laser)
+                    confirmLaserMark();
+                else
+                    confirmGuidedFiducial();
+            });
             connect(gc, &QPushButton::clicked, this, &CalibrationPage::cancelGuidedFiducials);
         }
         guideBox_->hide();
@@ -636,7 +669,11 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         connect(bFid, &QPushButton::clicked, this, [this] { measureSectionFiducials(sectionChoice()); });
         rowG->addWidget(bFid);
         v->addLayout(rowG);
-        auto *rowS = new QHBoxLayout;
+        probeOnly_ << bFid;
+        auto *rowSW = new QWidget;
+        auto *rowS = new QHBoxLayout(rowSW);
+        rowS->setContentsMargins(0, 0, 0, 0);
+        probeOnly_ << rowSW;
         rowS->addWidget(new QLabel(QStringLiteral("Buscar el agujero hasta")));
         secSearch_ = spin(0.5, 15, 3.0, 1);
         secSearch_->setObjectName(QStringLiteral("radioBusquedaSecciones"));
@@ -661,7 +698,7 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         });
         rowS->addWidget(wallContact_);
         rowS->addStretch();
-        v->addLayout(rowS);
+        v->addWidget(rowSW);
         // Sin medir: la placa no se movió desde la última alineación
         useEdges_ = new QPushButton(QStringLiteral("La placa no se ha movido: usar la alineación de los bordes (1a)"));
         useEdges_->setObjectName(QStringLiteral("usarBordes1a"));
@@ -703,11 +740,43 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
                                 QStringLiteral("La sonda se dará por centrada en el husillo (desfase 0). ¿Seguir?"), true))
                 saveProbeOffset(0, 0, QString());
         });
+        fm->addAction(QStringLiteral("El desfase láser↔husillo…"), this, [this] {
+            if (popup::question(this, QStringLiteral("Olvidar el desfase del láser"),
+                                QStringLiteral("El láser se dará por centrado en el husillo (desfase 0, sin calibrar). ¿Seguir?"),
+                                true))
+                saveLaserOffset(0, 0, QString());
+        });
         forget->setMenu(fm);
         v->addWidget(forget);
         probeOffsetInfo_ = note(QString());
         probeOffsetInfo_->setObjectName(QStringLiteral("desfaseSonda"));
         v->addWidget(probeOffsetInfo_);
+        // Desfase láser↔husillo: un agujero fino taladrado con la broca y el haz centrado en él
+        {
+            auto *g = new QGroupBox(QStringLiteral("Desfase láser↔husillo"));
+            g->setObjectName(QStringLiteral("grupoDesfaseLaser"));
+            auto *gv = new QVBoxLayout(g);
+            gv->addWidget(note(QStringLiteral(
+                "El láser está desplazado del husillo. Para medirlo: <b>1.</b> Taladre un agujero fino con la broca y, sin "
+                "mover X Y, pulse «La broca está en el agujero». <b>2.</b> Suba, encienda el puntero, centre el haz en ese "
+                "agujero y pulse «El haz está en el agujero». También se calibra solo al marcar con el láser los fiduciales "
+                "recién taladrados, sin mover la placa.")));
+            auto *gr = new QHBoxLayout;
+            auto *bHole = new QPushButton(QStringLiteral("1. La broca está en el agujero"));
+            bHole->setObjectName(QStringLiteral("guardarAgujeroLaser"));
+            connect(bHole, &QPushButton::clicked, this, [this] { storeLaserCalHole(); });
+            laserCalBeam_ = new QPushButton(QStringLiteral("2. El haz está en el agujero"));
+            laserCalBeam_->setObjectName(QStringLiteral("calcularDesfaseLaser"));
+            laserCalBeam_->setEnabled(false);
+            connect(laserCalBeam_, &QPushButton::clicked, this, [this] { finishLaserCalibration(); });
+            gr->addWidget(bHole, 1);
+            gr->addWidget(laserCalBeam_, 1);
+            gv->addLayout(gr);
+            laserOffsetInfo_ = note(QString());
+            laserOffsetInfo_->setObjectName(QStringLiteral("desfaseLaser"));
+            gv->addWidget(laserOffsetInfo_);
+            v->addWidget(g);
+        }
         auto *bRep = new QPushButton(QStringLiteral("Repetibilidad de la sonda (5 medidas del fiducial elegido)"));
         bRep->setObjectName(QStringLiteral("repetibilidadSonda"));
         bRep->setToolTip(QStringLiteral("Con la sonda sobre un fiducial: lo mide 5 veces sin mover nada y dice cuánto varía el "
@@ -717,6 +786,7 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
             probeRepeatability(sectionChoice(), secFid_->currentIndex(), 5, a, b);
         });
         v->addWidget(bRep);
+        probeOnly_ << bRep;
         includeDone_ = new QCheckBox(QStringLiteral("Incluir lo ya hecho (volver a cortar)"));
         includeDone_->setObjectName(QStringLiteral("incluirHecho"));
         includeDone_->setToolTip(QStringLiteral("Carga también los trozos que constan como cortados (p. ej. para repasar)."));
@@ -814,7 +884,8 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
         });
     }
     previewBox_->hide();
-    right->addWidget(previewBox_);
+    // Encima de las pestañas (no al final): al pulsar «Medir…» el panel con «Enviar» se ve sin desplazarse
+    right->insertWidget(std::max(0, right->indexOf(tabs)), previewBox_);
     // Registro de la rutina: cada paso con su orden y la respuesta, mientras se mide
     routineLog_ = new QPlainTextEdit;
     routineLog_->setObjectName(QStringLiteral("registroRutina"));
@@ -850,7 +921,8 @@ CalibrationPage::CalibrationPage(ProjectModel *model, MachineFn machine, Machine
     });
     connect(model_, &ProjectModel::layersReset, this, [this] { updatePlan(); });
     connect(model_, &ProjectModel::operationsChanged, this, [this] {
-        if (autoSide_ && sequenceSide() != sideValue_) {
+        // Modo Sender: el G-code siempre va en la cara superior; el mapa se mide y se aplica ahí
+        if ((autoSide_ || model_->isStandardMode()) && sequenceSide() != sideValue_) {
             sideValue_ = sequenceSide();
             resetSimulatedBoard();
             refresh();
@@ -1607,6 +1679,9 @@ QPointF CalibrationPage::referencePoint(MachiningSide s) const
 void CalibrationPage::recoverHeightMap(const calib::HeightGrid &grid, MachiningSide s, const QString &date,
                                        const QString &probe)
 {
+    // Modo Sender: los programas se ejecutan en la cara superior; un mapa de la inferior no se aplicaría
+    if (model_->isStandardMode())
+        s = MachiningSide::Top;
     // El mapa actual de esa cara (si lo hay) ya está en el historial: se guardó al medirlo
     auto sc = model_->calibration().side(s);
     if (sc.heightMap.measured())
@@ -1617,6 +1692,9 @@ void CalibrationPage::recoverHeightMap(const calib::HeightGrid &grid, MachiningS
     sc.heightMapDate = date.toStdString();
     sc.heightMapProbe = probe.toStdString();
     sc.heightMapRecovered = true;
+    // Recuperado: no se sabe en qué colocación ni con qué cero XY se midió
+    sc.heightMapSection = -1;
+    sc.heightMapWcoKnown = false;
     updating_ = true;
     model_->setSideCalibration(s, sc);
     updating_ = false;
@@ -1712,8 +1790,8 @@ void CalibrationPage::onWorkAreaChanged()
         hny_->setValue(std::clamp(static_cast<int>(std::round(b.stockHeight / 15)) + 1, 2, 12));
     }
     syncProbes();   // el tipo de material decide qué sondas sirven
-    if (autoSide_ && sequenceSide() != sideValue_)
-        sideValue_ = sequenceSide();   // al cambiar de modo, la cara también puede cambiar
+    if ((autoSide_ || model_->isStandardMode()) && sequenceSide() != sideValue_)
+        sideValue_ = sequenceSide();   // al cambiar de modo, la cara también puede cambiar (Sender: siempre la superior)
     updateSideLabel();
     if (resized || otherMaterial)
         resetSimulatedBoard();
@@ -2074,6 +2152,24 @@ void CalibrationPage::startPreview(PreviewKind k)
     previewBox_->show();
     updatePreviewPanel();
     emit overlayChanged();
+    // El panel con «Enviar» queda debajo de las pestañas: en la pestaña Calibración del CNC (con
+    // desplazamiento) podía quedar fuera de la vista y parecer que el botón no hacía nada. Se hace
+    // sitio para él y se desplaza hasta que se vea
+    result_->setText(k == PreviewKind::HeightMap
+                         ? QStringLiteral("Revise los puntos en el visualizador y pulse «Enviar» (panel «Mapa de alturas: puntos "
+                                          "que se medirán», abajo) para empezar la medición.")
+                         : QStringLiteral("Revise los puntos en el visualizador y pulse «Enviar» (abajo) para empezar la medición."));
+    if (minimumHeight() > 0 && minimumHeight() < sizeHint().height())
+        setMinimumHeight(sizeHint().height());
+    QTimer::singleShot(0, this, [this] {
+        for (QWidget *p = parentWidget(); p; p = p->parentWidget())
+            if (auto *sa = qobject_cast<QScrollArea *>(p)) {
+                sa->ensureWidgetVisible(previewSend_, 20, 40);
+                break;
+            }
+        if (previewSend_->isEnabled())
+            previewSend_->setFocus();
+    });
 }
 
 void CalibrationPage::previewHeightMap()
@@ -2566,8 +2662,28 @@ bool CalibrationPage::measureHeightMap()
                                "un eje o la zona un poco más ancha o estrecha).\n"
                                "• Ignorar: si los taladros aún no están hechos, no afecta.")
                     .arg(conflicts.size()),
-                {QStringLiteral("Reajustar los puntos"), QStringLiteral("Ignorar"), QStringLiteral("Cancelar")}, 0);
+                {QStringLiteral("No medir esos puntos"), QStringLiteral("Reajustar los puntos"), QStringLiteral("Ignorar"),
+                 QStringLiteral("Cancelar")},
+                0);
             if (c == 0) {
+                // Solo se desactivan los puntos sobre agujeros: el resto se mide y entre ellos se interpola
+                auto mask = heightMapMask();
+                for (int k : conflicts)
+                    if (k >= 0 && k < static_cast<int>(mask.size()))
+                        mask[static_cast<size_t>(k)] = 0;
+                const std::string why = calib::heightSelectionProblem(heightMapGrid(), mask);
+                if (!why.empty()) {
+                    popup::warning(this, QStringLiteral("Puntos sobre taladros"),
+                                   QStringLiteral("Sin los puntos sobre agujeros no queda un mapa medible (%1). Pruebe «Reajustar "
+                                                  "los puntos», cambie la rejilla o elija «Ignorar» si los taladros aún no "
+                                                  "están hechos.")
+                                       .arg(QString::fromStdString(why)));
+                    return false;
+                }
+                setMask(PreviewKind::HeightMap, mask);
+                result_->setText(QStringLiteral("%1 punto(s) sobre taladros no se medirán: entre los demás se interpola.")
+                                     .arg(conflicts.size()));
+            } else if (c == 1) {
                 // Sin salir de la placa (1 mm dentro del borde real) ni de la zona pedida si es mayor
                 calib::GridSpec g = heightMapGrid();
                 const geo::BBox area = boardArea();
@@ -2586,7 +2702,7 @@ bool CalibrationPage::measureHeightMap()
                                      .arg(num(g.x0, 2), num(g.x1, 2), num(g.y0, 2), num(g.y1, 2))
                                      .arg(g.nx)
                                      .arg(g.ny));
-            } else if (c != 1) {
+            } else if (c != 2) {
                 return false;
             }
         }
@@ -2618,15 +2734,24 @@ bool CalibrationPage::measureHeightMap()
     const auto run = runWithProgress<calib::HeightMapRun>(this, QStringLiteral("Midiendo el mapa de alturas"), ctx,
                                                           [&](calib::RoutineContext &c) { return calib::probeHeightMap(c, p); });
     noteSurface(run);
-    if (run.ok) {
+    // Solo un mapa medido hasta el final: uno cancelado o a medias nunca sustituye al vigente
+    if (run.ok && !run.grid.incomplete) {
         auto sc = sideData();
         sc.heightMap = run.grid;
         sc.heightMap.extend = hExtend_->value();
+        sc.heightMap.simulated = link_->isSimulated();   // superficie inventada: nunca para la máquina real
         sc.heightMapDate = now().toStdString();
         sc.heightMapProbe = probe()->name;
         sc.heightMapRecovered = false;
-        // Al historial: si se borra o se mide otro encima por error, se puede recuperar
-        HeightMapHistory::save(run.grid, side(), QFileInfo(model_->filePath()).fileName(),
+        // Corte por secciones: el mapa vale solo para esta colocación (y este cero XY)
+        const auto &plan = model_->sectionPlan();
+        sc.heightMapSection = model_->isStandardMode() && plan.enabled ? sectionChoice() : -1;
+        const QVector3D wco = link_->workOffset();
+        sc.heightMapWcoX = wco.x(), sc.heightMapWcoY = wco.y();
+        sc.heightMapWcoKnown = link_->isConnected();
+        // Al historial (los simulados, marcados como tales): si se borra o se mide otro encima por error,
+        // se puede recuperar
+        HeightMapHistory::save(sc.heightMap, side(), QFileInfo(model_->filePath()).fileName(),
                                QString::fromStdString(probe()->name));
         commit(sc);
     }
@@ -2643,6 +2768,8 @@ void CalibrationPage::clearHeightMap()
     sc.heightMapRecovered = false;
     sc.heightMap = calib::HeightGrid{};
     sc.heightMapDate.clear();
+    sc.heightMapSection = -1;
+    sc.heightMapWcoKnown = false;
     commit(sc);
 }
 
@@ -2912,6 +3039,7 @@ void CalibrationPage::setLink(MachineLink *link)
         return;
     link_ = link;
     sim_ = qobject_cast<SimulatedMachineLink *>(link);
+    model_->setAllowSimulatedMaps(link->isSimulated());   // un mapa simulado nunca corrige la máquina real
     if (!link->isSimulated() && model_->rehearsal())
         ensureShopMode();   // la máquina real: se descarta el ensayo
     refreshMachineInfo();
@@ -3189,6 +3317,22 @@ void CalibrationPage::refreshSectionsTab()
     }
     updating_ = wasUpdating;
     updateProbeOffsetInfo();
+    updateLaserOffsetInfo();
+    {
+        // Fiduciales de sonda o marcados con el láser: cada uno con sus botones
+        const bool laser = laserFiducials();
+        for (QWidget *w : probeOnly_)
+            w->setVisible(!laser);
+        for (QWidget *w : laserOnly_)
+            w->setVisible(laser);
+        if (fidHereLabel_)
+            fidHereLabel_->setText(laser ? QStringLiteral("El haz está sobre") : QStringLiteral("La sonda está sobre"));
+        if (drillTool_) {
+            if (laser && drillTool_->currentIndex() != 0)
+                drillTool_->setCurrentIndex(0);   // taladros finos: con broca
+            drillTool_->setEnabled(!laser);
+        }
+    }
     if (assignFit_) {
         const int k = sectionChoice();
         const bool can = canAssignLastMeasurement(k);
@@ -3258,6 +3402,8 @@ double CalibrationPage::fiducialDrillDepthMm() const
             p3 = &pc;
     const double r = p3 ? p3->tipDiameter / 2 : 1.0;
     const double manual = drillDepth_ ? drillDepth_->value() : model_->sectionPlan().drillDepth;
+    if (manual <= 0 && laserFiducials())
+        return calib::fineFiducialDrillDepth(model_->material().thickness);   // pasantes: el haz se ve caer por ellos
     return manual > 0 ? manual : calib::fiducialDrillDepth(model_->material().thickness, r, wallContactDepth());
 }
 
@@ -3271,7 +3417,12 @@ QStringList CalibrationPage::drillDepthWarnings() const
             p3 = &pc;
     const double r = p3 ? p3->tipDiameter / 2 : 1.0, d = fiducialDrillDepthMm(), T = model_->material().thickness;
     const double need = wallContactDepth() + r + 0.5;
-    if (d + 1e-9 < need)
+    if (laserFiducials()) {
+        if (d + 1e-9 < T)
+            w << QStringLiteral("Con %1 mm de profundidad los taladros finos no atraviesan la placa (%2 mm): el haz se centra "
+                                "mejor en un agujero pasante.")
+                     .arg(num(d, 2), num(T, 1));
+    } else if (d + 1e-9 < need)
         w << QStringLiteral("Con %1 mm de profundidad la bola de la sonda no llega a tocar la pared a %2 mm bajo la superficie: "
                             "hacen falta al menos %3 mm (o reduzca «tocar la pared a»).")
                  .arg(num(d, 2), num(wallContactDepth(), 1), num(need, 2));
@@ -3293,6 +3444,7 @@ void CalibrationPage::setProbeCalibrationAutoAnswer(int answer)
 void CalibrationPage::invalidatePendingProbeCalibration()
 {
     pendingProbeCal_.clear();
+    pendingLaserCal_.clear();
 }
 
 void CalibrationPage::setRehearsalOnSimulator(bool on)
@@ -3454,11 +3606,15 @@ void CalibrationPage::fiducialsDrilled(const std::vector<geo::Point> &workCenter
 {
     // El husillo los hizo aquí (máquina): la primera medición (sin mover la placa) calibra el desfase
     pendingProbeCal_.clear();
+    pendingLaserCal_.clear();
     if (link_) {
         const QVector3D wco = link_->workOffset();
         pendingProbeWco_ = wco;
         for (const auto &c : workCenters)
             pendingProbeCal_.push_back(geo::Point(c.x + wco.x(), c.y + wco.y()));
+        // (también para el láser: la primera marca de los recién taladrados calibra su desfase)
+        pendingLaserCal_ = pendingProbeCal_;
+        pendingLaserWco_ = wco;
     }
     if (nominal && sim_) {
         // Máquina simulada: los agujeros quedan donde los hizo la herramienta (la placa no estaba
@@ -3538,6 +3694,7 @@ void CalibrationPage::placeSimulatedSection(int k)
     if (!sim_)
         return;
     pendingProbeCal_.clear();   // la placa se coloca de nuevo: ya no está donde se taladró
+    pendingLaserCal_.clear();
     const auto &m = model_->material();
     const auto &plan = model_->sectionPlan();
     sim::VirtualWorld w = sim_->cnc().world();
@@ -3653,6 +3810,17 @@ void CalibrationPage::goToSectionFiducial(int k, int f)
     if (k < 0 || k >= static_cast<int>(plan.sections.size()) || f < 0 || f >= static_cast<int>(plan.fiducials.size()))
         return;
     const geo::Point p = predictedSectionFiducial(k, f);
+    if (laserFiducials()) {
+        // El haz (husillo + desfase) sobre el fiducial; Z no se toca (el láser sigue enfocado)
+        const QPointF o = laserOffset();
+        if (moveXY(p.x - o.x(), p.y - o.y()))
+            emit laserPointerRequested(true);
+        emit zoomToToolRequested(true);
+        result_->setText(QStringLiteral("Si el haz no queda en el centro del fiducial F%1 (la placa se movió), céntrelo a mano y "
+                                        "pulse «marcar con el láser».")
+                             .arg(f + 1));
+        return;
+    }
     goTo(p.x, p.y);
     emit zoomToToolRequested(true);
     result_->setText(QStringLiteral("Si la sonda no queda sobre el fiducial F%1 (la placa se movió), acérquela a mano y pulse "
@@ -3669,6 +3837,12 @@ void CalibrationPage::setSectionSearchRadius(double mm)
 bool CalibrationPage::measureSectionFiducials(int k, int fromFiducial)
 {
     machine_ = machineFn_();
+    if (laserFiducials()) {
+        popup::warning(this, QStringLiteral("Secciones"),
+                       QStringLiteral("Los fiduciales de este plan son taladros finos para el láser: márquelos a mano con el "
+                                      "puntero («marcar con el láser»)."));
+        return false;
+    }
     auto plan = model_->sectionPlan();
     if (!plan.enabled || k < 0 || k >= static_cast<int>(plan.sections.size())) {
         popup::warning(this, QStringLiteral("Secciones"), QStringLiteral("Elija una sección (Preparar → Placa por secciones)."));
@@ -3782,6 +3956,8 @@ bool CalibrationPage::measureOneSectionFiducial(int k, size_t f, double x, doubl
 
 bool CalibrationPage::startGuidedFiducials(int k, int first)
 {
+    if (laserFiducials())
+        return startLaserMarking(k, first);   // taladros finos: se marcan con el haz
     machine_ = machineFn_();
     const auto &plan = model_->sectionPlan();
     if (!plan.enabled || k < 0 || k >= static_cast<int>(plan.sections.size()) || first < 0 || first > 2) {
@@ -3864,6 +4040,19 @@ void CalibrationPage::guideAdvance()
         return;
     }
     const size_t f = guide_.order[guide_.step];
+    if (guide_.laser) {
+        guideText_->setText(QStringLiteral("Sección %1: marcados %2 de 3. El haz está donde se espera el fiducial <b>F%3</b>. "
+                                           "Mire el punto del puntero: si no está en el centro del taladro, céntrelo con los "
+                                           "botones o el teclado (pasos finos); después confirme.")
+                                .arg(guide_.section + 1)
+                                .arg(guide_.step)
+                                .arg(f + 1));
+        guideConfirm_->setText(QStringLiteral("El haz está en el centro de F%1: marcar").arg(f + 1));
+        guideBox_->show();
+        emit zoomToToolRequested(true);
+        emit overlayChanged();
+        return;
+    }
     guideText_->setText(QStringLiteral("Sección %1: medidos %2 de 3. La máquina está donde se espera el fiducial <b>F%3</b>. "
                                        "Mire la vista ampliada: si la sonda no está encima, acérquela con los botones o el "
                                        "teclado; después confirme.")
@@ -3880,10 +4069,15 @@ void CalibrationPage::cancelGuidedFiducials()
 {
     if (!guide_.active)
         return;
+    const bool laser = guide_.laser;
     guide_ = Guide{};
     guideBox_->hide();
     emit zoomToToolRequested(false);
     machine_ = machineFn_();
+    if (laser) {
+        result_->setText(QStringLiteral("Marcado de los fiduciales con el láser cancelado."));
+        return;
+    }
     liftAboveSurface();   // sube sobre la superficie medida (nunca baja)
     result_->setText(QStringLiteral("Medición de los fiduciales cancelada: la sonda quedó sobre la superficie medida."));
 }
@@ -3938,17 +4132,53 @@ void CalibrationPage::updateDrillInfo()
     drillInfo_->setText(rows.join(QStringLiteral("<br>")));
 }
 
-bool CalibrationPage::finishSectionFit(int k, const std::vector<calib::FiducialMeasurement> &measIn, calib::RoutineResult &all)
+bool CalibrationPage::finishSectionFit(int k, const std::vector<calib::FiducialMeasurement> &measIn, calib::RoutineResult &all,
+                                       bool laser, const std::vector<geo::Point> &raw)
 {
     std::vector<calib::FiducialMeasurement> meas = measIn;
+    if (laser) {
+        // Marcas del láser: la calibración pendiente de la sonda no aplica (y ya no valdrá)
+        pendingProbeCal_.clear();
+        if (pendingLaserCal_.size() == meas.size() && raw.size() == meas.size() && link_
+            && std::hypot(link_->workOffset().x() - pendingLaserWco_.x(), link_->workOffset().y() - pendingLaserWco_.y())
+                   > 0.01) {
+            pendingLaserCal_.clear();
+            all.diagnostics.push_back(
+                {Severity::Info, 0, "No se calibra el desfase del láser: cambió el cero de trabajo XY desde el taladrado"});
+        }
+        if (pendingLaserCal_.size() == meas.size() && raw.size() == meas.size()) {
+            const auto est = calib::estimateToolOffset(pendingLaserCal_, raw);
+            pendingLaserCal_.clear();
+            if (est.ok) {
+                const QPointF o0 = laserOffset();
+                if (popup::question(this, QStringLiteral("Desfase láser↔husillo"),
+                                    QStringLiteral("Desfase medido: X %1 / Y %2 mm (el haz centrado en los fiduciales recién "
+                                                   "taladrados está desplazado eso del husillo; dispersión %3 mm).\n\n¿La "
+                                                   "placa NO se ha movido desde que se taladraron los fiduciales?\n\nSí = "
+                                                   "guardar ese desfase en el perfil de máquina. No = no calibrar.")
+                                        .arg(num(est.dx, 3), num(est.dy, 3), num(est.spread, 3)),
+                                    false, g_probeCalAutoAnswer)) {
+                    saveLaserOffset(est.dx, est.dy, now());
+                    for (auto &m : meas)
+                        m.x += est.dx - o0.x(), m.y += est.dy - o0.y();
+                    all.diagnostics.push_back({Severity::Info, 0,
+                                               "Desfase láser↔husillo calibrado: X " + num(est.dx, 3).toStdString() + ", Y "
+                                                   + num(est.dy, 3).toStdString() + " mm"});
+                }
+            } else {
+                all.diagnostics.push_back({Severity::Warning, 0, "No se calibra el desfase del láser: " + est.message});
+            }
+        }
+    }
     // Primera medición tras taladrar (la placa no se movió): el desfase de la sonda es lo que va de
     // donde taladró el husillo a donde la sonda ve el agujero
-    if (pendingProbeCal_.size() == meas.size() && link_
+    if (!laser && pendingProbeCal_.size() == meas.size() && link_
         && std::hypot(link_->workOffset().x() - pendingProbeWco_.x(), link_->workOffset().y() - pendingProbeWco_.y()) > 0.01) {
         pendingProbeCal_.clear();   // se cambió el cero XY entre taladrar y medir: no se calibra
         all.diagnostics.push_back({Severity::Info, 0, "No se calibra el desfase de la sonda: cambió el cero de trabajo XY desde el taladrado"});
     }
-    if (pendingProbeCal_.size() == meas.size() && link_) {
+    if (!laser && pendingProbeCal_.size() == meas.size() && link_) {
+        pendingLaserCal_.clear();   // medidos con la sonda: la calibración del láser ya no tendría sus marcas
         const std::vector<geo::Point> drilled = pendingProbeCal_;
         pendingProbeCal_.clear();
         const QPointF o0 = probeOffset();
@@ -3999,12 +4229,12 @@ bool CalibrationPage::finishSectionFit(int k, const std::vector<calib::FiducialM
     const calib::Section before = s;   // para devolverla a como estaba si se asigna a otra sección
     s.fiducials = meas;
     s.fit = fit;
-    s.fitSource = "fiduciales";
+    s.fitSource = laser ? "fiduciales (láser)" : "fiduciales";
     const QVector3D wco = link_->workOffset();
     s.wcoX = wco.x(), s.wcoY = wco.y(), s.wcoKnown = link_->isConnected();
     if (fit.ok) {
         plan.lastFit = fit;
-        plan.lastFitSource = "fiduciales de la sección " + std::to_string(k + 1);
+        plan.lastFitSource = (laser ? "fiduciales (láser) de la sección " : "fiduciales de la sección ") + std::to_string(k + 1);
         plan.lastWcoX = s.wcoX, plan.lastWcoY = s.wcoY, plan.lastWcoKnown = s.wcoKnown;
         plan.lastFitSection = k;
         plan.lastFiducials = meas;
@@ -4017,18 +4247,185 @@ bool CalibrationPage::finishSectionFit(int k, const std::vector<calib::FiducialM
     std::snprintf(buf, sizeof buf, "Sección %d: giro %.3f°, desplazamiento X %.3f, Y %.3f mm, residuo máximo %.3f mm", k + 1,
                   fit.t.angleDeg(), fit.t.tx, fit.t.ty, fit.maxResidual);
     all.diagnostics.push_back({Severity::Info, 0, buf});
-    if (fit.ok && fit.maxResidual > 0.05)
+    // Marcado a ojo con el haz: unas décimas de residuo son normales (el punto del láser mide ~0,1 mm)
+    const double maxRes = laser ? 0.15 : 0.05;
+    const QString maxResText = laser ? QStringLiteral("0,15") : QStringLiteral("0,05");
+    if (fit.ok && fit.maxResidual > maxRes)
         all.diagnostics.push_back({Severity::Warning, 0,
-                                   "El residuo del ajuste supera 0,05 mm: la placa puede haberse movido o deformado, o un "
-                                   "fiducial está sucio o mal taladrado. Revíselo antes de cortar."});
+                                   "El residuo del ajuste supera " + maxResText.toStdString()
+                                       + " mm: la placa puede haberse movido o deformado, o un fiducial está sucio o mal "
+                                         "taladrado" + (laser ? std::string(" o mal centrado con el haz") : std::string())
+                                       + ". Revíselo antes de cortar."});
     report(all, QStringLiteral("Fiduciales de la sección %1").arg(k + 1), false);
-    if (fit.ok && fit.maxResidual > 0.05)
+    if (fit.ok && fit.maxResidual > maxRes)
         popup::warning(this, QStringLiteral("Fiduciales de la sección %1").arg(k + 1),
-                       QStringLiteral("El residuo del ajuste es de %1 mm (más de 0,05 mm). Revise la placa y los fiduciales "
+                       QStringLiteral("El residuo del ajuste es de %1 mm (más de %2 mm). Revise la placa y los fiduciales "
                                       "antes de cortar.")
-                           .arg(num(fit.maxResidual)));
+                           .arg(num(fit.maxResidual), maxResText));
     refreshSectionsTab();
     return fit.ok;
+}
+
+// --- Secciones con láser: taladros finos marcados con el puntero --------------------------------
+
+bool CalibrationPage::laserFiducials() const
+{
+    return model_->sectionPlan().fiducialKind == calib::SectionPlan::FiducialKind::LaserMark;
+}
+
+QPointF CalibrationPage::laserOffset() const
+{
+    const auto m = machineFn_();
+    return QPointF(m.laserOffsetX, m.laserOffsetY);
+}
+
+bool CalibrationPage::saveLaserOffset(double dx, double dy, const QString &date)
+{
+    machine::MachineProfile m = machineFn_();
+    m.laserOffsetX = dx, m.laserOffsetY = dy;
+    m.laserOffsetDate = date.toStdString();
+    if (machineSaver_)
+        machineSaver_(m);
+    machine_ = machineFn_();
+    if (!machineSaver_)
+        machine_ = m;
+    updateLaserOffsetInfo();
+    return true;
+}
+
+void CalibrationPage::updateLaserOffsetInfo()
+{
+    if (!laserOffsetInfo_)
+        return;
+    const auto m = machineFn_();
+    QString t = m.laserOffsetKnown()
+                    ? QStringLiteral("Desfase láser↔husillo: X <b>%1</b> · Y <b>%2</b> mm (calibrado %3).")
+                          .arg(num(m.laserOffsetX, 3), num(m.laserOffsetY, 3), QString::fromStdString(m.laserOffsetDate))
+                    : QStringLiteral("Desfase láser↔husillo: <b>sin calibrar</b>. Con los fiduciales marcados con el láser "
+                                     "la unión entre secciones no depende de él; sí lo que se haga con el husillo en esa "
+                                     "colocación y los archivos de láser con fiduciales medidos con la sonda.");
+    if (laserCalHole_)
+        t += QStringLiteral("<br>Agujero guardado (máquina X %1, Y %2): centre el haz en él y pulse «El haz está en el agujero».")
+                 .arg(num(laserCalHole_->x, 3), num(laserCalHole_->y, 3));
+    laserOffsetInfo_->setText(t);
+    if (laserCalBeam_)
+        laserCalBeam_->setEnabled(laserCalHole_.has_value());
+}
+
+bool CalibrationPage::moveXY(double x, double y)
+{
+    return send("G90 G0 X" + gcode::formatNumber(x, 4) + " Y" + gcode::formatNumber(y, 4));
+}
+
+bool CalibrationPage::startLaserMarking(int k, int first)
+{
+    machine_ = machineFn_();
+    const auto &plan = model_->sectionPlan();
+    if (!plan.enabled || k < 0 || k >= static_cast<int>(plan.sections.size())) {
+        popup::warning(this, QStringLiteral("Secciones"), QStringLiteral("Elija una sección (Preparar → Placa por secciones)."));
+        return false;
+    }
+    if (plan.fiducials.size() != 3 || first < 0 || first > 2) {
+        popup::warning(this, QStringLiteral("Secciones"), QStringLiteral("Hacen falta los tres fiduciales."));
+        return false;
+    }
+    if (!link_ || !link_->isConnected()) {
+        popup::warning(this, QStringLiteral("Secciones"), QStringLiteral("Conecte la máquina."));
+        return false;
+    }
+    if (!plan.fiducialsDrilled
+        && !popup::question(this, QStringLiteral("Secciones"),
+                            QStringLiteral("Los fiduciales no constan como taladrados. ¿Están ya hechos en la placa?"), false))
+        return false;
+    setSectionChoice(k);
+    ensureShopMode();
+    if (!confirmReplaceAlignment(k))
+        return false;
+    guide_ = Guide{};
+    guide_.active = true;
+    guide_.laser = true;
+    guide_.section = k;
+    guide_.order = {0, 1, 2};
+    std::rotate(guide_.order.begin(), guide_.order.begin() + first, guide_.order.end());
+    guide_.meas.assign(3, calib::FiducialMeasurement{});
+    guide_.raw.assign(3, geo::Point(0.0, 0.0));
+    // El primero, donde el operador dejó el haz
+    return confirmLaserMark();
+}
+
+bool CalibrationPage::confirmLaserMark()
+{
+    if (!guide_.active || !guide_.laser || guide_.step >= guide_.order.size())
+        return false;
+    machine_ = machineFn_();
+    const int k = guide_.section;
+    const size_t f = guide_.order[guide_.step];
+    const QVector3D here = link_->workPosition();
+    const QVector3D wco = link_->workOffset();
+    const QPointF o = laserOffset();
+    // El haz está en husillo + desfase: ahí está el fiducial (marco del husillo, como con la sonda)
+    guide_.meas[f] = calib::FiducialMeasurement{true, here.x() + o.x(), here.y() + o.y(), false, 0.0};
+    guide_.raw[f] = geo::Point(here.x() + wco.x(), here.y() + wco.y());
+    guide_.all.log.push_back("Sección " + std::to_string(k + 1) + ": F" + std::to_string(f + 1) + " marcado con el láser en X "
+                             + num(here.x(), 3).toStdString() + " Y " + num(here.y(), 3).toStdString() + " (husillo)");
+    ++guide_.step;
+    if (guide_.step >= guide_.order.size()) {
+        guide_.active = false;
+        guideBox_->hide();
+        emit zoomToToolRequested(false);
+        auto all = guide_.all;
+        const auto meas = guide_.meas;
+        const auto raw = guide_.raw;
+        return finishSectionFit(k, meas, all, true, raw);
+    }
+    // Al siguiente: el haz a donde se espera (desplazamiento con uno marcado, ajuste con dos); sin tocar Z
+    const auto &plan = model_->sectionPlan();
+    const size_t next = guide_.order[guide_.step];
+    const geo::Point p = calib::predictFiducial(plan.fiducials, guide_.meas, next);
+    if (!moveXY(p.x - o.x(), p.y - o.y())) {
+        cancelGuidedFiducials();
+        return false;
+    }
+    emit laserPointerRequested(true);   // (por si GRBL lo apagó en el G0)
+    guideAdvance();
+    return true;
+}
+
+bool CalibrationPage::storeLaserCalHole()
+{
+    if (!link_ || !link_->isConnected()) {
+        popup::warning(this, QStringLiteral("Desfase láser↔husillo"), QStringLiteral("Conecte la máquina."));
+        return false;
+    }
+    // Posición de máquina: sigue valiendo aunque después se cambie el cero de trabajo
+    const QVector3D p = link_->workPosition() + link_->workOffset();
+    laserCalHole_ = geo::Point(p.x(), p.y());
+    result_->setText(QStringLiteral("Agujero guardado. Suba la herramienta, encienda el puntero, centre el haz en el agujero "
+                                    "(sin mover la placa) y pulse «El haz está en el agujero»."));
+    updateLaserOffsetInfo();
+    return true;
+}
+
+bool CalibrationPage::finishLaserCalibration()
+{
+    if (!laserCalHole_ || !link_ || !link_->isConnected())
+        return false;
+    const QVector3D p = link_->workPosition() + link_->workOffset();
+    const auto est = calib::estimateToolOffset({*laserCalHole_}, {geo::Point(p.x(), p.y())});
+    if (!est.ok) {
+        popup::warning(this, QStringLiteral("Desfase láser↔husillo"), QString::fromStdString(est.message));
+        return false;
+    }
+    if (!popup::question(this, QStringLiteral("Desfase láser↔husillo"),
+                         QStringLiteral("Desfase medido: X %1 / Y %2 mm (el punto del láser está ahí respecto al husillo).\n\n"
+                                        "¿Guardarlo en el perfil de máquina?")
+                             .arg(num(est.dx, 3), num(est.dy, 3)),
+                         true))
+        return false;
+    laserCalHole_.reset();
+    saveLaserOffset(est.dx, est.dy, now());
+    result_->setText(QStringLiteral("Desfase láser↔husillo guardado: X %1, Y %2 mm.").arg(num(est.dx, 3), num(est.dy, 3)));
+    return true;
 }
 
 // --- Reutilizar una alineación (la placa no se movió) ------------------------------------

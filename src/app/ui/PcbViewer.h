@@ -57,6 +57,8 @@ public:
     /// Modo Sender estándar: programas G-code que se dibujan sobre el material (los
     /// cortes que salen del material, en rojo).
     void setStandardPrograms(std::vector<std::shared_ptr<const gcode::Program>> programs);
+    /// Lengüetas de los programas (marcas en el visor).
+    void setStandardTabs(std::vector<geo::Point> tabs, double size);
     /// Corte por secciones: estado de cada movimiento de cada programa (0 normal, 1 hecho en
     /// gris, 2 no cabe en ninguna sección en violeta, 3 de la sección elegida, 4 apartado por un
     /// fiducial en naranja) y la sección elegida (se dibuja resaltada).
@@ -106,8 +108,10 @@ public:
     /// Trayectorias de las operaciones
     void setShowOperations(bool on);
     void setSelectedOperation(int index);
-    /// Resalta en el color de acento lo elegido en el navegador (cajas en mm del mundo).
-    void setHighlight(const QList<QRectF> &worldRects);
+    /// Resalta en el color de acento lo elegido en el navegador (cajas en mm del mundo). Con
+    /// `layer` ≥ 0 se ilumina la geometría de esa capa en vez de dibujar su caja.
+    void setHighlight(const QList<QRectF> &worldRects, int layer = -1);
+    int highlightedLayer() const { return highlightLayer_; }
     /// Caja (mm, ya colocada) del programa G-code `i` del modo estándar; nula si no hay.
     QRectF programBounds(int i) const;
     QList<QRectF> highlight() const { return highlight_; }
@@ -240,6 +244,8 @@ private:
     int placing_ = -1;              ///< siguiente fiducial que se coloca (−1 = no)
     int dragSection_ = -1, dragFiducial_ = -1;
     int dragProgram_ = -1;          ///< programa G-code que se arrastra (Mayús + arrastrar)
+    std::vector<geo::Point> stdTabs_;
+    double stdTabSize_ = 5;
     QPointF dragProgDelta_;
     /// Programa bajo el punto (mm): el de menor caja que lo contiene (−1 = ninguno).
     int programAt(const QPointF &world) const;
@@ -294,6 +300,7 @@ private:
     bool showOps_ = true;
     int selectedOp_ = -1;
     QList<QRectF> highlight_;
+    int highlightLayer_ = -1;
     void drawHighlight(QPainter &p);
     bool onlySelected_ = false;
     bool showToolWidth_ = false;

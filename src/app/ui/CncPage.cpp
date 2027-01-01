@@ -17,6 +17,7 @@
 #include "ToolChangeDialog.h"
 #include "machine/GrblCommands.h"
 #include "services/GcodeExport.h"
+#include "calib/GcodeCorrector.h"
 #include "services/JobSender.h"
 #include "services/MachineLink.h"
 #include "services/ProjectModel.h"
@@ -727,6 +728,13 @@ CncPage::CncPage(ProjectModel *model, MachineFn machine, QWidget *parent)
     });
     connect(calib_, &CalibrationPage::editFiducialsRequested, this, &CncPage::editFiducialsRequested);
     connect(calib_, &CalibrationPage::cutSectionRequested, this, &CncPage::loadSectionJob);
+    connect(calib_, &CalibrationPage::laserPointerRequested, this, [this](bool on) {
+        if (on && !laserMode() && !setLaserMode(true, !laserAsked_))
+            return;
+        if (on)
+            laserAsked_ = true;
+        setLaserPointer(on);
+    });
     connect(calib_, &CalibrationPage::drillFiducialsRequested, this, &CncPage::loadFiducialDrillJob);
     // Vista previa de los puntos de la calibración: clic izquierdo desactiva, derecho reactiva
     view_->setClickHandler([this](const QPointF &pos, Qt::MouseButton b) {
@@ -1385,6 +1393,7 @@ void CncPage::loadFiles(const std::vector<cam::GcodeFile> &files, const QString 
 bool CncPage::loadProjectJob()
 {
     calib_->invalidatePendingProbeCalibration();
+    model_->setAllowSimulatedMaps(link_->isSimulated());   // un mapa simulado nunca corrige la máquina real
     const auto machine = machineFn_();
     cam::PostResult r = buildGcode(*model_, machine, defaultProgramName(*model_));
     if (!r.ok()) {
@@ -1403,12 +1412,30 @@ bool CncPage::loadProjectJob()
                            .arg(errs.join(QStringLiteral("\n• "))));
         return false;
     }
+    const size_t before = r.diagnostics.size();
     const int corrected = applyCalibration(r, *model_);
     for (const auto &d : r.diagnostics)
         if (d.severity == Severity::Error) {
             popup::warning(this, QStringLiteral("Cargar el trabajo"), QString::fromStdString(d.message));
             return false;
         }
+    // Archivos que no se pudieron corregir: se avisa, pero los demás sí van corregidos
+    {
+        QStringList uncorrected;
+        for (size_t i = before; i < r.diagnostics.size(); ++i)
+            if (r.diagnostics[i].severity == Severity::Warning)
+                uncorrected << QString::fromStdString(r.diagnostics[i].message);
+        if (!uncorrected.isEmpty()) {
+            for (const auto &u : uncorrected)
+                appendConsole(QStringLiteral("** ") + u);
+            if (!popup::question(this, QStringLiteral("Cargar el trabajo"),
+                                 QStringLiteral("Algún archivo no se puede corregir y se enviaría sin el mapa de alturas ni la "
+                                                "alineación (los demás sí van corregidos):\n• %1\n\n¿Cargar el trabajo así?")
+                                     .arg(uncorrected.mid(0, 8).join(QStringLiteral("\n• "))),
+                                 true))
+                return false;
+        }
+    }
     projectJob_ = true;
     loadFiles(r.files, corrected ? QStringLiteral("Trabajo del proyecto (con correcciones)")
                                  : QStringLiteral("Trabajo del proyecto (sin correcciones)"));
@@ -1485,9 +1512,7 @@ bool CncPage::loadSectionJob(int k)
     if (redo)
         appendConsole(QStringLiteral("** Sección %1: se incluye lo ya hecho (se vuelve a cortar).").arg(k + 1));
     // Placa → trabajo de esta colocación (giro + desplazamiento medidos)
-    gcode::Affine2D af;
-    const double c = std::cos(fit.t.angleRad), s = std::sin(fit.t.angleRad);
-    af.a = c, af.b = -s, af.c = s, af.d = c, af.e = fit.t.tx, af.f = fit.t.ty;
+    // (los archivos de láser, además, desplazados −desfase láser↔husillo: ver calib::sectionAffine)
     // Un archivo por programa y herramienta (entre uno y otro, cambio de herramienta con su cero Z),
     // en el orden elegido: primero los programas que no se mezclan, en todas las secciones
     const auto kinds = calib::classifyPieces(v.assignment, v.programs, model_->material().thickness);
@@ -1543,6 +1568,62 @@ bool CncPage::loadSectionJob(int k)
             return false;
         }
     }
+    // Mapa de alturas de la sección: solo con «Aplicar el mapa» y un mapa válido medido en ESTA
+    // colocación (sus alturas están en el trabajo de esta colocación) y con el mismo cero XY.
+    // Se aplica después del ajuste de la sección (la alineación ya va en él: no se repite)
+    model_->setAllowSimulatedMaps(link_->isSimulated());
+    const QVector3D wcoNow = link_->workOffset();
+    std::string hmWhy;
+    const calib::Corrections hmc = calib::sectionCorrections(model_->calibration(), MachiningSide::Top, k, wcoNow.x(),
+                                                             wcoNow.y(), link_->isConnected(), &hmWhy);
+    if (!hmc.any() && !hmWhy.empty()) {
+        appendConsole(QStringLiteral("** Sección %1: sin mapa de alturas (%2).").arg(k + 1).arg(QString::fromStdString(hmWhy)));
+        if (!popup::question(this, QStringLiteral("Cortar la sección %1").arg(k + 1),
+                             QStringLiteral("El mapa de alturas está activado pero no se aplicará a esta sección: %1.\n\n"
+                                            "Mídalo en esta colocación (Calibración → Mapa de alturas, con la sección %2 "
+                                            "elegida). ¿Cortar la sección sin mapa de alturas?")
+                                 .arg(QString::fromStdString(hmWhy))
+                                 .arg(k + 1),
+                             false))
+            return false;
+    }
+    // Láser: el ajuste está en el marco del husillo; el haz cae en husillo + desfase. Si los
+    // fiduciales se marcaron con el láser, el desfase se cancela (marcas y corte usan el mismo); si
+    // no, la unión depende de que esté bien calibrado
+    {
+        auto fileIsLaser = [&](size_t p) {
+            return p < job.job.files.size()
+                   && (fileUsesLaser(job.job.files[p]) || job.job.files[p].tool.type == tools::ToolType::Laser);
+        };
+        bool anyLaser = false, anySpindle = false;
+        for (const auto &grp : groups)
+            (fileIsLaser(static_cast<size_t>(grp.program)) ? anyLaser : anySpindle) = true;
+        // (también si se reutiliza una alineación marcada con el láser)
+        const bool laserMarked = sec.fitSource.find("(láser)") != std::string::npos;
+        if (anyLaser && !laserMarked && !machine.laserOffsetKnown()
+            && !popup::question(this, QStringLiteral("Cortar la sección %1").arg(k + 1),
+                                QStringLiteral("La sección tiene archivos de láser y el desfase láser↔husillo no está calibrado "
+                                               "(Calibración → Secciones → Desfase láser↔husillo): el haz caerá desplazado lo "
+                                               "que haya entre el láser y el husillo.\n\n¿Cortarla igualmente?"),
+                                false))
+            return false;
+        if (anySpindle && laserMarked && !machine.laserOffsetKnown()
+            && !popup::question(this, QStringLiteral("Cortar la sección %1").arg(k + 1),
+                                QStringLiteral("Los fiduciales de la sección se marcaron con el láser y el desfase láser↔husillo "
+                                               "no está calibrado: lo que se corte con el husillo quedará desplazado.\n\n"
+                                               "¿Cortarla igualmente?"),
+                                false))
+            return false;
+        if (anyLaser)
+            appendConsole(QStringLiteral("** Sección %1: archivos de láser desplazados con el desfase láser↔husillo (X %2, Y %3 mm)%4.")
+                              .arg(k + 1)
+                              .arg(machine.laserOffsetX, 0, 'f', 3)
+                              .arg(machine.laserOffsetY, 0, 'f', 3)
+                              .arg(laserMarked ? QStringLiteral("; fiduciales marcados con el láser: la unión no depende de él")
+                                               : QString()));
+    }
+    double hmMin = 0, hmMax = 0;
+    bool hmAny = false;
     std::vector<cam::GcodeFile> files;
     std::vector<calib::SectionProgram> progs;
     std::vector<std::vector<int>> maps;
@@ -1558,10 +1639,35 @@ bool CncPage::loadSectionJob(int k)
             popup::warning(this, QStringLiteral("Cortar la sección"), QString::fromStdString(sp.diagnostics.front().message));
             return false;
         }
-        const auto tr = gcode::transformProgram(sp.text, af);
+        const bool laserFile = fileUsesLaser(job.job.files[p]) || job.job.files[p].tool.type == tools::ToolType::Laser;
+        const auto tr = gcode::transformProgram(
+            sp.text, calib::sectionAffine(fit.t, laserFile, machine.laserOffsetX, machine.laserOffsetY));
         if (hasErrors(tr.diagnostics)) {
             popup::warning(this, QStringLiteral("Cortar la sección"), QString::fromStdString(tr.diagnostics.front().message));
             return false;
+        }
+        std::string placedText = tr.text;
+        std::vector<int> lineMap = tr.lineMap;
+        if (hmc.any() && job.job.files[p].side == MachiningSide::Top) {
+            const auto cp = calib::applyCorrections(tr.text, hmc);   // en el trabajo de esta colocación
+            if (!cp.ok()) {
+                popup::warning(this, QStringLiteral("Cortar la sección"),
+                               QStringLiteral("No se puede aplicar el mapa de alturas a la sección: %1")
+                                   .arg(QString::fromStdString(cp.diagnostics.front().message)));
+                return false;
+            }
+            placedText = cp.text;
+            // Línea enviada → línea del texto girado → línea del programa de la sección
+            lineMap.clear();
+            lineMap.reserve(cp.lineMap.size());
+            for (int l : cp.lineMap)
+                lineMap.push_back(l < 1                    ? 0
+                                  : tr.lineMap.empty()     ? l
+                                  : l <= static_cast<int>(tr.lineMap.size()) ? tr.lineMap[static_cast<size_t>(l - 1)]
+                                                                             : 0);
+            hmMin = hmAny ? std::min(hmMin, cp.minDz) : cp.minDz;
+            hmMax = hmAny ? std::max(hmMax, cp.maxDz) : cp.maxDz;
+            hmAny = true;
         }
         cam::GcodeFile f;
         const auto &src = job.job.files[p];
@@ -1580,7 +1686,7 @@ bool CncPage::loadSectionJob(int k)
         f.firstTool = toolName;
         f.title = "Sección " + std::to_string(k + 1) + ": " + src.name + " · " + toolName + " · " + std::to_string(mine.size())
                   + " trozos";
-        f.text = tr.text;
+        f.text = placedText;
         f.side = src.side;
         if (!files.empty() && std::fabs(sectionFileGroups_.back().second - grp.tool) > 1e-6) {
             // Herramienta nueva: el diálogo de cambio no deja seguir sin fijar el cero Z con ella
@@ -1594,7 +1700,7 @@ bool CncPage::loadSectionJob(int k)
         files.push_back(f);
         sectionFileGroups_.push_back({grp.program, grp.tool});
         progs.push_back(sp);
-        maps.push_back(tr.lineMap);
+        maps.push_back(lineMap);
     }
     for (auto &f : files)
         f.count = static_cast<int>(files.size());
@@ -1670,6 +1776,14 @@ bool CncPage::loadSectionJob(int k)
                       .arg(ids.size())
                       .arg(fit.t.angleDeg(), 0, 'f', 3)
                       .arg(fit.maxResidual, 0, 'f', 3));
+    if (hmAny)
+        appendConsole(QStringLiteral("** Sección %1: mapa de alturas aplicado (Z corregida de %2 a %3 mm). Fije el Z0 de la "
+                                     "herramienta en su punto de referencia (X %4, Y %5).")
+                          .arg(k + 1)
+                          .arg(hmMin, 0, 'f', 3)
+                          .arg(hmMax, 0, 'f', 3)
+                          .arg(hmc.heightMap->refX, 0, 'f', 2)
+                          .arg(hmc.heightMap->refY, 0, 'f', 2));
     return true;
 }
 
@@ -2129,7 +2243,8 @@ void CncPage::continuePending()
         dlg.setZCalibrated(pendingZSet_);
         // Láser: origen X0 Y0 con el agujero de referencia (se va primero a él)
         double lx, ly;
-        if (nf.tool.type == tools::ToolType::Laser) {
+        // (en el corte por secciones no: la alineación es la de la sección, no el origen ni los bordes del láser)
+        if (nf.tool.type == tools::ToolType::Laser && sectionJob_ < 0) {
             if (laserMode())
                 dlg.setLaserPointer(machineFn_().laserPointerS);
             if (laserRefHoleWork(nf.side, lx, ly)) {
@@ -2628,9 +2743,19 @@ QWidget *CncPage::buildCorrections()
         if (updating_)
             return;
         storeCorrections();
+        // El trabajo del proyecto ya cargado se vuelve a generar: lo marcado es lo que se envía.
+        // Si no se puede (G-code que el corrector no admite…), la casilla vuelve a como estaba
+        if (projectJob_ && !sender_->busy() && sender_->fileCount() > 0 && !loadProjectJob()) {
+            updating_ = true;
+            heightMap_->setChecked(!on);
+            updating_ = false;
+            storeCorrections();
+            return;
+        }
         if (on) {
             for (const auto &n : currentNotices())
-                if (n.title.find("Mapa de alturas sin calcular") != std::string::npos) {
+                if (n.title.find("Mapa de alturas sin calcular") != std::string::npos
+                    || n.title.find("Mapa de alturas no válido") != std::string::npos) {
                     popup::warning(this, QString::fromStdString(n.title), QString::fromStdString(n.text));
                     break;
                 }
@@ -2715,6 +2840,11 @@ void CncPage::refreshCorrections()
     QStringList hm, al;
     for (auto s : {MachiningSide::Top, MachiningSide::Bottom}) {
         const auto &sc = c.side(s);
+        std::string why;
+        if (sc.heightMap.measured() && !sc.heightMap.usable(&why, c.allowSimulatedMaps))
+            hm << QStringLiteral("cara %1: <span style='color:#B3261E'>mapa no válido, no se aplica (%2)</span>")
+                      .arg(QString::fromUtf8(sideName(s)), QString::fromStdString(why).toHtmlEscaped());
+        else
         hm << (sc.heightMap.measured()
                    ? QStringLiteral("cara %1: medido %2 (%3×%4, desnivel %5 mm)")
                          .arg(QString::fromUtf8(sideName(s)), QString::fromStdString(sc.heightMapDate))
@@ -2739,7 +2869,11 @@ void CncPage::refreshCorrections()
                                : c.settings.align == calib::AlignMethod::Edges   ? QStringLiteral("bordes")
                                                                                  : QStringLiteral("ninguna");
         correctionsMini_->setText(QStringLiteral("Mapa de alturas: <b>%1</b><br>Alineación: <b>%2</b>")
-                                      .arg(c.settings.heightMap ? QStringLiteral("activo") : QStringLiteral("desactivado"),
+                                      .arg(!c.settings.heightMap ? QStringLiteral("desactivado")
+                                           : (c.side(MachiningSide::Top).heightMap.usable(nullptr, c.allowSimulatedMaps)
+                                              || c.side(MachiningSide::Bottom).heightMap.usable(nullptr, c.allowSimulatedMaps))
+                                               ? QStringLiteral("activo")
+                                               : QStringLiteral("activo, <span style='color:#B3261E'>sin mapa válido: no se aplica</span>"),
                                            method));
     }
     notices_->clear();

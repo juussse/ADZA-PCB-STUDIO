@@ -23,6 +23,7 @@ class QLabel;
 class QPushButton;
 class QHBoxLayout;
 class QToolButton;
+class QMenu;
 
 namespace adza::app {
 
@@ -89,6 +90,17 @@ public:
     /// Sustituye la secuencia (pregunta si ya hay operaciones) y la genera.
     /// Devuelve el número de operaciones creadas (0 si se cancela).
     int createQuickSequence(QuickPlan plan, int quality);
+    /// Elimina la operación `index` después de confirmarlo (menú del paso y tecla Supr).
+    /// Devuelve true si se eliminó.
+    bool deleteOperation(int index);
+    /// Mueve la operación de `from` a `to` y anima los pasos de la línea de tiempo hasta su
+    /// sitio nuevo (arrastrar un paso, «Mover antes/después»).
+    void moveOperationAnimated(int from, int to);
+    /// Menú contextual del paso `index` de la línea de tiempo.
+    QMenu *stepMenu(int index);
+
+protected:
+    bool eventFilter(QObject *o, QEvent *e) override;
 
 signals:
     void generationFinished();
@@ -132,6 +144,18 @@ private:
     QHBoxLayout *chips_ = nullptr;
     QList<QToolButton *> chipButtons_;
     QList<QWidget *> chipSeparators_;
+    /// Arrastre de un paso en la línea de tiempo para reordenarlo
+    struct ChipDrag {
+        QToolButton *chip = nullptr;
+        int from = -1;
+        QPoint press;      ///< posición global al pulsar
+        int startX = 0;    ///< x del paso al pulsar (en su contenedor)
+        bool active = false;
+    } drag_;
+    QWidget *dropMarker_ = nullptr;           ///< línea que marca dónde quedará el paso
+    QHash<QString, int> chipOldX_;            ///< x de cada paso (por id) antes de reordenar
+    int dropIndex(int centerX) const;
+    void animateChips();
     bool quietSelect_ = false;   ///< elegir sin abrir la ventana
     int navInset_ = 0;
     QLabel *stripTotal_ = nullptr;

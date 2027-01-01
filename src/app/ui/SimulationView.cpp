@@ -33,6 +33,7 @@ const QColor kCopper(204, 125, 52);
 const QColor kCopperBright(232, 160, 90);
 const QColor kResist(26, 96, 62);       // capa protectora (pintura/resina) antes del láser
 const QColor kResistDark(17, 68, 43);   // la misma capa sobre el sustrato (sin cobre): más oscura, como la real
+const QColor kBurn(58, 40, 30);         // material sin cobre (MDF, madera, acrílico…) quemado por el láser
 
 QColor mix(const QColor &a, const QColor &b, double t)
 {
@@ -115,6 +116,7 @@ void fillHeightTexture(const sim::HeightMap &m, bool copper, const TexStyle &st,
     const float cuB[3] = {float(kCopperBright.red()), float(kCopperBright.green()), float(kCopperBright.blue())};
     const float rs[3] = {float(kResist.red()), float(kResist.green()), float(kResist.blue())};
     const float rd[3] = {float(kResistDark.red()), float(kResistDark.green()), float(kResistDark.blue())};
+    const float bu[3] = {float(kBurn.red()), float(kBurn.green()), float(kBurn.blue())};
     const float fr[3] = {float(st.surface.red()), float(st.surface.green()), float(st.surface.blue())};
     const float fd[3] = {float(st.deep.red() - st.surface.red()), float(st.deep.green() - st.surface.green()),
                          float(st.deep.blue() - st.surface.blue())};
@@ -147,6 +149,8 @@ void fillHeightTexture(const sim::HeightMap &m, bool copper, const TexStyle &st,
                     const float t = std::clamp(-v / T, 0.0f, 1.0f);
                     if (copper && laser && !(er && er[i]))
                         r = rd[0], g = rd[1], b = rd[2];   // máscara sobre el sustrato (entre pistas)
+                    else if (!copper && er && er[i])
+                        r = bu[0], g = bu[1], b = bu[2];   // sin cobre: el láser deja la marca quemada
                     else
                         r = fr[0] + fd[0] * t, g = fr[1] + fd[1] * t, b = fr[2] + fd[2] * t;
                 }
@@ -631,6 +635,8 @@ QRgb SimulationView::cellColor(const sim::HeightMap &m, bool hasCopper, int i, i
         const float t = std::clamp(-z / T, 0.0f, 1.0f);
         if (hasCopper && jobUsesLaser_ && !m.exposed(i, j)) {
             r = kResistDark.red(), g = kResistDark.green(), b = kResistDark.blue();
+        } else if (!hasCopper && m.exposed(i, j)) {
+            r = kBurn.red(), g = kBurn.green(), b = kBurn.blue();   // sin cobre: marca quemada del láser
         } else {
             const QColor top = board_.customMaterial ? board_.surface : kFr4;
             const QColor deep = board_.customMaterial ? board_.deep : kFr4Deep;
@@ -1716,7 +1722,10 @@ void SimulationView::paintEvent(QPaintEvent *)
 
     // Herramienta
     const auto &m = pr->moves[std::min(cur, pr->moves.size() - 1)];
-    const bool on = live_ ? liveOn_ : (m.spindleDir != 0 && m.spindle > 0);
+    // Láser: solo se dibuja el haz cuando emite (en los rápidos G0 el modo láser lo apaga)
+    const bool on = live_ ? liveOn_
+                          : (m.spindleDir != 0 && m.spindle > 0
+                             && (tool().type != tools::ToolType::Laser || m.kind != gcode::MoveKind::Rapid));
     if (mode_ == Mode::ThreeD)
         drawTool3D(p, pos, on);
     else

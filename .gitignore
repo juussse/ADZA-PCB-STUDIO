@@ -8,3 +8,7 @@ CMakeLists.txt.user*
 .idea/
 AdzaPCB_portable/
 AdzaPCB_portable.zip
+
+# Paquetes de publicación
+*.zip
+*.sha256

@@ -353,7 +353,12 @@ TEST_CASE("Corrector: alineación, mapa de alturas y troceado")
     CHECK(pa.moves.back().to.x == doctest::Approx(1));
     CHECK(pa.moves.back().to.y == doctest::Approx(20));
     // Órdenes que no se pueden corregir
-    CHECK_FALSE(calib::applyCorrections("G0 X1 Y1\nG2 X2 Y2 I1 J0\n", a).ok());
+    // Arcos G2/G3 (XY): se convierten en tramos G1 alineados
+    const auto rarc = calib::applyCorrections("G0 X1 Y1\nG2 X2 Y2 I1 J0\n", a);
+    CHECK(rarc.ok());
+    CHECK(rarc.text.find("G2") == std::string::npos);
+    CHECK(rarc.lineMap.size() == static_cast<size_t>(rarc.linesOut));
+    CHECK_FALSE(calib::applyCorrections("G0 X1 Y1\nG18\nG2 X2 Z2 I1 K0\n", a).ok());
     CHECK_FALSE(calib::applyCorrections("G91\nG0 X1\n", a).ok());
 }
 
@@ -1222,4 +1227,216 @@ TEST_CASE("0.11.8: «Desactivar los que no están sobre el G-code»: L sobre una
     std::vector<char> m4;
     const auto r4 = calib::keepPointsNearCuts(g, m4, {{310, 10, 320, 10, 1}}, 20);
     CHECK_FALSE(r4.uncovered.empty());
+}
+
+TEST_CASE("Mapa de alturas: nunca se corrige la Z con un mapa inexistente, a medias, simulado o roto")
+{
+    calib::ProjectCalibration pc;
+    pc.settings.heightMap = true;
+    auto &g = pc.side(board::MachiningSide::Top).heightMap;
+    // Activado pero sin medir: sin corrección
+    CHECK_FALSE(calib::correctionsFor(pc, board::MachiningSide::Top).any());
+    auto fill = [&] {
+        g = calib::HeightGrid{};
+        g.x0 = 0, g.y0 = 0, g.dx = 50, g.dy = 50, g.nx = 3, g.ny = 3;
+        g.z = {0, 0.05, 0.1, 0.02, 0.07, 0.12, 0.04, 0.09, 0.14};
+        g.valid.assign(9, 1);
+        g.refX = 50, g.refY = 50;
+    };
+    fill();
+    REQUIRE(g.usable());
+    CHECK(calib::correctionsFor(pc, board::MachiningSide::Top).heightMap != nullptr);
+    // Desactivado: nada aunque esté medido
+    pc.settings.heightMap = false;
+    CHECK_FALSE(calib::correctionsFor(pc, board::MachiningSide::Top).any());
+    pc.settings.heightMap = true;
+    // Medición interrumpida
+    g.incomplete = true;
+    std::string why;
+    CHECK_FALSE(g.usable(&why));
+    CHECK_FALSE(why.empty());
+    CHECK(calib::correctionsFor(pc, board::MachiningSide::Top).heightMap == nullptr);
+    // Medido en la máquina simulada: solo vale conectado a ella
+    fill();
+    g.simulated = true;
+    CHECK(calib::correctionsFor(pc, board::MachiningSide::Top).heightMap == nullptr);
+    pc.allowSimulatedMaps = true;
+    CHECK(calib::correctionsFor(pc, board::MachiningSide::Top).heightMap != nullptr);
+    pc.allowSimulatedMaps = false;
+    // Datos rotos: NaN, separación nula, tamaños incoherentes, desnivel absurdo
+    fill();
+    g.z[4] = std::nan("");
+    CHECK_FALSE(g.usable());
+    fill();
+    g.dx = 0;
+    CHECK_FALSE(g.usable());
+    fill();
+    g.valid.resize(4);
+    CHECK_FALSE(g.usable());
+    fill();
+    g.z[8] = 25;
+    CHECK_FALSE(g.usable());
+    // Aviso crítico: el operador ve que no se aplica
+    fill();
+    g.incomplete = true;
+    bool critical = false;
+    calib::JobArea a;
+    a.side = board::MachiningSide::Top;
+    for (const auto &n : calib::correctionNotices(pc, {a}))
+        critical |= n.level == calib::NoticeLevel::Critical && n.title.find("no válido") != std::string::npos;
+    CHECK(critical);
+    // Sin mapa: el G-code sale con la Z original exacta (ni un tramo distinto)
+    const std::string prog = "G90\nG0 Z5\nG0 X10 Y10\nG1 Z-0.1 F100\nG1 X90 Y60\nG2 X100 Y70 I5 J5\nG0 Z5\n";
+    const auto c = calib::correctionsFor(pc, board::MachiningSide::Top);
+    CHECK_FALSE(c.any());
+}
+
+TEST_CASE("Mapa de alturas: una medición cancelada queda marcada como incompleta")
+{
+    calib::HeightGrid g;
+    g.nx = g.ny = 2;
+    g.z.assign(4, 0);
+    g.valid.assign(4, 0);
+    g.incomplete = true;   // así la deja probeHeightMap hasta terminar
+    CHECK(g.measured());   // tiene la forma de un mapa…
+    CHECK_FALSE(g.usable());   // …pero no se usa
+}
+
+TEST_CASE("Corrector: arcos G2/G3 siguen el mapa de alturas y comentarios con ';' o '%'")
+{
+    calib::HeightGrid g;
+    g.x0 = 0, g.y0 = 0, g.dx = 100, g.dy = 100, g.nx = 2, g.ny = 2;
+    g.z = {0, 0.1, 0, 0.1};   // sube 0,001 mm por mm en X
+    g.valid.assign(4, 1);
+    g.refX = 0, g.refY = 0;
+    calib::Corrections c;
+    c.heightMap = &g;
+    c.segmentLength = 1;
+    const auto r = calib::applyCorrections("%\nG90 G21 ; cabecera\nG0 Z5\nG0 X10 Y50\nG1 Z-0.1 F100\nG2 X90 Y50 I40 J0 ; media vuelta\nG0 Z5\n%\n", c);
+    REQUIRE(r.ok());
+    CHECK(r.text.find("G2 ") == std::string::npos);
+    CHECK(r.lineMap.size() == static_cast<size_t>(r.linesOut));
+    const auto p = gcode::parseProgram(r.text, {});
+    REQUIRE(p.ok());
+    int n = 0;
+    for (const auto &mv : p.moves)
+        if (mv.kind == gcode::MoveKind::Feed && mv.to.z < 0) {
+            CHECK(mv.to.z == doctest::Approx(-0.1 + 0.001 * mv.to.x).epsilon(1e-4));
+            CHECK(std::hypot(mv.to.x - 50, mv.to.y - 50) == doctest::Approx(40).epsilon(1e-3));
+            ++n;
+        }
+    CHECK(n > 100);   // media vuelta de 125 mm en tramos de ≤ 1 mm
+}
+
+TEST_CASE("Corrector: G-code de Fusion (G28 G91, arcos G18 de entrada en rampa, cambios de plano, T3)")
+{
+    // Extracto de un archivo real de fresado (Fusion, Genmitsu 3020): antes se rechazaba entero
+    const std::string prog =
+        "(fresado soporte gripper)\n"
+        "(Machine)\n"
+        "(  vendor: Genmitsu)\n"
+        "(  model: Genmitsu 3020-PRO MAX V2)\n"
+        "(  description: Generic 3-axis)\n"
+        "(T3 D=3 CR=0 - ZMIN=-3 - flat end mill)\n"
+        "G90 G94\n"
+        "G17\n"
+        "G21\n"
+        "G28 G91 Z0\n"
+        "G90\n"
+        "\n"
+        "(2D Contour3)\n"
+        "T3\n"
+        "S10000 M3\n"
+        "G17 G90 G94\n"
+        "G54\n"
+        "G0 X-25.263 Y-0.8\n"
+        "Z15\n"
+        "G0 Z5\n"
+        "G1 Z0.6 F83.3\n"
+        "Z0.05\n"
+        "G18 G2 X-24.963 Z-0.25 I0.3 K0 F250\n"
+        "G1 X-24.663\n"
+        "G17 G3 X-24.363 Y-0.5 I0 J0.3\n"
+        "X-30.563 Y-0.5 I-3.1 J0\n"
+        "X-24.363 Y-0.5 I3.1 J0\n"
+        "X-24.663 Y-0.2 I-0.3 J0\n"
+        "G1 X-24.963\n"
+        "G18 G3 X-25.263 Z0.05 I0 K0.3\n"
+        "G1 Y-0.8\n"
+        "Z-0.2 F83.3\n"
+        "G2 X-24.963 Z-0.5 I0.3 K0 F250\n"
+        "G1 X-24.663\n"
+        "G17 G3 X-24.363 Y-0.5 I0 J0.3\n"
+        "X-30.563 Y-0.5 I-3.1 J0\n"
+        "X-24.363 Y-0.5 I3.1 J0\n"
+        "X-24.663 Y-0.2 I-0.3 J0\n"
+        "G1 X-24.963\n"
+        "G18 G3 X-25.263 Z-0.2 I0 K0.3\n"
+        "G1 Y-0.8\n"
+        "Z-0.35 F83.3\n"
+        "G2 X-24.963 Z-0.65 I0.3 K0 F250\n"
+        "G1 X-24.663\n"
+        "G17 G3 X-24.363 Y-0.5 I0 J0.3\n"
+        "G1\n"
+        "X-76.249 Y-15.422 Z-2.887\n"
+        "X-76.285 Y-15.418 Z-2.83\n"
+        "X-76.307 Y-15.415 Z-2.767\n"
+        "X-76.314 Y-15.414 Z-2.7\n"
+        "G0 Z15\n"
+        "\n"
+        "G28 G91 Z0\n"
+        "G90\n"
+        "G28 G91 X0 Y0\n"
+        "G90\n"
+        "M5\n"
+        "M30\n";
+    calib::HeightGrid g;
+    g.x0 = -120, g.y0 = -60, g.dx = 150, g.dy = 120, g.nx = 2, g.ny = 2;
+    g.z = {0, 0.2, 0.1, 0.3};
+    g.valid.assign(4, 1);
+    g.refX = 0, g.refY = 0;
+    calib::Corrections c;
+    c.heightMap = &g;
+    c.segmentLength = 1;
+    const auto r = calib::applyCorrections(prog, c);
+    REQUIRE(r.ok());
+    CHECK(r.text.find("G28 G91 Z0") != std::string::npos);   // la vuelta al origen, tal cual
+    CHECK(r.text.find("G2 ") == std::string::npos);
+    CHECK(r.text.find("G3 ") == std::string::npos);
+    CHECK(r.lineMap.size() == static_cast<size_t>(r.linesOut));
+    const auto p0 = gcode::parseProgram(prog, {});
+    const auto p1 = gcode::parseProgram(r.text, {});
+    REQUIRE(p0.ok());
+    REQUIRE(p1.ok());
+    // El mismo troceado con un mapa plano da las XY iguales: Z corregida − corrección = Z sin mapa
+    calib::HeightGrid flat = g;
+    flat.z.assign(4, 0.0);
+    flat.resetCaches();
+    calib::Corrections cf = c;
+    cf.heightMap = &flat;
+    const auto rf = calib::applyCorrections(prog, cf);
+    REQUIRE(rf.ok());
+    const auto pf = gcode::parseProgram(rf.text, {});
+    REQUIRE(pf.moves.size() == p1.moves.size());
+    double worst = 0;
+    for (size_t k = 0; k < p1.moves.size(); ++k) {
+        const auto &a = p1.moves[k].to, &b = pf.moves[k].to;
+        CHECK(std::hypot(a.x - b.x, a.y - b.y) < 1e-6);
+        if (p1.moves[k].kind == gcode::MoveKind::Feed)
+            worst = std::max(worst, std::fabs(a.z - g.correction(a.x, a.y) - b.z));
+    }
+    CHECK(worst < 2e-4);   // (4 decimales en el G-code)
+    // Y el mapa plano no cambia la profundidad: la más honda sigue en -3 (como el original)
+    double m0 = 1e9, mf = 1e9;
+    for (const auto &mv : p0.moves)
+        m0 = std::min(m0, mv.to.z);
+    for (const auto &mv : pf.moves)
+        mf = std::min(mf, mv.to.z);
+    CHECK(mf == doctest::Approx(m0).epsilon(1e-4));
+    // Sin mapa (solo alineación nula): el mismo recorrido
+    calib::Corrections none;
+    CHECK(calib::applyCorrections(prog, none).ok());
+    // Lo que de verdad no se puede corregir sigue siendo un error (no se inventa)
+    CHECK_FALSE(calib::applyCorrections("G90\nG0 X0 Y0 Z1\nG91\nG1 X5\n", c).ok());
+    CHECK_FALSE(calib::applyCorrections("G20\nG0 X0 Y0 Z1\n", c).ok());
 }

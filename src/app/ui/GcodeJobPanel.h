@@ -15,6 +15,7 @@
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
+class QSpinBox;
 class QLabel;
 class QListWidget;
 class QPushButton;
@@ -82,6 +83,12 @@ private:
     /// Los campos editan el grupo del programa elegido (no su colocación propia).
     bool editingGroup() const;
     QCheckBox *onlyProgram_ = nullptr;
+    QCheckBox *tabs_ = nullptr;
+    QSpinBox *tabCount_ = nullptr;
+    QComboBox *kind_ = nullptr;     ///< fresa / láser del programa elegido (automático por defecto)
+    QDoubleSpinBox *tabLength_ = nullptr, *tabHeight_ = nullptr;
+    void populateTabs();
+    void applyTabs();
     /// Desplaza los programas afectados (el elegido o, con «Aplicar a todos», todos).
     void shiftTargets(double ddx, double ddy);
     /// Caja de lo que corta el programa `index` ya colocado.

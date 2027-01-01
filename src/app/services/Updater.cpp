@@ -22,13 +22,16 @@ namespace adza::app::update {
 
 QString defaultRepository()
 {
-    return QStringLiteral("juussse/Adza_pcb_studio");
+    return QStringLiteral("juussse/ADZA-PCB-STUDIO");   // repositorio público donde se publican las versiones
 }
 
 QString repository()
 {
     const QString r = QSettings().value(QStringLiteral("actualizaciones/repositorio")).toString().trimmed();
-    return r.isEmpty() ? defaultRepository() : r;
+    // El nombre antiguo (nunca existió en GitHub) se cambia por el repositorio real
+    if (r.isEmpty() || r.compare(QLatin1String("juussse/Adza_pcb_studio"), Qt::CaseInsensitive) == 0)
+        return defaultRepository();
+    return r;
 }
 
 void setRepository(const QString &ownerSlashName)
